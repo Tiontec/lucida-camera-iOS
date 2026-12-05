@@ -52,7 +52,7 @@ C.append(coll("appearance", "界面与外观", "page", summary="皮肤 · 面板
         foot=PV("选毛玻璃 / 液态玻璃即开启玻璃效果；选默认面板就是关掉玻璃和模糊。", "选毛玻璃 / 液态玻璃即开启玻璃效果；选默认面板就是关掉玻璃和模糊。"))],
         head="界面风格"),
     group([item("splash", "启动动画", "switch", default="0", icon="sparkles", sub="打开 App 时先显示图标和澄影文字，再用波浪过渡到拍摄界面。关闭时快速打开")]),
-    group([item("waveBlur", "波浪动效", "radio", default="soft", icon="waveform", sub="所有波浪动画（开屏、设置与故障报告之间）用哪种折射效果。安卓默认微模糊，苹果默认液态玻璃折射", options=[opt("soft", "微模糊", "微微模糊加折射（默认）", plat="android"), opt("soft", "液态玻璃折射", "iOS 26 及以上用系统原生液态玻璃，玻璃罩跟着波浪走；低版本自动退回无模糊", plat="ios"), opt("clear", "无模糊", "只有折射，没有模糊（上一版的实时波浪）"), opt("render", "页面自己带折射效果(RenderEffect,即玻璃罩思路)", "Android 13 及以上：页面自己带着折射从光源处长出来；低版本自动退回无模糊", plat="android")])]),
+    group([item("waveBlur", "波浪动效", "radio", default="soft", icon="waveform", sub="所有波浪动画用哪种效果。安卓：微模糊（默认）/ 无模糊；苹果：快速冷启动（默认）/ 截图折射 / 无", options=[opt("soft", "微模糊", "微微模糊加折射（默认）", plat="android"), opt("clear", "无模糊", "只有折射，没有模糊", plat="android"), opt("soft", "快速冷启动", "实时播放第二个页面，没有折射（默认）", plat="ios"), opt("clear", "截图折射", "截图抓取页面，做折射效果（静态）", plat="ios"), opt("none", "无", "没有任何动效，直接开始拍摄或切换页面", plat="ios")])]),
     group([item("skin", "外观 / 皮肤", "radio", default="mid", icon="paintbrush", options=[
         opt("mid", "原中版", "默认皮肤"),
         opt("fish", "大肥鱼", "带角色的皮肤")])], head="皮肤"),

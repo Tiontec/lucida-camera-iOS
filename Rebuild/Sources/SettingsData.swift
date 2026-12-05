@@ -27,9 +27,10 @@ extension SettingsRegistry {
             var items: [SItem] = []
             do {
                 var opts: [SOption] = []
-                opts.append(SOption(v: "soft", title: "液态玻璃折射", sub: "iOS 26 及以上用系统原生液态玻璃，玻璃罩跟着波浪走；低版本自动退回无模糊", short: "液态玻璃折射", soon: false))
-                opts.append(SOption(v: "clear", title: "无模糊", sub: "只有折射，没有模糊（上一版的实时波浪）", short: "无模糊", soon: false))
-                items.append(SItem(id: "waveBlur", title: "波浪动效", sub: "所有波浪动画（开屏、设置与故障报告之间）用哪种折射效果。安卓默认微模糊，苹果默认液态玻璃折射", type: .radio, scope: .both, status: .live, def: "soft", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "waveform", min: 0, max: 0))
+                opts.append(SOption(v: "soft", title: "快速冷启动", sub: "实时播放第二个页面，没有折射（默认）", short: "快速冷启动", soon: false))
+                opts.append(SOption(v: "clear", title: "截图折射", sub: "截图抓取页面，做折射效果（静态）", short: "截图折射", soon: false))
+                opts.append(SOption(v: "none", title: "无", sub: "没有任何动效，直接开始拍摄或切换页面", short: "无", soon: false))
+                items.append(SItem(id: "waveBlur", title: "波浪动效", sub: "所有波浪动画用哪种效果。安卓：微模糊（默认）/ 无模糊；苹果：快速冷启动（默认）/ 截图折射 / 无", type: .radio, scope: .both, status: .live, def: "soft", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "waveform", min: 0, max: 0))
             }
             groups.append(SGroup(head: "", foot: "", items: items))
         }

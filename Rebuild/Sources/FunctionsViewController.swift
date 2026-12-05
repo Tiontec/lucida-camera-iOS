@@ -9,6 +9,10 @@ final class FunctionsViewController: UIViewController {
     var onOpenSettings: (() -> Void)?
     var onOpenPalette: (() -> Void)?
     var onOpenRatio: (() -> Void)?
+    /// 滤镜影调：关掉面板后打开滤镜卡片（录制中由相机页提示并拒绝）
+    var onOpenFilter: (() -> Void)?
+    /// 360° 全景：关掉面板后进入全景页面（导入 / 查看 / 导出）
+    var onOpenPano: (() -> Void)?
     /// 闪光灯：当前模式（0 关 / 1 自动 / 2 开）；点一下切到下一档，回调返回新的模式
     var flashMode = 0
     var onCycleFlash: (() -> Int)?
@@ -93,6 +97,7 @@ final class FunctionsViewController: UIViewController {
             if it.action == .toggleDual { t.active = dualOn }
             if it.action == .cycleFlash { t.active = flashMode != 0 }
             if it.action == .cycleTimer { t.active = timerSec != 0 }
+            if it.action == .openFilter { t.active = FilterStore.isOn }
             t.addTarget(self, action: #selector(tileTapped(_:)), for: .touchUpInside)
             content.addSubview(t)
             tiles.append(t)
@@ -352,6 +357,12 @@ final class FunctionsViewController: UIViewController {
             }
         case .openRatio:
             let cb = onOpenRatio
+            dismissPanel { cb?() }
+        case .openFilter:
+            let cb = onOpenFilter
+            dismissPanel { cb?() }
+        case .openPano:
+            let cb = onOpenPano
             dismissPanel { cb?() }
         case .cycleFlash:
             guard let cycle = onCycleFlash else { return }

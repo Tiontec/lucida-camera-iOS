@@ -292,17 +292,30 @@ final class GradeState {
         lock.lock(); _preset = 0; _x = 0; _y = 0; _str = 1; _tex = 0; _tv = 0; _tvm = [0, 0, 0, 0]; _gr = 0; touched(); lock.unlock()
     }
 
-    private func math(_ s: Snapshot) -> GradeMath {
+    /// withFilter：是否把「滤镜影调」选中的滤镜并进来（画面一律并；调色盘按钮要不要亮只看调色盘自己的参数，所以那边传 false）
+    private func math(_ s: Snapshot, withFilter: Bool = true) -> GradeMath {
         let p = s.preset
+        let tp = texParams(tex: s.tex, tv: s.tv, gr: s.gr)
         return GradeMath(tnt: p.cast, amt: p.ca * s.str, tone: s.y * s.str * SharedGrade.toneK, sat: s.x * s.str * SharedGrade.satK, con: p.con * s.str, fade: p.fade * s.str * SharedGrade.fadeK,
-                         fp: texParams(tex: s.tex, tv: s.tv, gr: s.gr))
+                         fp: withFilter ? FilterStore.merged(with: tp) : tp)
     }
 
+    /// 画面上完全没有调色（含滤镜）：引擎据此决定要不要套调色
     var isNeutral: Bool {
         let s = snapshot(), m = math(s)
         let color = abs(m.amt) + abs(m.tone) + abs(m.sat) + abs(m.con) + m.fade
         return color < 0.004 && m.fp == nil
     }
+
+    /// 调色盘自己的参数是否还是默认（不含滤镜影调）：调色盘按钮的高亮用这个
+    var isPaletteNeutral: Bool {
+        let s = snapshot(), m = math(s, withFilter: false)
+        let color = abs(m.amt) + abs(m.tone) + abs(m.sat) + abs(m.con) + m.fade
+        return color < 0.004 && m.fp == nil
+    }
+
+    /// 滤镜等外部因素变了：让调色表重新计算（不存档）
+    func refresh() { lock.lock(); version += 1; lock.unlock() }
 
     // MARK: 应用到画面（颜色部分 = 3D 查找表；质感里的锐化 / 柔化 / 光晕 / 颗粒是空间运算，用 CoreImage 滤镜）
 
@@ -314,7 +327,7 @@ final class GradeState {
         let fresh = cubeKey == ver
         let busy = cubeBusy
         lock.unlock()
-        let m = math(s)
+        let m = math(s)          // 含「滤镜影调」选中的滤镜
         if !fresh {
             if data == nil {
                 // 第一次：还没有旧表，只能当场算

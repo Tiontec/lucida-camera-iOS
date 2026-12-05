@@ -121,7 +121,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func startSplashIfOn() {
         guard !splashChecked else { return }
         splashChecked = true
-        guard SettingsStore.bool("splash"), #available(iOS 17.0, *), SettingsWave.canPlay else { return }   // 关闭：快速打开
+        guard SettingsStore.bool("splash") else { return }   // 关闭：快速打开
         let splash = UIView(frame: view.bounds)
         splash.backgroundColor = UIColor(red: 0.043, green: 0.055, blue: 0.110, alpha: 1)                   // LaunchBG = #0B0E1C
         splash.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -136,8 +136,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             let size = self.view.bounds.size
             let launchImg = SettingsWave.shotHierarchy(of: splash, size: size)     // 启动画面截图（波浪要带走的）
             splash.isUserInteractionEnabled = false                                // 启动画面本身也不拦触摸了
-            // 实时版：不再截拍摄界面 —— 没有闪烁、没有黑色预览，动画中就能点快门 / 变焦 / 设置
-            if #available(iOS 17.0, *) {
+            // 无：只有图标和文字，没有任何动效，直接开始拍摄。快速冷启动 / 截图折射：实时版开屏波浪（不截拍摄界面，没有闪烁）
+            if SettingsWave.mode == .none || !SettingsWave.canPlay {
+                splash.removeFromSuperview()
+            } else if #available(iOS 17.0, *) {
                 SettingsWaveRunner.playLive(on: self, content: launchImg, source: SettingsWave.source(for: size)) {
                     splash.removeFromSuperview()                                   // 第一帧已接管，撤掉启动画面
                 }
@@ -332,9 +334,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             zoomCtl.frame = CGRect(x: f.minX, y: f.maxY - 160, width: f.width, height: 160)
         }
         bottomBar.frame = CGRect(x: 0, y: H - barH, width: W, height: barH)
-        palette.frame = CGRect(x: 8, y: H - bot - 286, width: W - 16, height: 280)
-        presetLabel.frame = CGRect(x: (W - 130) / 2, y: palette.frame.minY - 62, width: 130, height: 26)
-        pageDots.frame = CGRect(x: (W - 220) / 2, y: palette.frame.minY - 32, width: 220, height: 20)
+        // 调色盘这三个视图在动画中会带位移变换：这里用 bounds + center 摆位，不给带变换的视图赋 frame（否则会被位移带偏）
+        let pf = CGRect(x: 8, y: H - bot - 286, width: W - 16, height: 280)
+        let lf = CGRect(x: (W - 130) / 2, y: pf.minY - 62, width: 130, height: 26)
+        let df = CGRect(x: (W - 220) / 2, y: pf.minY - 32, width: 220, height: 20)
+        for (v, r) in [(palette, pf), (presetLabel, lf), (pageDots, df)] as [(UIView, CGRect)] {
+            v.bounds = CGRect(origin: .zero, size: r.size); v.center = CGPoint(x: r.midX, y: r.midY)
+        }
         spinner.center = stage.center
         layoutBottom()
     }
@@ -553,7 +559,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     }
     private func syncButtons() {
         btnLive.active = st.liveOn; btnLive.isEnabled = mode == .photo; btnLive.alpha = mode == .photo ? 1 : 0.4
-        btnPalette.active = !(st.gradeBack.isNeutral && st.gradeFront.isNeutral) || paletteOpen
+        btnPalette.active = !(st.gradeBack.isPaletteNeutral && st.gradeFront.isPaletteNeutral) || paletteOpen
         updatePaletteGlyph()
         btnTorch.active = torchOn; btnMirror.active = st.mirror
         btnLayout.setSymbol(engine.layout.style == .pip ? "rectangle.split.1x2" : "pip", size: 34)
@@ -773,6 +779,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         v.onToggleDual = { [weak self] on, done in self?.setDual(on, done) }
         v.onOpenPalette = { [weak self] in self?.setPalette(true) }
         v.onOpenRatio = { [weak self] in self?.setSpecPanel(true) }
+        v.onOpenFilter = { [weak self] in self?.openFilter() }
+        v.onOpenPano = { [weak self] in self?.openPano() }
         v.timerSec = st.timerSec
         v.onCycleTimer = { [weak self] in
             guard let self = self else { return 0 }
@@ -792,6 +800,22 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         present(v, animated: false)
     }
 
+    /// 滤镜影调卡片：选中的滤镜并进调色（GradeState），预览 / 拍照 / 录像一起生效；录制中不让改
+    private func openFilter() {
+        guard !engine.isRecording, !recUI else { say("录制中无法使用滤镜", 3); return }
+        let v = FilterSheetViewController()
+        v.onPick = { [weak self] i in self?.say(i == 0 ? "已关闭滤镜" : "滤镜：" + FilterStore.items[i].name) }
+        v.isBusy = { [weak self] in self?.engine.isRecording ?? false }
+        v.modalPresentationStyle = .overFullScreen
+        present(v, animated: false)
+    }
+
+    /// 360° 全景页面（3.5.0）：导入 / 查看 / 导出。录像中不进，免得打断录制
+    private func openPano() {
+        guard !engine.isRecording, !recUI else { say("录制中无法打开 360° 全景", 3); return }
+        present(PanoListViewController(), animated: true)
+    }
+
     @objc private func openAlbum() {
         let a = DualAlbumViewController(); a.items = items
         a.onClose = { [weak self] in self?.refreshThumb() }
@@ -802,14 +826,76 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     // MARK: - 调色
 
     @objc private func togglePalette() { setPalette(!paletteOpen) }
+    // 调色盘滑入 / 滑出（按「调色盘丝滑动画说明」）：只改 transform 的 ty 和 alpha，不弹簧、不改布局；
+    // 展开 0.42s 曲线 (0.32,0.72)-(0,1)，收起 0.32s 曲线 (0.4,0)-(1,1)；中途再点就从「当前位置」反向，不叠加、不闪回。
+    private var paletteMove: UIViewPropertyAnimator?
+    private var paletteFade: UIViewPropertyAnimator?
+    private var paletteGen = 0
     private func setPalette(_ on: Bool) {
-        paletteOpen = on; palette.isHidden = !on; bottomBar.isHidden = on; zoomCtl.isHidden = on
-        readout.isHidden = !on; presetLabel.isHidden = !on; pageDots.isHidden = !on
+        paletteOpen = on
         timerTop.constant = on ? 44 : 10
         UIView.animate(withDuration: 0.2) { self.stage.layoutIfNeeded() }
         if on { focusBox.hide() }
         if on { palette.setSingle(!engine.dual, front: !mainIsBack); palette.syncFromState(); paletteChanged() }
         syncButtons()
+
+        paletteGen += 1
+        let gen = paletteGen
+        let slide: [UIView] = [palette, presetLabel, pageDots]          // 跟着面板一起滑
+        let fadeOnly: [UIView] = [readout]                              // 顶部读数只淡入淡出
+        let bars: [UIView] = [bottomBar, zoomCtl]                       // 原来的底栏 / 变焦条淡出再藏起来
+        // 先把正在跑的动画停在「当前位置」，新动画从这里开始（互斥）
+        // 只有「还在跑」的动画才能停：对已经结束的动画调用 finishAnimation 会直接崩溃，所以必须先看 state
+        for a in [paletteMove, paletteFade] {
+            if let a = a, a.state == .active { a.stopAnimation(false); a.finishAnimation(at: .current) }
+        }
+        paletteMove = nil; paletteFade = nil
+
+        if UIAccessibility.isReduceMotionEnabled {                      // 减少动态效果：直接切换
+            for v in slide + fadeOnly { v.isHidden = !on; v.transform = .identity; v.alpha = 1 }
+            for v in bars { v.isHidden = on; v.alpha = 1 }
+            return
+        }
+        // 面板顶边（含上方的预设名 / 圆点）整体移到屏幕底部之下需要的位移
+        let top = palette.center.y - palette.bounds.height / 2 - 62
+        let off = CGAffineTransform(translationX: 0, y: view.bounds.height - top)
+        if on {
+            if palette.isHidden {                                       // 全新出现：先放到屏幕底部之下，再开始动画（不闪现）
+                for v in slide { v.transform = off; v.alpha = 0 }
+                readout.alpha = 0
+            }
+            for v in slide + fadeOnly { v.isHidden = false }
+        }
+        let move = UIViewPropertyAnimator(duration: on ? 0.42 : 0.32,
+                                          controlPoint1: on ? CGPoint(x: 0.32, y: 0.72) : CGPoint(x: 0.4, y: 0),
+                                          controlPoint2: on ? CGPoint(x: 0, y: 1) : CGPoint(x: 1, y: 1)) {
+            for v in slide { v.transform = on ? .identity : off }
+        }
+        move.addCompletion { [weak self] pos in
+            guard let self = self, pos == .end, self.paletteGen == gen, !on else { return }
+            for v in slide + fadeOnly { v.isHidden = true; v.transform = .identity; v.alpha = 1 }
+        }
+        // 透明度：展开时前 0.2 秒 0→1；收起时后 0.2 秒 1→0
+        let fade = UIViewPropertyAnimator(duration: 0.2, curve: .linear) {
+            for v in slide + fadeOnly { v.alpha = on ? 1 : 0 }
+        }
+        paletteMove = move; paletteFade = fade
+        move.startAnimation()
+        fade.startAnimation(afterDelay: on ? 0 : 0.12)
+        // 底栏 / 变焦条
+        if on {
+            UIView.animate(withDuration: 0.15, delay: 0, options: [.beginFromCurrentState], animations: {
+                for v in bars { v.alpha = 0 }
+            }, completion: { [weak self] _ in
+                guard let self = self, self.paletteGen == gen else { return }
+                for v in bars { v.isHidden = true; v.alpha = 1 }
+            })
+        } else {
+            for v in bars { if v.isHidden { v.alpha = 0 }; v.isHidden = false }
+            UIView.animate(withDuration: 0.25, delay: 0.12, options: [.beginFromCurrentState], animations: {
+                for v in bars { v.alpha = 1 }
+            })
+        }
     }
     /// 正在显示 / 修改的那套调色（前置选「前置」，其余显示后置的）
     private var shownGrade: GradeState { st.gradeTarget == 1 ? st.gradeFront : st.gradeBack }

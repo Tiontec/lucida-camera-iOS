@@ -7,13 +7,14 @@ enum SettingsWave {
     /// 设置里的「波浪动效」：微模糊 4 pt；无模糊 0.01（管线不变，几乎不模糊）
     static var blurRadius: Double { 0.01 }      // 苹果不再有「微模糊」：液态玻璃折射失效时就是无模糊
 
-    /// 设置选的是「液态玻璃折射」（苹果里它的值是 soft），并且系统够新（Xcode 26 编译 + iOS 26 运行）
-    static var glassOn: Bool {
-        guard SettingsStore.get("waveBlur") == "soft" else { return false }
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) { return true }
-        #endif
-        return false
+    /// 苹果端「波浪动效」（存的值 → 含义）：soft = 快速冷启动（默认，实时版）；clear = 截图折射（静态截图 + 折射）；none = 无
+    enum Mode { case live, refract, none }
+    static var mode: Mode {
+        switch SettingsStore.get("waveBlur") {
+        case "clear": return .refract
+        case "none": return .none
+        default: return .live
+        }
     }
 
     static var canPlay: Bool {
@@ -61,43 +62,32 @@ enum SettingsWave {
     }
 }
 
-/// 波浪的舞台：两张截图，一个开关。翻转开关 = 播放。
+/// 截图折射舞台：两张截图；翻转开关 = 播放；中途翻回去 = 从当前进度倒放
 @available(iOS 17.0, *)
-private struct SettingsWaveStage: View {
+private struct SettingsWaveRefractStage: View {
     let content: UIImage
     let revealed: UIImage
-    let startRevealed: Bool
     let source: CGRect
+    @ObservedObject var model: SettingsWaveModel
     let onFinish: () -> Void
-
-    @State private var isRevealed: Bool
-
-    init(content: UIImage, revealed: UIImage, startRevealed: Bool, source: CGRect, onFinish: @escaping () -> Void) {
-        self.content = content
-        self.revealed = revealed
-        self.startRevealed = startRevealed
-        self.source = source
-        self.onFinish = onFinish
-        _isRevealed = State(initialValue: startRevealed)
-    }
 
     private var style: DistortionWaveStyle {
         var s = DistortionWaveStyle.vertical
-        s.aberration = 0.35          // dsh-go 的 App 里实际用的色散值（库里的默认是 0.78）
-        s.blur = SettingsWave.blurRadius             // 设置里的「波浪动效」
+        s.aberration = 0.35          // 与截图折射一致（库里的默认是 0.78）
+        s.blur = SettingsWave.blurRadius
         return s
     }
 
     var body: some View {
-        DistortionWave(isRevealed: isRevealed, source: source, style: style, onFinish: onFinish) {
+        DistortionWave(isRevealed: model.isRevealed, source: source, style: style, onFinish: onFinish) {
             Image(uiImage: content).resizable().ignoresSafeArea()
         } revealed: {
             Image(uiImage: revealed).resizable().ignoresSafeArea()
         }
         .ignoresSafeArea()
         .onAppear {
-            // 先让第一帧显示起点画面，再翻转，动画才会开始
-            DispatchQueue.main.async { isRevealed = !startRevealed }
+            // 第一帧先停在起点，再翻转，动画才会开始（前进：false → true；返回：true → false）
+            DispatchQueue.main.async { model.isRevealed = !model.startRevealed }
         }
     }
 }
@@ -182,59 +172,107 @@ enum SettingsWaveRunner {
         hc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.view.addSubview(hc.view)
         hc.didMove(toParent: host)
-        if SettingsWave.glassOn {
-            if #available(iOS 26.0, *) {
-                SettingsGlassBubble.attach(host: host.view, source: source, model: model, forward: forward, duration: forward ? 3.62 : 2.5)
-            }
-        }
         return model
     }
 
     /// 在 host 上播一次波浪；结束后移除覆盖层，再调用 completion
     /// 在 host 上播一次波浪；结束后移除覆盖层，再调用 completion（旧的截图版，设置页已不再使用）
-    static func play(on host: UIViewController, content: UIImage, revealed: UIImage, forward: Bool, completion: @escaping () -> Void) {
-        let size = host.view.bounds.size
-        let src = SettingsWave.source(for: size)
-        var hosting: UIHostingController<SettingsWaveStage>?
-        let stage = SettingsWaveStage(content: content, revealed: revealed, startRevealed: !forward, source: src) {
+    /// 截图折射（静态）：两张截图 + 折射；返回模型，用来中途倒放。completion(是否停在 revealed 一侧)
+    @discardableResult
+    static func playStatic(on host: UIViewController, content: UIImage, revealed: UIImage, forward: Bool, completion: @escaping (Bool) -> Void) -> SettingsWaveModel {
+        let model = SettingsWaveModel(startRevealed: !forward)
+        var hosting: UIHostingController<SettingsWaveRefractStage>?
+        var finished = false
+        let stage = SettingsWaveRefractStage(content: content, revealed: revealed, source: SettingsWave.source(for: host.view.bounds.size), model: model) {
+            guard !finished else { return }
+            finished = true
             if let hc = hosting {
                 hc.willMove(toParent: nil)
                 hc.view.removeFromSuperview()
                 hc.removeFromParent()
             }
-            completion()
+            hosting = nil
+            completion(model.isRevealed)
         }
         let hc = UIHostingController(rootView: stage)
         hosting = hc
         hc.view.backgroundColor = .clear
+        hc.view.isUserInteractionEnabled = false
         host.addChild(hc)
         hc.view.frame = host.view.bounds
         hc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.view.addSubview(hc.view)
         hc.didMove(toParent: host)
+        return model
     }
 }
 
-/// 设置页的导航：前进（进入故障报告）与返回（离开故障报告）
+/// 关于澄影的截图缓存：内容没改就复用；关于页内容改了，就把 SettingsWaveNav.aboutRevision 加 1
+enum AboutSnapshot {
+    private static func url(_ key: String) -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return dir.appendingPathComponent("aboutSnapshot-\(key).png")
+    }
+    static func load(_ key: String) -> UIImage? { UIImage(contentsOfFile: url(key).path) }
+    static func save(_ img: UIImage, _ key: String) {
+        guard let data = img.pngData() else { return }
+        try? data.write(to: url(key), options: .atomic)
+    }
+}
+
+/// 设置页的导航：设置 → 故障报告 / 关于澄影（前进），返回（后退）。三种模式：快速冷启动（实时）、截图折射（静态）、无
 @available(iOS 17.0, *)
 enum SettingsWaveNav {
-    /// 正在播的波浪：播的过程中按返回 = 从当前位置倒放
+    /// 正在播的波浪：播的过程中按返回 = 从当前进度倒放
     static var activeModel: SettingsWaveModel?
+    /// 关于页内容改了，就把它 +1（缓存的截图会重新生成）
+    static let aboutRevision = 1
+    static var aboutCacheKey: String { "\(AppInfo.version)-\(AppInfo.build)-r\(aboutRevision)" }
 
-    /// 设置 → 故障报告：故障报告页直接放好（底下是真实页面），覆盖层盖着设置的截图「收回」，波浪扫过的地方露出真实页面
-    static func forward(nav: UINavigationController, to: UIViewController) {
+    /// 把还没显示的页面临时放进窗口截图，截完立即移除（液态玻璃之类的效果只有在窗口里才能截到）
+    private static func refractShotPage(_ vc: UIViewController, in host: UIView, size: CGSize) -> UIImage {
+        vc.loadViewIfNeeded()
+        (vc as? SettingsPageViewController)?.rebuild()
+        let v = vc.view!
+        v.removeFromSuperview()
+        host.insertSubview(v, at: 0)
+        v.frame = CGRect(origin: .zero, size: size)
+        v.setNeedsLayout()
+        v.layoutIfNeeded()
+        let img = SettingsWave.shotHierarchy(of: v, size: size)
+        v.removeFromSuperview()
+        return img
+    }
+
+    /// 前进：设置 → 故障报告 / 关于澄影
+    static func forward(nav: UINavigationController, to: UIViewController, cacheKey: String? = nil) {
         let size = nav.view.bounds.size
         nav.view.layoutIfNeeded()
-        let content = SettingsWave.shotHierarchy(of: nav.view, size: size)      // 现在看到的（设置）
-        (to as? SettingsPageViewController)?.rebuild()
-        nav.pushViewController(to, animated: false)
-        activeModel = SettingsWaveRunner.playInteractive(on: nav, content: content, source: SettingsWave.source(for: size), forward: true) { endedRevealed in
-            activeModel = nil
-            if !endedRevealed { nav.popViewController(animated: false) }       // 中途返回倒放到了设置：不要故障报告页
+        switch SettingsWave.mode {
+        case .none:
+            nav.pushViewController(to, animated: false)
+        case .live:
+            let content = SettingsWave.shotHierarchy(of: nav.view, size: size)      // 现在看到的（设置）
+            (to as? SettingsPageViewController)?.rebuild()
+            nav.pushViewController(to, animated: false)                             // 新页直接放好，底下是真实页面
+            activeModel = SettingsWaveRunner.playInteractive(on: nav, content: content, source: SettingsWave.source(for: size), forward: true) { endedRevealed in
+                activeModel = nil
+                if !endedRevealed { nav.popViewController(animated: false) }       // 中途返回倒放到了设置
+            }
+        case .refract:
+            let content = SettingsWave.shotHierarchy(of: nav.view, size: size)      // 现在看到的（设置）：截图
+            var revealed: UIImage? = nil
+            if let k = cacheKey, let cached = AboutSnapshot.load(k) { revealed = cached }
+            let shot = revealed ?? refractShotPage(to, in: nav.view, size: size)    // 新页：截图（关于页用缓存）
+            if let k = cacheKey, revealed == nil { AboutSnapshot.save(shot, k) }
+            activeModel = SettingsWaveRunner.playStatic(on: nav, content: content, revealed: shot, forward: true) { endedRevealed in
+                activeModel = nil
+                if endedRevealed { nav.pushViewController(to, animated: false) }   // 波浪结束：正式放入页面栈
+            }
         }
     }
 
-    /// 故障报告 → 设置：故障报告页留在下面，覆盖层从它开始收回，收完露出设置，再把故障报告页移走
+    /// 返回：故障报告 / 关于澄影 → 设置
     static func back(nav: UINavigationController) {
         let stack = nav.viewControllers
         guard stack.count >= 2, activeModel == nil else { return }
@@ -242,52 +280,25 @@ enum SettingsWaveNav {
         let size = nav.view.bounds.size
         nav.view.layoutIfNeeded()
         under.loadViewIfNeeded()
-        (under as? SettingsPageViewController)?.rebuild()                       // 右边的当前值要刷新
+        (under as? SettingsPageViewController)?.rebuild()                         // 右边的当前值要刷新
         under.view.frame = CGRect(origin: .zero, size: size)
         under.view.layoutIfNeeded()
-        let content = SettingsWave.shotHierarchy(of: under.view, size: size)   // 要回到的（设置）
-        activeModel = SettingsWaveRunner.playInteractive(on: nav, content: content, source: SettingsWave.source(for: size), forward: false) { _ in
-            activeModel = nil
-            nav.popViewController(animated: false)                              // 波浪收完：故障报告页移走
+        switch SettingsWave.mode {
+        case .none:
+            nav.popViewController(animated: false)
+        case .live:
+            let content = SettingsWave.shotHierarchy(of: under.view, size: size)   // 要回到的（设置）
+            activeModel = SettingsWaveRunner.playInteractive(on: nav, content: content, source: SettingsWave.source(for: size), forward: false) { _ in
+                activeModel = nil
+                nav.popViewController(animated: false)
+            }
+        case .refract:
+            let content = SettingsWave.shotHierarchy(of: under.view, size: size)   // 要回到的（设置）：截图
+            let revealed = SettingsWave.shotHierarchy(of: nav.view, size: size)    // 现在看到的（会被收回）：截图
+            activeModel = SettingsWaveRunner.playStatic(on: nav, content: content, revealed: revealed, forward: false) { _ in
+                activeModel = nil
+                nav.popViewController(animated: false)
+            }
         }
     }
 }
-
-
-// 液态玻璃折射（系统 UIGlassEffect）：只有 Xcode 26 才编译这一段；更老的 Xcode 直接跳过，设置里的「液态玻璃折射」退回无模糊
-#if compiler(>=6.2)
-@available(iOS 26.0, *)
-enum SettingsGlassBubble {
-    /// 玻璃罩从光源长出来（前进）或收回光源（返回），跟着波浪一起运动；波浪结束后玻璃罩消失，下面是实时的画面
-    static func attach(host: UIView, source: CGRect, model: SettingsWaveModel, forward: Bool, duration: TimeInterval) {
-        let maxR = hypot(host.bounds.width, host.bounds.height)
-        let c = CGPoint(x: source.midX, y: source.midY)
-        func frame(_ r: CGFloat) -> CGRect { CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r) }
-        let startR: CGFloat = forward ? 1 : maxR
-        let endR: CGFloat = forward ? maxR : 1
-        let glass = UIVisualEffectView(effect: UIGlassEffect())
-        glass.frame = frame(startR)
-        glass.layer.cornerRadius = startR
-        glass.clipsToBounds = true
-        glass.isUserInteractionEnabled = false
-        host.addSubview(glass)
-        let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.22, y: 1), controlPoint2: CGPoint(x: 0.36, y: 1))
-        let anim = UIViewPropertyAnimator(duration: duration, timingParameters: timing)
-        anim.addAnimations {
-            glass.frame = frame(endR)
-            glass.layer.cornerRadius = endR
-        }
-        anim.addCompletion { pos in
-            if pos != .current { glass.removeFromSuperview() }
-        }
-        model.onFlip = { revealed in
-            anim.isReversed = (revealed != forward)     // 开关翻到「终点状态」就正放，翻回去就倒放
-        }
-        anim.startAnimation()
-    }
-}
-#else
-enum SettingsGlassBubble {
-    static func attach(host: UIView, source: CGRect, model: SettingsWaveModel, forward: Bool, duration: TimeInterval) {}
-}
-#endif

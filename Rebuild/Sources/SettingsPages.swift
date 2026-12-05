@@ -15,8 +15,8 @@ final class SettingsContext {
     func push(_ kind: SettingsPageKind) {
         guard let nav = nav else { return }
         let to = SettingsPageViewController(ctx: self, kind: kind)
-        if case .page("log") = kind, SettingsWave.canPlay, #available(iOS 17.0, *) {
-            SettingsWaveNav.forward(nav: nav, to: to)      // 设置 → 故障报告：播前进波浪
+        if case .page(let a) = kind, a == "log" || a == "about", SettingsWave.canPlay, #available(iOS 17.0, *) {
+            SettingsWaveNav.forward(nav: nav, to: to, cacheKey: a == "about" ? SettingsWaveNav.aboutCacheKey : nil)   // 设置 → 故障报告 / 关于：播前进波浪
             return
         }
         nav.pushViewController(to, animated: true)
@@ -119,18 +119,18 @@ final class SettingsPageViewController: UIViewController {
         super.viewWillAppear(animated)
         rebuild()      // 从子页回来时，右侧的当前值要刷新
         // 故障报告页：关掉左滑返回。左滑会绕过波浪、直接滑走页面，返回只走按钮（波浪）
-        if case .page("log") = kind { navigationController?.interactivePopGestureRecognizer?.isEnabled = false }
+        if case .page(let a) = kind, a == "log" || a == "about" { navigationController?.interactivePopGestureRecognizer?.isEnabled = false }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if case .page("log") = kind { navigationController?.interactivePopGestureRecognizer?.isEnabled = true }
+        if case .page(let a) = kind, a == "log" || a == "about" { navigationController?.interactivePopGestureRecognizer?.isEnabled = true }
     }
 
     @objc private func backTapped() {
         if #available(iOS 17.0, *), let m = SettingsWaveNav.activeModel { m.isRevealed = false; return }   // 动画中途返回：从当前位置倒放
         if isHome { dismiss(animated: true); return }
-        if case .page("log") = kind, SettingsWave.canPlay, #available(iOS 17.0, *), let nav = navigationController {
+        if case .page(let a) = kind, a == "log" || a == "about", SettingsWave.canPlay, #available(iOS 17.0, *), let nav = navigationController {
             SettingsWaveNav.back(nav: nav)                 // 故障报告 → 设置：播返回波浪
             return
         }

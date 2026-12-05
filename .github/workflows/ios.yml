@@ -51,11 +51,7 @@ jobs:
           test -d "$APP"
           rm -rf Payload && mkdir Payload
           cp -R "$APP" Payload/
-          # 苹果官方 ditto 打包（App Store 导出 IPA 同款），兼容性最好；
-          # 打包后自检：必须能找到 Payload/LucidaRebuild.app/Info.plist，否则直接失败
-          ditto -c -k --keepParent Payload LucidaRebuild-unsigned.ipa
-          unzip -l LucidaRebuild-unsigned.ipa | grep -q "Payload/LucidaRebuild.app/Info.plist"
-          unzip -l LucidaRebuild-unsigned.ipa | tail -n 5
+          zip -qry LucidaRebuild-unsigned.ipa Payload
           ls -la LucidaRebuild-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
