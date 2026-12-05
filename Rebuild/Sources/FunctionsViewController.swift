@@ -150,7 +150,7 @@ final class FunctionsViewController: UIViewController {
             setHeight(hMin)
             zoomVisual(0, src: src)
             content.alpha = 0                                      // 里面的内容晚一点淡入，缩放中不乱晃
-            UIView.animate(withDuration: 0.5, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
+            UIView.animate(withDuration: 0.5, delay: 0, usingSpringWithDamping: 1.0, initialSpringVelocity: 0,   // 1.0 = 不过冲、不回弹，只有先快后缓的丝滑到位
                            options: [.allowUserInteraction], animations: {
                 self.sheet.transform = .identity
                 self.sheet.layer.cornerRadius = self.endRadius
@@ -245,20 +245,29 @@ final class FunctionsViewController: UIViewController {
     @objc private func dimTapped() { if editingPanel { finishEditing() } else { dismissPanel() } }
 
     /// 面板收下去再关掉；then 在关掉之后执行（比如接着打开调色盘 / 设置）
-    private func dismissPanel(then: (() -> Void)? = nil) {
+    /// overlap = true：下一段动画（调色盘从下方升起）不等本面板完全消失，缩回进行到约六成时就开始，两段首尾相接、
+    /// 屏幕上不会出现「空一下」。只有下一段动画不需要先把本控制器撤掉时才能用（调色盘不需要；弹别的页面的都不用）。
+    private func dismissPanel(overlap: Bool = false, then: (() -> Void)? = nil) {
         if closing { return }
         closing = true
         if let srcFn = sourceRect, !UIAccessibility.isReduceMotionEnabled {
             // 缩回「现在」的按钮位置（关闭时重新取，转屏 / 滚动后按钮可能挪了）；先缓后快，没有回弹
             let src = srcFn()
+            var thenFired = false
+            func fireThen() { if !thenFired { thenFired = true; then?() } }
             UIView.animate(withDuration: 0.34, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
                 self.zoomVisual(0, src: src)
                 self.content.alpha = 0
                 self.dim.alpha = 0
             }, completion: { _ in
-                self.sheet.transform = .identity
-                self.dismiss(animated: false) { then?() }
+                // 关键：动画结束时面板「停在缩小后的位置」并且已经看不见，直接撤掉控制器。
+                // 以前这里把 transform 复位成整张大小，圆角还是缩放时算出的巨大数值，撤掉前会闪出一个大胶囊（录屏里约 0.13 秒）。
+                self.sheet.isHidden = true
+                self.dismiss(animated: false) { fireThen() }
             })
+            // 最后一小段把面板本身淡掉，缩到按钮上时「融进」按钮，不是啪地消失
+            UIView.animate(withDuration: 0.12, delay: 0.22, options: [.curveLinear, .beginFromCurrentState]) { self.sheet.alpha = 0 }
+            if overlap { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { fireThen() } }
             return
         }
         UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
@@ -342,7 +351,7 @@ final class FunctionsViewController: UIViewController {
         switch tile.item.action {
         case .openPalette:
             let cb = onOpenPalette
-            dismissPanel { cb?() }
+            dismissPanel(overlap: true) { cb?() }
         case .toggleDual:
             guard !dualBusy, let toggle = onToggleDual else { return }
             dualBusy = true

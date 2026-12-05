@@ -8,7 +8,13 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "3.6.0", date: "2026-12-05", group: "new", items: [
+        UpdateEntry(version: "3.6.1", date: "2026-12-05", group: "new", items: [
+            UpdateItem(title: "多功能面板缩回不再闪烁", body: "修好了缩回到按钮的最后一刻，面板整张闪回、出现一个大胶囊再消失的问题（录屏里约 0.13 秒）；现在缩到按钮上就融进去，干净利落。"),
+            UpdateItem(title: "展开不再回弹", body: "去掉了展开时「冲过头再弹回」，先快后缓、丝滑到位；和调色盘的滑入滑出用同一套手感。"),
+            UpdateItem(title: "中途点击不再乱跳", body: "展开没完就关，从当前位置往回缩，不会先跳回起点再动。"),
+            UpdateItem(title: "点「调色盘」首尾相接", body: "面板缩回进行到一半多时，调色盘就开始从下方升起，中间不再空一下。"),
+        ]),
+        UpdateEntry(version: "3.6.0", date: "2026-12-05", group: "old", items: [
             UpdateItem(title: "360° 全景（第一小版）", body: "多功能面板里的「360° 全景」不再是灰色了。点进去是全景列表，可以导入 .sphere 文件和普通的 2:1 全景图，拖动画面环视、双指缩放查看，也能导出 .sphere 或 JPG、重命名、删除。"),
             UpdateItem(title: "和网页版澄影的 .sphere 文件互通", body: "网页版导出的 .sphere 可以直接导入，这里导出的也能在网页版里打开。"),
             UpdateItem(title: "数据只在本机，不联网", body: "导入、查看都在手机里完成，列表保存在应用自己的目录里；想长期保存请用「导出」备份成 .sphere 文件。"),
