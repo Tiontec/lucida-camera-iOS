@@ -105,6 +105,7 @@ def check_static():
     if IOS:
         run([sys.executable, "tools/swift_lint.py", "Rebuild/Sources"], "swift_lint")
         run([sys.executable, "tools/swift_refs.py", "Rebuild/Sources"], "swift_refs")
+        run([sys.executable, "tools/swift_undefined.py", "Rebuild/Sources"], "swift_undefined（调用的函数找不到）")
         files = []
         for d, _, fs in os.walk(os.path.join(ROOT, "Rebuild")):
             files += [os.path.relpath(os.path.join(d, f), ROOT) for f in fs if f.endswith(".swift")]
@@ -113,6 +114,8 @@ def check_static():
         run([sys.executable, "tools/java_refs.py", "app/src/main/java/com/lucida/camera"], "java_refs")
         run([sys.executable, "tools/java_arity.py", "app/src/main/java/com/lucida/camera"], "java_arity（参数个数）")
         run([sys.executable, "tools/java_collide.py", "app/src/main/java/com/lucida/camera"], "java_collide（和系统方法撞名）")
+        run([sys.executable, "tools/java_shadow.py", "app/src/main/java/com/lucida/camera"], "java_shadow（匿名类遮蔽外层方法）")
+        run([sys.executable, "tools/java_undefined.py", "app/src/main/java/com/lucida/camera"], "java_undefined（调用的方法找不到）")
     for rel in (".github/workflows/ios.yml" if IOS else ".github/workflows/android.yml",):
         if os.path.exists(os.path.join(ROOT, rel)): ok(rel + " 在")
         else: bad("缺少 " + rel + "（GitHub 不会自动打包）")

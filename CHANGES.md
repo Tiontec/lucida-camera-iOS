@@ -1,3 +1,109 @@
+# 3.7.1 更新说明（两端）
+
+## 这一版做了什么：修安卓 3.7.0 的编译失败（来自「3.7.0 编译问题报告」）
+- **错误**：`DualCameraActivity.java` 第 1426 行 `waitForCameraThenWave` 调用 `playSplashWave(sp)`，但这个方法在 3.7.0 里不存在，javac 报「cannot find symbol: method playSplashWave(FrameLayout)」，**无法产出 APK**。
+- **原因（报告分析得对，我再补一点）**：不是我合并时弄丢的——**你们 3.3.1-fix6 那个包本身就缺这个调度方法**：fix6 把旧的 `playSplashWave` 改名成了 `playSplashWaveLive`、把 `startSplashRefractIfOn` 删了，调用处却没跟着改。我合并时原样带了过来，而且我上一轮的检查也没有覆盖这一类错误，所以没发现。
+- **连带问题**：`captureCameraForSplash` 在 3.7.0 里没有任何调用者，「截图折射」整条分支是孤儿代码（就算编过也不会执行）。
+- **修法**：按报告补回两个方法（和 fix5 的逻辑一致，调用关系对齐 3.7.0 现有名字）：
+  - `playSplashWave(sp)`：先问 `startSplashRefractIfOn(sp)`，能走就走；不能走就回落到 `playSplashWaveLive(sp)`（「无」模式也在 `playSplashWaveLive` 里处理：只有图标，直接开拍）。
+  - `startSplashRefractIfOn(sp)`：API ≥ 26、模式是「截图折射」、预览 Surface 有效、尺寸有效时，截启动画面并调 `captureCameraForSplash`，返回 true；否则返回 false。
+  - 不采用报告里的备选（直接改成调用 `playSplashWaveLive`）：那样「截图折射」会静默失效，和设置项对不上。
+- **苹果端**：没有代码改动，只是和安卓一起升到 3.7.1（苹果 build 41；安卓 versionCode 300701）。
+
+## 这次新增的检查（专查这一类「调用还在、被调的没了」）
+这类错误在合并时最容易留下，而我之前的所有检查（`java_refs`、`java_arity`、`java_collide`、`java_shadow`、`swift_lint`、`swift_refs`）**都查不出**。我用故意写的错误调用验证过：苹果的两个旧检查对它都报「0 个问题」。所以新增：
+- `tools/java_undefined.py`（安卓）和 `tools/swift_undefined.py`（苹果），都已接进 `release.py check`：列出每个「未限定的调用」，如果工程里没有声明这个名字、也不在系统方法白名单里，就报。白名单用「已经编译通过过的版本」统计（安卓用 3.6.2，苹果用 3.6.0），所以不会误报系统方法。
+- **验证**：安卓脚本对出错的 3.7.0 精确指出第 1426 行（和 javac 报告完全一致）；对 3.6.2 基线无误报；补回后通过。苹果脚本对故意写的悬空调用报出，对 3.6.0 基线和当前苹果代码无误报、无遗漏。
+- 我还用同样的办法扫了他们的原始包：只有 `playSplashWave` 这一处悬空，没有第二处。
+- 局限：是「名字找得到」的粗查，不能替代编译；参数类型、返回值类型对不对它查不到。
+
+## 检查（没有 Gradle / Xcode，**未编译**）
+- 安卓：`java_refs`、`java_arity`、`java_collide`、`java_shadow`、`java_undefined` 全部 0；苹果：`swift_lint`、`swift_refs`、`swift_balance`、`swift_undefined` 全部 0。
+- 补回的两个方法我按编译器的角度读过：`sv` 是 `SurfaceView` 字段、`root` 是 `FrameLayout` 字段、`WaveTransitionView.mode(Context)` 是同包可见的静态方法、`captureCameraForSplash` 的参数个数和类型对得上。请以你那边的编译为准。
+
+## 测试清单
+1. 安卓：GitHub 自动打包能出 APK。
+2. 设置里打开「启动动画」，波浪动效选「截图折射」，冷启动：停约 1 秒，等相机画面出来后折射着退开，露出真实界面。
+3. 选「快速冷启动」：圆形遮罩露出真实界面；选「无」：只有图标，直接开拍。
+4. 其余功能和 3.7.0 一样。
+
+
+---
+
+# 3.7.0 更新说明（两端）
+
+## 这一版做了什么：并入 B 的更新版 3.3.1（iOS build 38 / 安卓 fix6）
+来源：`澄影-融合交付包-3.3.1.zip`（`LucidaRebuild-ios-3.3.1-build38.zip`、`lucida-rebuild-android-project-3.3.1-fix6.zip`、融合交付说明书）。
+版本按说明书定为 **3.7.0**：苹果 build 40（两边最大 build 39，再加 1）；安卓 versionCode 300700。
+
+### 合并方法
+- 共同祖先 = 上一次合并进来的 3.3.1；他们这次对它改了 **iOS 3 个文件、安卓 4 个文件，并删除 1 个文件**；我们这边（3.6.2）在此之上有缩放展开、调色盘滑动、滤镜影调、360° 全景、玻璃融合、设置界面对齐等大量改动，用三方合并把两边叠在一起。
+- **两边都改过的 3 个文件全部自动合上，没有内容冲突**：`DualCamViewController.swift`、`DualCameraActivity.java`、`DualSettingsView.java`。其余文件我们这边没动过，直接取他们的。
+- 说明书「清单之外一律不动」：除下面列出的文件，别的文件一个字没改。生成文件 `SettingsData`、`ContentData` 用生成器重新生成，没有手改。
+
+### 并进来的（逐条对应说明书）
+**苹果**
+- `DualCamEngine.swift`：缓存最后一帧预览合成画面 `lastPreviewPB`，线程安全的 `snapshotPreview()`（我核对过所有加锁位置，没有重入死锁）。
+- `DualCamViewController.swift`：`startSplashIfOn` 三分支（无 / 截图折射 / 快速冷启动）；新增 `uiImage(from:)`。
+- `Wave/SettingsWaveTransition.swift`：取他们的版本——**删掉**旧实时版函数 `playLive`、`playInteractive`、`SettingsWaveLiveStage`，不再有两套并存；全工程已没有这些名字的任何引用。
+**安卓**
+- `DualCameraActivity.java`：开屏分流（截图折射用 PixelCopy 等预览出画面再截，叠上界面后开始波浪；实时版 `playSplashWaveLive`；「无」直接移除启动画面）；变焦：`refreshZoomRange` 里重算镜头范围、自动切长焦、超过硬件上限的部分交给 GL 软件放大。
+- `GlComposer.java`：新增 `setSoftZoom`、`uploadTexMat`（预览和录像共用同一条数码变焦路径）。
+- `ZoomBar.java`：刻度补 50 / 80 / 100，药丸按屏幕宽度等比例缩小（最小 50%）。
+- `DualSettingsView.java`：删掉 RenderEffect 折射相关方法。
+- **删除** `RevealAnimator.java`（全工程已无任何引用）。`DualAlbum.java` 里的 `playLive` 是相册实况播放，和波浪无关，**保留**。
+
+### 按说明书「已确认的决定」处理
+- 苹果变焦：保持原样，没动。
+- 启动图标：保持原样，没动。
+- 开屏冲突：以他们这包的开屏逻辑为准（见上）。
+
+### 我们自己的功能：逐项核对过，全部还在
+缩放展开动画、调色盘滑入滑出、滤镜影调、360° 全景、安卓 `uiImmersive` 改名、`ZoomSheetAnim.run` 类名限定、安卓玻璃融合与设置界面对齐、波浪动效三选项、安卓波浪位图防闪退。
+
+## 说明书里有一处我没法照做
+说明书写「以你的底座（3.1.0 build 33，以及小奕two 的启动器画面）为准」。我始终没有收到名为「启动器画面」的包——小奕two 发来的 3.2.0 里是**滤镜影调**（已并入），没有启动画面相关的改动。如果还有一个「启动器画面」，请再发我，我按说明书第八节第 10 条核对它和开屏不冲突。
+
+## 检查（没有 Xcode / Gradle，**未编译、未真机运行**）
+- 苹果：`swift_lint`、`swift_refs`、`swift_balance` 0 个问题；删除的名字全工程 0 处残留；新引入的符号（`playStatic`、`playMask`、`snapshotPreview`、`uiImage(from:)`）签名和调用对得上。
+- 安卓：`java_refs`、`java_arity`、`java_collide`、`java_shadow` 全部 0；`RevealAnimator` 等已删名字 0 处残留。
+- 他们新增的 Java 代码我按编译器的角度逐段读过（匿名类内调用、final 变量、变量作用域、构造器参数个数、`dens` / `W` 的作用域），没有发现问题；
+- 这些新代码**从未被真正编译过**，请以 GitHub 自动打包为准，报错发我。
+- 安卓 `PixelCopy` 需要 API 24，工程 minSdk 24，满足；说明书写的「Android 8.0 及以上」更保守。
+
+## 测试清单
+说明书第八节的 10 条。我另外建议先测：1) 苹果和安卓能打包安装；2) 多功能面板缩放展开、调色盘滑动、360° 全景、滤镜影调仍然正常；3) 开屏三种模式；4) 安卓放大到 100× 并录像。
+
+
+---
+
+# 3.6.2 更新说明（两端）
+
+## 这一版做了什么：修安卓 3.6.0 的编译失败（来自「android-3.6.0-build-fail」和构建日志）
+- **错误**：`ZoomSheetAnim.java` 的两处调用（`in()` 和 `out()` 里）写在**匿名 `Runnable` 内部**，直接调用 `run(card, source, ...)`。匿名 Runnable 自己有无参 `run()`，javac 在最内层就命中这个名字，不再往外层找，于是报「method run in class <anonymous Runnable> cannot be applied to given types」，**无法产出 APK**。
+- **修法**：两处都改成 `ZoomSheetAnim.run(...)`（加类名限定），行为不变。你仓库里的修复提交 `fff5270` 改的是同样两行，和这一版一致。
+- **为什么上一版（3.6.1）还带着它**：3.6.1 我改的是 `run` 方法内部的动画逻辑，没有动这两处调用，而且这一类错误（匿名类作用域遮蔽外层方法）我上一版新增的 `java_collide` 查不到（它只查「和系统方法撞名」）。
+- **构建日志说明的另一件事**：日志里这次**只有这 2 个编译错误**，其余全部代码（包括调色盘滑动动画、缩放展开、全景、玻璃融合、设置界面、`uiImmersive` 改名）都已经通过 javac。3.6.1 新改的安卓代码（缩回淡出、从当前进度反向、`dismissOverlap` / `startPalette`）**还没被真正编译过**，我逐行按「匿名类内未限定调用」「final 变量」「类型」复核过，但仍请以你那边编译为准。
+- **新增检查脚本** `tools/java_shadow.py`（已接进 `release.py check`）：找每个匿名类 / 实现常见接口的内部类，看里面有没有「未限定的调用，名字和这个类自己（或它的接口，如 Runnable.run、AnimatorListener.onAnimationEnd、工程里自己的接口）的方法同名、参数个数却对不上」。
+  - 验证：对修复前的 3.6.1 源码，它**准确抓到这 2 处**；对修复后的源码通过；全工程再无同类问题，也没有误报（我先后修了两个它自己的缺陷：可变参数 `String...` 被误报、注释里的换行让行号错位）。
+  - 局限：是名字加参数个数级别的检查，没有 android.jar 就不能替代编译，最终以 Gradle 为准。
+- 苹果端：**没有代码改动**，只是和安卓一起升到 3.6.2（苹果 build 39；安卓 versionCode 300602）。
+
+## 检查（没有 Gradle / Xcode，**未编译**）
+- 安卓：`java_refs` 0、`java_arity` 0、`java_collide` 0、`java_shadow` 0；括号配对正常。
+- 苹果：lint / refs / balance 0 个问题。
+- 小奕two 的 `release.py check` 和 `cross` 通过。
+
+## 测试清单
+1. 安卓：GitHub 自动打包能出 APK。
+2. 点多功能按钮：面板从按钮平滑长大，结尾不弹。
+3. 点外面关闭：缩回按钮、最后融进按钮，没有闪一下。
+4. 点「调色盘」：缩回到一半时调色盘开始升起，中间没有空档。
+5. 其余功能和 3.6.1 一样。
+
+
+---
+
 # 3.6.1 更新说明（两端）
 
 ## 这一版做了什么：修「多功能面板」动画的闪烁和乱跳（依据你的录屏逐帧分析）

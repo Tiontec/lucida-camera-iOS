@@ -118,6 +118,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     // ───── 启动画面（3.0.0）：图标 + 澄影文字，停一会儿，波浪过渡到拍摄界面（设置里默认关闭）─────
     private var splashChecked = false
 
+    /// 相机预览的一帧（CVPixelBuffer）转成图片（截图折射用）
+    private func uiImage(from pb: CVPixelBuffer) -> UIImage? {
+        let ci = CIImage(cvPixelBuffer: pb)
+        guard let cg = CIContext().createCGImage(ci, from: ci.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
     private func startSplashIfOn() {
         guard !splashChecked else { return }
         splashChecked = true
@@ -140,8 +147,15 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             if SettingsWave.mode == .none || !SettingsWave.canPlay {
                 splash.removeFromSuperview()
             } else if #available(iOS 17.0, *) {
-                SettingsWaveRunner.playLive(on: self, content: launchImg, source: SettingsWave.source(for: size)) {
-                    splash.removeFromSuperview()                                   // 第一帧已接管，撤掉启动画面
+                if SettingsWave.mode == .refract, let pb = engine.snapshotPreview(), let camImg = uiImage(from: pb) {
+                    // 截图折射：启动画面和相机画面都是截图，两侧都有折射
+                    SettingsWaveRunner.playStatic(on: self, content: launchImg, revealed: camImg, forward: true) { _ in
+                        splash.removeFromSuperview()
+                    }
+                } else {
+                    // 快速冷启动（或还没截到相机画面）：截图盖在上面，圆形区域露出真实的相机界面，没有折射
+                    splash.removeFromSuperview()
+                    SettingsWaveRunner.playMask(on: self, content: launchImg, source: SettingsWave.source(for: size)) { _ in }
                 }
             } else {
                 splash.removeFromSuperview()

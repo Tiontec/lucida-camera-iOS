@@ -139,6 +139,8 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var dragBase: CVPixelBuffer?                     // 主画面（已调色、不含小窗），每来一帧新画面算一次，拖动中的每次重画都复用它
     private var dragBaseN = -1, dragBaseF = -1
     private var lastPvPTS = CMTime.zero
+    /// 最后一次送去预览层的合成帧（开屏截图折射用它截相机画面）
+    private var lastPreviewPB: CVPixelBuffer?
     private var lastPvTime: CFTimeInterval = 0
     private var frontSeq = 0, pvFrontSeq = 0     // 前置来了第几帧 / 取景已经画到第几帧（前置帧率比后置低时，取景跟着前置帧走，小窗才不会一顿一顿）
     private var actualFrontFps = 30
@@ -773,6 +775,12 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     // MARK: - 预览
 
+    /// 最后一帧送去显示的合成画面（线程安全）；还没有画面时返回 nil
+    func snapshotPreview() -> CVPixelBuffer? {
+        lock.lock(); defer { lock.unlock() }
+        return lastPreviewPB
+    }
+
     /// 合成一帧取景画面（pvSize），送去显示，并把这张缓冲返回（实况从它缩小得到）
     @discardableResult
     private func renderPreview(back: CVPixelBuffer, front: CVPixelBuffer?, pts: CMTime) -> CVPixelBuffer? {
@@ -836,6 +844,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// 把一张已经画好的缓冲送进取景层（录像时直接用录像那一帧，不再另外合成一遍）
     private func display(_ dst: CVPixelBuffer, pts: CMTime) {
+        lock.lock(); lastPreviewPB = dst; lock.unlock()   // 缓存最后一帧，开屏截图用
         var fd: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: dst, formatDescriptionOut: &fd)
         guard let fmt = fd else { return }

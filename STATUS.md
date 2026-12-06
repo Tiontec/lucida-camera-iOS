@@ -1,5 +1,26 @@
 # 状态
 
+## 3.7.1
+- 修安卓 3.7.0 编译失败（fix6 遗留：开屏调度方法 playSplashWave 缺失，补回；「截图折射」开屏重新接上）；新增 java_undefined / swift_undefined 两个「悬空调用」检查。苹果无代码改动。未编译，待 GitHub 打包验证。详见 CHANGES.md。
+
+---
+
+# 状态
+
+## 3.7.0
+- 并入 B 的更新版 3.3.1（iOS build 38 / 安卓 fix6）：开屏三模式完善、安卓数码变焦到 100×、删除旧实时版 / RenderEffect 代码。保留我们全部功能。未编译，待 GitHub 打包验证。详见 CHANGES.md。
+
+---
+
+# 状态
+
+## 3.6.2
+- 修安卓 3.6.0 / 3.6.1 的编译失败（ZoomSheetAnim 匿名 Runnable 内 run() 被遮蔽）；新增 tools/java_shadow.py。苹果无代码改动。未编译，待 GitHub 打包验证。详见 CHANGES.md。
+
+---
+
+# 状态
+
 ## 3.6.1
 - 修多功能面板动画：缩回结束闪大胶囊（苹果）、展开回弹、中途点击跳位、点调色盘时的空档；含安卓 setImmersive 编译修正。未编译，待真机录屏对比。详见 CHANGES.md。
 

@@ -8,7 +8,17 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "3.6.1", date: "2026-12-05", group: "new", items: [
+        UpdateEntry(version: "3.7.1", date: "2026-12-06", group: "new", items: [
+            UpdateItem(title: "与安卓同步版本", body: "本版苹果端没有代码改动，只是和安卓一起升到 3.7.1。"),
+        ]),
+        UpdateEntry(version: "3.7.0", date: "2026-12-06", group: "old", items: [
+            UpdateItem(title: "开屏动画（快速冷启动 / 截图折射 / 无）完善", body: "选「无」直接开始拍摄；「截图折射」用相机最后一帧做截图，两侧都有折射；「快速冷启动」用圆形遮罩露出真实的相机界面。"),
+            UpdateItem(title: "清理", body: "删掉了旧的实时版波浪函数，不再有两套并存。"),
+        ]),
+        UpdateEntry(version: "3.6.2", date: "2026-12-06", group: "old", items: [
+            UpdateItem(title: "与安卓同步版本", body: "本版苹果端没有代码改动，只是和安卓一起升到 3.6.2。"),
+        ]),
+        UpdateEntry(version: "3.6.1", date: "2026-12-05", group: "old", items: [
             UpdateItem(title: "多功能面板缩回不再闪烁", body: "修好了缩回到按钮的最后一刻，面板整张闪回、出现一个大胶囊再消失的问题（录屏里约 0.13 秒）；现在缩到按钮上就融进去，干净利落。"),
             UpdateItem(title: "展开不再回弹", body: "去掉了展开时「冲过头再弹回」，先快后缓、丝滑到位；和调色盘的滑入滑出用同一套手感。"),
             UpdateItem(title: "中途点击不再乱跳", body: "展开没完就关，从当前位置往回缩，不会先跳回起点再动。"),
