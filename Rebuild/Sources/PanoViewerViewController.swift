@@ -205,10 +205,7 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
                 let (data, _) = try PanoStore.shared.readPanorama(id)
                 guard let cg = PanoStore.decode(data, maxW: cap) else { throw PanoError.message("全景图损坏或内存不足，无法解码") }
                 w = Float(cg.width)
-                let opts: [MTKTextureLoader.Option: Any] = [
-                    .SRGB: false, .generateMipmaps: true, .origin: MTKTextureLoader.Origin.topLeft,
-                ]
-                tex = try MTKTextureLoader(device: dev).newTexture(cgImage: cg, options: opts)
+                tex = try PanoViewerViewController.makeTexture(cg, dev)
             } catch { err = error.localizedDescription }
             let texOut = tex, errOut = err, wOut = w
             DispatchQueue.main.async {
@@ -225,6 +222,44 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
                 }
             }
         }
+    }
+
+    /// 把 CGImage 变成 Metal 贴图。不用 MTKTextureLoader：它对 ImageIO 解出来的图片（可能是 BGRA、YCbCr、不同色彩空间）的格式判断不可靠，
+    /// 实测会让红蓝通道对调（棕色沙发变蓝、橙色天空变紫）。这里自己画进固定的 R、G、B、X 内存（sRGB），按 256 行一条分段上传，
+    /// 再用 GPU 生成 mipmap，颜色和通道顺序完全由我们控制，也不需要一块整张图大小的临时内存。
+    private static func makeTexture(_ cg: CGImage, _ dev: MTLDevice) throws -> MTLTexture {
+        let w = cg.width, h = cg.height
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: true)
+        desc.usage = .shaderRead
+        guard let tex = dev.makeTexture(descriptor: desc) else { throw PanoError.message("GPU 贴图创建失败（图片可能太大）") }
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let band = 256
+        var buf = [UInt8](repeating: 0, count: w * band * 4)
+        var y0 = 0
+        while y0 < h {
+            let rows = min(band, h - y0)
+            let ok: Bool = buf.withUnsafeMutableBytes { raw in
+                guard let ctx = CGContext(data: raw.baseAddress, width: w, height: rows, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                          space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                ctx.interpolationQuality = .none
+                // 让图片的第 y0 ~ y0+rows 行正好落在这条缓冲的第 0 ~ rows 行（缓冲第 0 行 = 最上面一行）
+                ctx.draw(cg, in: CGRect(x: 0, y: -(h - y0 - rows), width: w, height: h))
+                return true
+            }
+            if !ok { throw PanoError.message("图片转换失败（内存不足？）") }
+            if !PanoStore.bitmapTopFirst { PanoStore.flipRows(&buf, width: w, rows: rows) }     // 万一内存里是「下在前」，翻回来（见 PanoStore.bitmapTopFirst）
+            buf.withUnsafeBytes { raw in
+                if let p = raw.baseAddress { tex.replace(region: MTLRegionMake2D(0, y0, w, rows), mipmapLevel: 0, withBytes: p, bytesPerRow: w * 4) }
+            }
+            y0 += rows
+        }
+        if let q = dev.makeCommandQueue(), let cb = q.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() {
+            blit.generateMipmaps(for: tex)
+            blit.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+        }
+        return tex
     }
 
     // MARK: - 顶栏

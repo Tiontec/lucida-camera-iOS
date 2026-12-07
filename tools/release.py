@@ -116,6 +116,10 @@ def check_static():
         run([sys.executable, "tools/java_collide.py", "app/src/main/java/com/lucida/camera"], "java_collide（和系统方法撞名）")
         run([sys.executable, "tools/java_shadow.py", "app/src/main/java/com/lucida/camera"], "java_shadow（匿名类遮蔽外层方法）")
         run([sys.executable, "tools/java_undefined.py", "app/src/main/java/com/lucida/camera"], "java_undefined（调用的方法找不到）")
+        if os.path.exists(os.path.join(ROOT, "tools", "java_shadow_xy.py")):
+            run([sys.executable, "tools/java_shadow_xy.py", "app/src/main/java/com/lucida/camera"], "java_shadow_xy（对方版：撞名 + 遮蔽）")
+        if os.path.exists(os.path.join(ROOT, "tools", "stitch_selftest.py")):
+            run([sys.executable, "tools/stitch_selftest.py"], "拼接引擎自测（需要 JDK，没有就跳过）")
     for rel in (".github/workflows/ios.yml" if IOS else ".github/workflows/android.yml",):
         if os.path.exists(os.path.join(ROOT, rel)): ok(rel + " 在")
         else: bad("缺少 " + rel + "（GitHub 不会自动打包）")
@@ -186,9 +190,35 @@ def cross(other):
     else:
         bad("多功能面板按钮两端不一致")
         print("      本端 " + str(pa)); print("      对端 " + str(pb))
+    sa, sb = _stitcher_paths(ROOT), _stitcher_paths(other)
+    if sa and sb and os.path.splitext(sa)[1] != os.path.splitext(sb)[1]:
+        ca, cb = _numeric_constants(sa), _numeric_constants(sb)
+        if ca == cb: ok("两端拼接引擎的数值常量一致（%d 个）" % len(ca))
+        else:
+            bad("两端拼接引擎的数值常量不一致（改了一边忘了另一边？）")
+            print("      只在 %s：%s" % (os.path.basename(sa), sorted(ca - cb))); print("      只在 %s：%s" % (os.path.basename(sb), sorted(cb - ca)))
+    elif sa or sb:
+        print("  · 提示：只有一端有全景拼接引擎，跳过拼接引擎比对")
     va, vb = _ver_of(ROOT), _ver_of(other)
     if va and va == vb: ok("两端版本名一致：" + va)
     else: print("  · 提示：两端版本名不同（%s vs %s）——只有一端有改动的版本这样是正常的" % (va, vb))
+
+def _numeric_constants(path):
+    """代码里出现的数值常量（去掉注释 / 字符串 / 0~4，统一成浮点数），用来比对 Java 与 Swift 两份拼接引擎是否改漏"""
+    s = open(path, encoding="utf-8").read()
+    s = re.sub(r"/\*.*?\*/", "", s, flags=re.S); s = re.sub(r"//[^\n]*", "", s); s = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', s)
+    out = set()
+    for m in re.finditer(r"(?<![\w.])(\d*\.?\d+(?:[eE][-+]?\d+)?)[fFdD]?(?![\w])", s):
+        try: v = float(m.group(1))
+        except ValueError: continue
+        if v in (0, 1, 2, 3, 4): continue
+        out.add(round(v, 9))
+    return out
+
+def _stitcher_paths(root):
+    j = os.path.join(root, "app", "src", "main", "java", "com", "lucida", "camera", "PanoStitcher.java")
+    s = os.path.join(root, "Rebuild", "Sources", "PanoStitcher.swift")
+    return j if os.path.exists(j) else (s if os.path.exists(s) else None)
 
 def _ver_of(root):
     g = os.path.join(root, "app", "build.gradle"); y = os.path.join(root, "project.yml")

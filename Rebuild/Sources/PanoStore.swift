@@ -288,6 +288,54 @@ final class PanoStore {
         return d
     }
 
+    // MARK: - 像素缓冲
+
+    /// CGContext 的内存里，第 0 行是不是图片最上面一行。几乎所有系统上都是 true；这里在第一次使用时用一张 1×2 的小图实测一遍，
+    /// 万一不是就在 rgbaBytes / 贴图上传时自动翻回来，避免整张图上下颠倒。
+    static let bitmapTopFirst: Bool = {
+        var src: [UInt8] = [255, 255, 255, 255,   0, 0, 0, 255]               // 第 0 行（上）白，第 1 行（下）黑
+        guard let prov = CGDataProvider(data: Data(src) as CFData),
+              let img = CGImage(width: 1, height: 2, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: prov, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return true }
+        src = [0, 0, 0, 0, 0, 0, 0, 0]
+        let first: UInt8 = src.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: 1, height: 2, bitsPerComponent: 8, bytesPerRow: 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return 255 }
+            ctx.interpolationQuality = .none
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: 1, height: 2))
+            return raw[0]
+        }
+        return first > 127                                                       // 内存第 0 行是白的 = 白色（上）在第 0 行 = 上在前
+    }()
+
+    /// 把缓冲里的行上下翻转（bitmapTopFirst 为 false 时用）
+    static func flipRows(_ buf: inout [UInt8], width: Int, rows: Int) {
+        let stride = width * 4
+        var a = 0, b = rows - 1
+        while a < b {
+            for i in 0..<stride { buf.swapAt(a * stride + i, b * stride + i) }
+            a += 1; b -= 1
+        }
+    }
+
+    /// CGImage → R、G、B、X 的 8 位像素（sRGB，第 0 行 = 最上面一行）；失败返回 nil
+    static func rgbaBytes(_ cg: CGImage) -> [UInt8]? {
+        let w = cg.width, h = cg.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let ok: Bool = px.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        if !ok { return nil }
+        if !bitmapTopFirst { flipRows(&px, width: w, rows: h) }
+        return px
+    }
+
     // MARK: - ZIP / manifest
 
     private static let crcTable: [UInt32] = (0..<256).map { n -> UInt32 in

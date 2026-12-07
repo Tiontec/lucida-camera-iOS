@@ -8,7 +8,18 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "3.7.1", date: "2026-12-06", group: "new", items: [
+        UpdateEntry(version: "3.8.0", date: "2026-12-07", group: "new", items: [
+            UpdateItem(title: "360° 全景可以拍了（水平一圈）", body: "在「360° 全景」页点「拍摄全景」进入拍摄。手机竖直握稳，对准起点点快门拍第一张，然后原地慢慢转一圈：屏幕上有 12 个圆圈（每 30° 一个），对准一个并稳住约半秒，会自动拍下；拍满 12 张自动拼接，也可以随时点「完成」。"),
+            UpdateItem(title: "用陀螺仪引导、自动拍摄", body: "提示会告诉你「向右转 / 向左转 多少度」；转得太快不会拍；拍第一张时会锁定曝光和白平衡，后面每张一致。可以「撤销」上一张。"),
+            UpdateItem(title: "拼接在手机上完成", body: "按每张照片的朝向和相机视角投影到全景图上，接缝处平滑融合，自动匹配曝光和白平衡，没拍到的地方用周围的颜色填上。拼好后自动保存并打开查看。"),
+            UpdateItem(title: "修复：360° 全景查看器的颜色不对（偏紫、偏蓝）", body: "导入的全景在查看器里红色和蓝色对调了，现在改成程序自己按固定的红、绿、蓝顺序转好再交给显卡，颜色和原图一致；拍摄全景时照片转像素那一步也加了「上下方向」的自动检测，避免拼出来上下颠倒。"),
+            UpdateItem(title: "全部保留", body: "多功能面板缩放展开、调色盘滑动、滤镜影调、开屏截图折射 / 快速冷启动 / 无、设置进故障日记和关于的波浪。"),
+        ]),
+        UpdateEntry(version: "3.7.2", date: "2026-12-07", group: "old", items: [
+            UpdateItem(title: "开屏「截图折射」露出完整主界面", body: "折射扫过的地方露出的是完全打开相机后的整个拍摄界面（取景画面 + 顶栏 + 底栏 + 快门 + 变焦条等），不再只有取景框里的相机画面；等相机画面出来再截，最多等 5 秒，超时就回落到圆形遮罩。"),
+            UpdateItem(title: "设置进「故障日记 / 关于」，波浪边播边露出新页面", body: "修好了波浪扫过的地方露不出新页面、播完还停在原页面、过一会儿才跳过去的问题；返回方向同样处理。"),
+        ]),
+        UpdateEntry(version: "3.7.1", date: "2026-12-06", group: "old", items: [
             UpdateItem(title: "与安卓同步版本", body: "本版苹果端没有代码改动，只是和安卓一起升到 3.7.1。"),
         ]),
         UpdateEntry(version: "3.7.0", date: "2026-12-06", group: "old", items: [

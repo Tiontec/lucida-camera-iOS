@@ -74,7 +74,7 @@ extension UIViewController {
 
     func panoInfo(_ m: PanoMeta) {
         var s = "名称：\(m.name)\n创建时间：\(PanoStore.fmtDate(m.created))\n文件大小：\(PanoStore.fmtSize(m.size))（.sphere）\n分辨率：\(m.w) × \(m.h)\n来源：" +
-            (m.source == PanoFormat.sourceSphere ? "导入 .sphere" : "导入 2:1 全景图")
+            (m.source == PanoFormat.sourceSphere ? "导入 .sphere" : (m.source == "camera" ? "相机拍摄" : "导入 2:1 全景图"))
         if m.hasOrig { s += "\n原始照片：\(m.nShots) 张" }
         if let c = m.coverage, c >= 0 { s += "\n拍到的范围：\(Int((c * 100).rounded()))%" }
         s += "\n保存状态：" + (m.exported > 0 ? "已导出（\(PanoStore.fmtDate(m.exported))）" : "仅在本机，请导出备份")

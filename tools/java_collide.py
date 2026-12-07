@@ -39,6 +39,7 @@ ALLOW = {
     ("GlassRefract.java", "draw"),          # 多参数，是重载
     ("GlassSdf.java", "draw"),              # 静态工具类
     ("WaveRenderer.java", "finish"),        # 渲染器内部类，不是 Activity
+    ("PanoCaptureActivity.java", "setProgress"),  # 内部类 Overlay extends View：View 没有 setProgress，两个参数的重载也不会撞 Activity.setProgress(int)
 }
 
 _TOK = re.compile(r'''("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|//[^\n]*|/\*.*?\*/''', re.S)

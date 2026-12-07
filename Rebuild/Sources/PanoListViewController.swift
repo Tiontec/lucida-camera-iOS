@@ -103,7 +103,7 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
 
         // 说明
         let note = PanoPaddedLabel()
-        note.text = "数据只在本机：导入、查看都在你的手机里完成，不会上传到任何服务器。这个列表保存在应用自己的目录里，删除应用会让它消失；想长期保存请点全景右下角「···」或查看页菜单里的「导出」，得到 .sphere 文件，存到「文件」里，随时可以重新导入（网页版澄影的 .sphere 也能导入）。"
+        note.text = "数据只在本机：拍摄、拼接、导入、查看都在你的手机里完成，不会上传到任何服务器。这个列表保存在应用自己的目录里，删除应用会让它消失；想长期保存请点全景右下角「···」或查看页菜单里的「导出」，得到 .sphere 文件，存到「文件」里，随时可以重新导入（网页版澄影的 .sphere 也能导入）。"
         note.font = .systemFont(ofSize: 12.5); note.textColor = UIColor(white: 1, alpha: 0.55); note.numberOfLines = 0
         note.backgroundColor = UIColor(white: 1, alpha: 0.05)
         note.layer.cornerRadius = 16; note.clipsToBounds = true
@@ -174,7 +174,15 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
     @objc private func closeTapped() { dismiss(animated: true) }
 
     @objc private func shootTapped() {
-        panoAlert("拍摄全景", "拍摄和拼接功能会在后面的版本开放；这一版先支持导入、查看和导出。")
+        if busy { return }
+        let vc = PanoCaptureViewController()
+        vc.onFinished = { [weak self] meta, warn in
+            guard let self = self else { return }
+            self.refresh()
+            self.openViewer(meta)
+            if let w = warn { self.panoAlert("提示", w) }
+        }
+        present(vc, animated: true)
     }
 
     // MARK: - 导入

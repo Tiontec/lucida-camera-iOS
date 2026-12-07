@@ -138,22 +138,19 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         logo.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         splash.addSubview(logo)
         view.addSubview(splash)
+        let t0 = Date()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self = self else { splash.removeFromSuperview(); return }
-            let size = self.view.bounds.size
-            let launchImg = SettingsWave.shotHierarchy(of: splash, size: size)     // 启动画面截图（波浪要带走的）
             splash.isUserInteractionEnabled = false                                // 启动画面本身也不拦触摸了
-            // 无：只有图标和文字，没有任何动效，直接开始拍摄。快速冷启动 / 截图折射：实时版开屏波浪（不截拍摄界面，没有闪烁）
+            // 无：只有图标和文字，没有任何动效，直接开始拍摄。快速冷启动：圆形遮罩露出真实界面；截图折射：见 waitMainScreenThenRefract
             if SettingsWave.mode == .none || !SettingsWave.canPlay {
                 splash.removeFromSuperview()
             } else if #available(iOS 17.0, *) {
-                if SettingsWave.mode == .refract, let pb = engine.snapshotPreview(), let camImg = uiImage(from: pb) {
-                    // 截图折射：启动画面和相机画面都是截图，两侧都有折射
-                    SettingsWaveRunner.playStatic(on: self, content: launchImg, revealed: camImg, forward: true) { _ in
-                        splash.removeFromSuperview()
-                    }
+                if SettingsWave.mode == .refract {
+                    self.waitMainScreenThenRefract(splash: splash, t0: t0)
                 } else {
-                    // 快速冷启动（或还没截到相机画面）：截图盖在上面，圆形区域露出真实的相机界面，没有折射
+                    let size = self.view.bounds.size
+                    let launchImg = SettingsWave.shotHierarchy(of: splash, size: size)     // 启动画面截图（波浪要带走的）
                     splash.removeFromSuperview()
                     SettingsWaveRunner.playMask(on: self, content: launchImg, source: SettingsWave.source(for: size)) { _ in }
                 }
@@ -163,9 +160,67 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         }
     }
 
+    /// 从 360° 全景页回来：进去前把相机会话停了，这里重新启动
+    private var panoOpened = false
+
+    /// 截图折射的开屏：折射露出来的必须是「完全打开相机之后的整个主界面」（取景画面 + 顶栏 + 底栏 + 快门 + 变焦条……），
+    /// 不是只有取景框里的相机画面。等相机画面出来（引擎缓存到第一帧）再合成，最多等 5 秒；5 秒还没画面就回落到圆形遮罩。
+    @available(iOS 17.0, *)
+    private func waitMainScreenThenRefract(splash: UIView, t0: Date) {
+        if engine.snapshotPreview() == nil, Date().timeIntervalSince(t0) < 5 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self = self else { splash.removeFromSuperview(); return }
+                self.waitMainScreenThenRefract(splash: splash, t0: t0)
+            }
+            return
+        }
+        let size = view.bounds.size
+        let launchImg = SettingsWave.shotHierarchy(of: splash, size: size)         // 启动画面截图（波浪要带走的）
+        if let pb = engine.snapshotPreview(), let cam = uiImage(from: pb) {
+            let mainImg = composeMainScreen(excluding: splash, camera: cam)
+            SettingsWaveRunner.playStatic(on: self, content: launchImg, revealed: mainImg, forward: true) { _ in
+                splash.removeFromSuperview()
+            }
+        } else {
+            splash.removeFromSuperview()
+            SettingsWaveRunner.playMask(on: self, content: launchImg, source: SettingsWave.source(for: size)) { _ in }
+        }
+    }
+
+    /// 把「现在拍摄界面本来的样子」合成一张图（不含开屏画面）：
+    /// 取景区用相机最后一帧（所见即所得，和预览一样按 resizeAspect 放进取景区），其余每个控件按原来的叠放顺序用 drawHierarchy 画上去。
+    /// 不隐藏 / 不移动任何视图，所以屏幕上不会闪一下。
+    private func composeMainScreen(excluding splash: UIView, camera: UIImage) -> UIImage {
+        let size = view.bounds.size
+        let fmt = UIGraphicsImageRendererFormat.default()
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            for sub in view.subviews where sub !== splash && !sub.isHidden && sub.alpha > 0.01 {
+                if sub === stage {
+                    // 取景框：先画相机画面（居中、等比放进取景区，剪在取景框里），再画取景框上的叠加层（网格 / 水平仪 / 读数 / 对焦框等）
+                    ctx.cgContext.saveGState()
+                    ctx.cgContext.clip(to: stage.frame)
+                    let box = stage.frame
+                    let k = min(box.width / camera.size.width, box.height / camera.size.height)
+                    let w = camera.size.width * k, h = camera.size.height * k
+                    camera.draw(in: CGRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h))
+                    ctx.cgContext.restoreGState()
+                    for o in stage.subviews where !o.isHidden && o.alpha > 0.01 {
+                        _ = o.drawHierarchy(in: stage.convert(o.frame, to: view), afterScreenUpdates: false)
+                    }
+                } else {
+                    _ = sub.drawHierarchy(in: sub.frame, afterScreenUpdates: false)
+                }
+            }
+        }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         startSplashIfOn()
+        if panoOpened { panoOpened = false; engine.start() }
     }
 
     override func viewDidLoad() {
@@ -827,6 +882,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     /// 360° 全景页面（3.5.0）：导入 / 查看 / 导出。录像中不进，免得打断录制
     private func openPano() {
         guard !engine.isRecording, !recUI else { say("录制中无法打开 360° 全景", 3); return }
+        engine.stop()                                          // 全景拍摄页要自己用相机：先把这里的相机会话停掉，回来时 viewDidAppear 再启动
+        panoOpened = true
         present(PanoListViewController(), animated: true)
     }
 

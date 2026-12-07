@@ -28,10 +28,13 @@ enum SettingsWave {
     }
 
     /// 截取屏幕上正在显示的视图（能截到系统渲染的内容，例如相机预览）
-    static func shotHierarchy(of view: UIView, size: CGSize) -> UIImage {
+    /// afterScreenUpdates：false = 截「已经显示在屏幕上的样子」（不强制提交，不会闪）；
+    /// true = 先把刚加进窗口、还没渲染过的视图提交渲染一次再截。**刚放进窗口的新页面必须用 true**：用 false 截到的是空白透明图，
+    /// 波浪扫过的地方就什么都露不出来（录屏里「播完波浪还停在原页面、过一会儿才跳过去」就是这个原因）。
+    static func shotHierarchy(of view: UIView, size: CGSize, afterScreenUpdates: Bool = false) -> UIImage {
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { _ in
-            _ = view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: false)   // false：不强制提交，隐藏状态不会闪到屏幕上
+            _ = view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: afterScreenUpdates)
         }
     }
 
@@ -46,7 +49,7 @@ enum SettingsWave {
         v.frame = CGRect(origin: .zero, size: size)
         v.setNeedsLayout()
         v.layoutIfNeeded()
-        let img = shotHierarchy(of: v, size: size)
+        let img = shotHierarchy(of: v, size: size, afterScreenUpdates: true)   // 刚放进窗口的页面必须强制渲染再截，否则是空白
         v.removeFromSuperview()
         return img
     }
@@ -159,7 +162,7 @@ enum SettingsWaveNav {
     /// 正在播的波浪：播的过程中按返回 = 从当前进度倒放
     static var activeModel: SettingsWaveModel?
     /// 关于页内容改了，就把它 +1（缓存的截图会重新生成）
-    static let aboutRevision = 1
+    static let aboutRevision = 2        // 2：旧版本可能把「空白截图」缓存下来了，加 1 让它们作废、重新截
     static var aboutCacheKey: String { "\(AppInfo.version)-\(AppInfo.build)-r\(aboutRevision)" }
 
     /// 把还没显示的页面临时放进窗口截图，截完立即移除（液态玻璃之类的效果只有在窗口里才能截到）
@@ -172,7 +175,7 @@ enum SettingsWaveNav {
         v.frame = CGRect(origin: .zero, size: size)
         v.setNeedsLayout()
         v.layoutIfNeeded()
-        let img = SettingsWave.shotHierarchy(of: v, size: size)
+        let img = SettingsWave.shotHierarchy(of: v, size: size, afterScreenUpdates: true)   // 同上
         v.removeFromSuperview()
         return img
     }
@@ -195,14 +198,29 @@ enum SettingsWaveNav {
             }
         case .refract:
             let content = SettingsWave.shotHierarchy(of: nav.view, size: size)      // 现在看到的（设置）：截图
-            var revealed: UIImage? = nil
-            if let k = cacheKey, let cached = AboutSnapshot.load(k) { revealed = cached }
-            let shot = revealed ?? refractShotPage(to, in: nav.view, size: size)    // 新页：截图（关于页用缓存）
-            if let k = cacheKey, revealed == nil { AboutSnapshot.save(shot, k) }
+            // 1) 先用设置的截图把屏幕盖住（看起来一点没变）；2) 把新页面「真的」放进去（在截图下面）并渲染；
+            // 3) 新页面渲染过之后再截它的样子；4) 波浪扫过的地方露出的就是新页面，走完时它已经在那里，不会再「停一下才跳过去」。
+            let cover = UIImageView(image: content)
+            cover.frame = nav.view.bounds
+            cover.isUserInteractionEnabled = false
+            nav.view.addSubview(cover)
+            (to as? SettingsPageViewController)?.rebuild()
+            nav.pushViewController(to, animated: false)
+            nav.view.bringSubviewToFront(cover)
+            nav.view.layoutIfNeeded()
+            to.view.layoutIfNeeded()
+            let shot: UIImage
+            if let k = cacheKey, let cached = AboutSnapshot.load(k) {
+                shot = cached                                                       // 关于页用缓存
+            } else {
+                shot = SettingsWave.shotHierarchy(of: to.view, size: size, afterScreenUpdates: true)   // 新页：必须强制渲染一次再截
+                if let k = cacheKey { AboutSnapshot.save(shot, k) }
+            }
             activeModel = SettingsWaveRunner.playStatic(on: nav, content: content, revealed: shot, forward: true) { endedRevealed in
                 activeModel = nil
-                if endedRevealed { nav.pushViewController(to, animated: false) }   // 波浪结束：正式放入页面栈
+                if !endedRevealed { nav.popViewController(animated: false) }       // 中途按返回：回到设置（新页面已经在栈里，要拿掉）
             }
+            cover.removeFromSuperview()                                             // 波浪舞台已经盖在上面（第一帧和 cover 一模一样）
         }
     }
 
@@ -230,12 +248,23 @@ enum SettingsWaveNav {
                 if !revealed { nav.pushViewController(top, animated: false) }      // 中途按返回：故障报告回来
             }
         case .refract:
-            let content = SettingsWave.shotHierarchy(of: under.view, size: size)   // 要回到的（设置）：截图
+            let top = nav.viewControllers[nav.viewControllers.count - 1]           // 故障报告 / 关于（当前页）
             let revealed = SettingsWave.shotHierarchy(of: nav.view, size: size)    // 现在看到的（会被收回）：截图
-            activeModel = SettingsWaveRunner.playStatic(on: nav, content: content, revealed: revealed, forward: false) { _ in
+            // 先用它的截图盖住屏幕，再把设置真的放出来并渲染，渲染后再截设置的样子（没渲染过的页面截出来是空白）
+            let cover = UIImageView(image: revealed)
+            cover.frame = nav.view.bounds
+            cover.isUserInteractionEnabled = false
+            nav.view.addSubview(cover)
+            nav.popViewController(animated: false)                                 // 设置页露到下面
+            nav.view.bringSubviewToFront(cover)
+            nav.view.layoutIfNeeded()
+            under.view.layoutIfNeeded()
+            let content = SettingsWave.shotHierarchy(of: under.view, size: size, afterScreenUpdates: true)   // 要回到的（设置）：截图
+            activeModel = SettingsWaveRunner.playStatic(on: nav, content: content, revealed: revealed, forward: false) { endedRevealed in
                 activeModel = nil
-                nav.popViewController(animated: false)
+                if endedRevealed { nav.pushViewController(top, animated: false) }  // 中途又翻回去：故障报告回来
             }
+            cover.removeFromSuperview()
         }
     }
 }
