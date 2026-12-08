@@ -8,7 +8,12 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "3.8.0", date: "2026-12-07", group: "new", items: [
+        UpdateEntry(version: "3.8.1", date: "2026-12-08", group: "new", items: [
+            UpdateItem(title: "「快速冷启动」改成和安卓一样的真波浪", body: "设置进故障日记 / 关于、返回、开屏，都是旧页面被波浪边缘（彩色光环 + 折射）推走，下面是实时的新页面，边播边能点；不再是圆形遮罩。"),
+            UpdateItem(title: "返回设置不再黑屏", body: "要回到的设置页是离屏的，以前直接截离屏页面是空白图；现在先渲染一次再截。"),
+            UpdateItem(title: "波浪动效删掉了「无」", body: "只剩「快速冷启动」和「截图折射」；以前选过「无」的自动改成「快速冷启动」。"),
+        ]),
+        UpdateEntry(version: "3.8.0", date: "2026-12-07", group: "old", items: [
             UpdateItem(title: "360° 全景可以拍了（水平一圈）", body: "在「360° 全景」页点「拍摄全景」进入拍摄。手机竖直握稳，对准起点点快门拍第一张，然后原地慢慢转一圈：屏幕上有 12 个圆圈（每 30° 一个），对准一个并稳住约半秒，会自动拍下；拍满 12 张自动拼接，也可以随时点「完成」。"),
             UpdateItem(title: "用陀螺仪引导、自动拍摄", body: "提示会告诉你「向右转 / 向左转 多少度」；转得太快不会拍；拍第一张时会锁定曝光和白平衡，后面每张一致。可以「撤销」上一张。"),
             UpdateItem(title: "拼接在手机上完成", body: "按每张照片的朝向和相机视角投影到全景图上，接缝处平滑融合，自动匹配曝光和白平衡，没拍到的地方用周围的颜色填上。拼好后自动保存并打开查看。"),

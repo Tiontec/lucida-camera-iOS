@@ -142,8 +142,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self = self else { splash.removeFromSuperview(); return }
             splash.isUserInteractionEnabled = false                                // 启动画面本身也不拦触摸了
-            // 无：只有图标和文字，没有任何动效，直接开始拍摄。快速冷启动：圆形遮罩露出真实界面；截图折射：见 waitMainScreenThenRefract
-            if SettingsWave.mode == .none || !SettingsWave.canPlay {
+            // 开了「减少动态效果」/ 系统太旧：不播波浪，直接开始拍摄。
+            // 快速冷启动（和安卓一样的实时波浪，下面是真实的相机界面）；截图折射：见 waitMainScreenThenRefract
+            if !SettingsWave.canPlay {
                 splash.removeFromSuperview()
             } else if #available(iOS 17.0, *) {
                 if SettingsWave.mode == .refract {
@@ -151,8 +152,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
                 } else {
                     let size = self.view.bounds.size
                     let launchImg = SettingsWave.shotHierarchy(of: splash, size: size)     // 启动画面截图（波浪要带走的）
-                    splash.removeFromSuperview()
-                    SettingsWaveRunner.playMask(on: self, content: launchImg, source: SettingsWave.source(for: size)) { _ in }
+                    SettingsWaveRunner.playLive(on: self, content: launchImg, source: SettingsWave.source(for: size)) {
+                        splash.removeFromSuperview()                                       // 舞台第一帧上屏后才撤掉真正的启动画面
+                    }
                 }
             } else {
                 splash.removeFromSuperview()
@@ -182,8 +184,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
                 splash.removeFromSuperview()
             }
         } else {
-            splash.removeFromSuperview()
-            SettingsWaveRunner.playMask(on: self, content: launchImg, source: SettingsWave.source(for: size)) { _ in }
+            // 5 秒还没有相机画面：回落到实时波浪（下面就是真实界面，不需要相机截图）
+            SettingsWaveRunner.playLive(on: self, content: launchImg, source: SettingsWave.source(for: size)) {
+                splash.removeFromSuperview()
+            }
         }
     }
 

@@ -52,7 +52,7 @@ C.append(coll("appearance", "界面与外观", "page", summary="皮肤 · 面板
         foot=PV("选毛玻璃 / 液态玻璃即开启玻璃效果；选默认面板就是关掉玻璃和模糊。", "选毛玻璃 / 液态玻璃即开启玻璃效果；选默认面板就是关掉玻璃和模糊。"))],
         head="界面风格"),
     group([item("splash", "启动动画", "switch", default="0", icon="sparkles", sub="打开 App 时先显示图标和澄影文字，再用波浪过渡到拍摄界面。关闭时快速打开")]),
-    group([item("waveBlur", "波浪动效", "radio", default="soft", icon="waveform", sub="所有波浪动画用哪种效果。安卓：微模糊（默认）/ 无模糊；苹果：快速冷启动（默认）/ 截图折射 / 无", options=[opt("soft", "微模糊", "微微模糊加折射（默认）", plat="android"), opt("clear", "无模糊", "只有折射，没有模糊", plat="android"), opt("soft", "快速冷启动", "实时播放第二个页面，没有折射（默认）", plat="ios"), opt("clear", "截图折射", "截图抓取页面，做折射效果（静态）", plat="ios"), opt("none", "无", "没有任何动效，直接开始拍摄或切换页面", plat="ios")])]),
+    group([item("waveBlur", "波浪动效", "radio", default="soft", icon="waveform", sub="所有波浪动画用哪种效果。快速冷启动（默认）/ 截图折射；安卓和苹果相同", options=[opt("soft", "快速冷启动", "波浪推走旧页面，下面是实时的新页面，边播边能点（默认）"), opt("clear", "截图折射", "截图抓取页面，做折射效果（静态）")])]),
     group([item("skin", "外观 / 皮肤", "radio", default="mid", icon="paintbrush", options=[
         opt("mid", "原中版", "默认皮肤"),
         opt("fish", "大肥鱼", "带角色的皮肤")])], head="皮肤"),

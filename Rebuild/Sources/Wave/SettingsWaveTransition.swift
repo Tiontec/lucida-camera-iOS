@@ -7,14 +7,11 @@ enum SettingsWave {
     /// 设置里的「波浪动效」：微模糊 4 pt；无模糊 0.01（管线不变，几乎不模糊）
     static var blurRadius: Double { 0.01 }      // 苹果不再有「微模糊」：液态玻璃折射失效时就是无模糊
 
-    /// 苹果端「波浪动效」（存的值 → 含义）：soft = 快速冷启动（默认，实时版）；clear = 截图折射（静态截图 + 折射）；none = 无
-    enum Mode { case live, refract, none }
+    /// 「波浪动效」（存的值 → 含义）：soft = 快速冷启动（默认，实时波浪，和安卓一样）；clear = 截图折射（静态截图 + 折射）。
+    /// 「无」这个选项已经删掉；以前存过 none 的，统一当作快速冷启动。
+    enum Mode { case live, refract }
     static var mode: Mode {
-        switch SettingsStore.get("waveBlur") {
-        case "clear": return .refract
-        case "none": return .none
-        default: return .live
-        }
+        SettingsStore.get("waveBlur") == "clear" ? .refract : .live
     }
 
     static var canPlay: Bool {
@@ -109,10 +106,76 @@ final class SettingsWaveModel: ObservableObject {
     }
 }
 
-/// 实时版舞台：content 是「要带走的」画面（静态截图）；revealed 一侧什么都不画，
-/// 波浪扫过的区域直接透出下面真实的界面 —— 不截图、边播边能点。
+/// 实时版舞台（快速冷启动，和安卓的实时波浪一样）：content 是「要带走的」画面（静态截图）；revealed 一侧什么都不画，
+/// 波浪扫过的区域直接透出下面真实的界面 —— 不截图新页、边播边能点。波浪边缘、彩色光环、折射都和截图折射一样，只是下面是真的。
+@available(iOS 17.0, *)
+private struct SettingsWaveLiveStage: View {
+    let content: UIImage
+    let source: CGRect
+    @ObservedObject var model: SettingsWaveModel
+    let onFinish: () -> Void
+
+    private var style: DistortionWaveStyle {
+        var s = DistortionWaveStyle.vertical
+        s.aberration = 0.35          // 与截图折射一致（库里的默认是 0.78）
+        s.blur = SettingsWave.blurRadius
+        return s
+    }
+
+    var body: some View {
+        DistortionWave(isRevealed: model.isRevealed, source: source, style: style, onFinish: onFinish) {
+            Image(uiImage: content).resizable().ignoresSafeArea()
+        } revealed: {
+            EmptyView()
+        }
+        .ignoresSafeArea()
+        .onAppear {
+            // 第一帧先停在起点，再翻转，动画才会开始（前进：false → true；返回：true → false）
+            DispatchQueue.main.async { model.isRevealed = !model.startRevealed }
+        }
+    }
+}
+
 @available(iOS 17.0, *)
 enum SettingsWaveRunner {
+    /// 启动画面用的实时波浪（相机页启动时调用，不需要从外面控制）。
+    /// onStageUp：舞台第一帧已把 content 画上屏时调用（这时才撤掉真正的启动画面视图，中间不会露出真界面）。
+    static func playLive(on host: UIViewController, content: UIImage, source: CGRect, onStageUp: @escaping () -> Void) {
+        _ = playInteractive(on: host, content: content, source: source, forward: true) { _ in }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: onStageUp)
+    }
+
+    /// 实时波浪（可中途倒放）：覆盖层不拦触摸，触摸落到下面真实的界面。
+    /// forward = true：content 被波浪带走，露出下面的真实页面；forward = false：波浪收回，content 重新盖回来。
+    /// 返回的模型用来控制（翻转 isRevealed）；播完时 completion 告诉调用方「是否停在 revealed 一侧」。
+    @discardableResult
+    static func playInteractive(on host: UIViewController, content: UIImage, source: CGRect, forward: Bool, completion: @escaping (Bool) -> Void) -> SettingsWaveModel {
+        let model = SettingsWaveModel(startRevealed: !forward)
+        var hosting: UIHostingController<SettingsWaveLiveStage>?
+        var finished = false
+        let stage = SettingsWaveLiveStage(content: content, source: source, model: model, onFinish: {
+            guard !finished else { return }
+            finished = true
+            if let hc = hosting {
+                hc.willMove(toParent: nil)
+                hc.view.removeFromSuperview()
+                hc.removeFromParent()
+            }
+            hosting = nil
+            completion(model.isRevealed)
+        })
+        let hc = UIHostingController(rootView: stage)
+        hosting = hc
+        hc.view.backgroundColor = .clear
+        hc.view.isUserInteractionEnabled = false        // 关键：触摸全程落到下面的真实界面（返回按钮可以点）
+        host.addChild(hc)
+        hc.view.frame = host.view.bounds
+        hc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.view.addSubview(hc.view)
+        hc.didMove(toParent: host)
+        return model
+    }
+
     /// 截图折射（静态）：两张截图 + 折射；返回模型，用来中途倒放。completion(是否停在 revealed 一侧)
     @discardableResult
     static func playStatic(on host: UIViewController, content: UIImage, revealed: UIImage, forward: Bool, completion: @escaping (Bool) -> Void) -> SettingsWaveModel {
@@ -185,17 +248,23 @@ enum SettingsWaveNav {
         let size = nav.view.bounds.size
         nav.view.layoutIfNeeded()
         switch SettingsWave.mode {
-        case .none:
-            nav.pushViewController(to, animated: false)
         case .live:
-            let content = SettingsWave.shotHierarchy(of: nav.view, size: size)      // 现在看到的（设置）：截图盖在最上面
+            // 快速冷启动 = 和安卓一样的实时波浪：设置的截图盖在上面被波浪带走，新页面真的放在下面，波浪扫过的地方露出它（实时、能点）。
+            let content = SettingsWave.shotHierarchy(of: nav.view, size: size)      // 现在看到的（设置）：截图
+            // 先用同一张截图把屏幕盖住：SwiftUI 的波浪舞台第一帧可能晚一拍，这拍里不能露出下面的新页面
+            let cover = UIImageView(image: content)
+            cover.frame = nav.view.bounds
+            cover.isUserInteractionEnabled = false
+            nav.view.addSubview(cover)
             (to as? SettingsPageViewController)?.rebuild()
-            nav.pushViewController(to, animated: false)                             // 故障报告放在下面，圆形区域露出真实页面
+            nav.pushViewController(to, animated: false)
+            nav.view.bringSubviewToFront(cover)
             nav.view.layoutIfNeeded()
-            activeModel = SettingsWaveRunner.playMask(on: nav, content: content, source: SettingsWave.source(for: size)) { revealed in
+            activeModel = SettingsWaveRunner.playInteractive(on: nav, content: content, source: SettingsWave.source(for: size), forward: true) { endedRevealed in
                 activeModel = nil
-                if !revealed { nav.popViewController(animated: false) }            // 中途按返回：回到设置
+                if !endedRevealed { nav.popViewController(animated: false) }       // 中途按返回：倒放回设置，把新页面拿掉
             }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { cover.removeFromSuperview() }   // 舞台已经盖在上面，遮盖可以撤了
         case .refract:
             let content = SettingsWave.shotHierarchy(of: nav.view, size: size)      // 现在看到的（设置）：截图
             // 1) 先用设置的截图把屏幕盖住（看起来一点没变）；2) 把新页面「真的」放进去（在截图下面）并渲染；
@@ -236,16 +305,13 @@ enum SettingsWaveNav {
         under.view.frame = CGRect(origin: .zero, size: size)
         under.view.layoutIfNeeded()
         switch SettingsWave.mode {
-        case .none:
-            nav.popViewController(animated: false)
         case .live:
-            let top = nav.viewControllers[nav.viewControllers.count - 1]           // 故障报告（当前页）
-            let content = SettingsWave.shotHierarchy(of: nav.view, size: size)     // 现在看到的（故障报告）：截图盖在最上面
-            nav.popViewController(animated: false)                                 // 设置页露到下面
-            nav.view.layoutIfNeeded()
-            activeModel = SettingsWaveRunner.playMask(on: nav, content: content, source: SettingsWave.source(for: size)) { revealed in
+            // 和安卓一样：波浪收回，设置页的截图重新盖回来；波浪退走的地方，下面是真实的故障报告页，收完再正式回到设置。
+            // 要回到的设置页是离屏的：必须先放进窗口渲染一次再截（以前直接截离屏页面是空白，这就是「返回黑屏」的原因）
+            let content = refractShotPage(under, in: nav.view, size: size)
+            activeModel = SettingsWaveRunner.playInteractive(on: nav, content: content, source: SettingsWave.source(for: size), forward: false) { endedRevealed in
                 activeModel = nil
-                if !revealed { nav.pushViewController(top, animated: false) }      // 中途按返回：故障报告回来
+                if !endedRevealed { nav.popViewController(animated: false) }       // 收完：正式回到设置
             }
         case .refract:
             let top = nav.viewControllers[nav.viewControllers.count - 1]           // 故障报告 / 关于（当前页）
@@ -266,116 +332,5 @@ enum SettingsWaveNav {
             }
             cover.removeFromSuperview()
         }
-    }
-}
-
-
-// MARK: - 圆形遮罩揭示（苹果实时版）
-// 内容截图盖在真实页面上，圆形区域从光源逐帧扩大，露出下面真实的页面。没有折射、没有空视图，不会黑屏。
-// 进度 0 = 全部是截图，1 = 全部露出真实页面；中途翻转 isRevealed 会从当前进度反向。
-
-@available(iOS 17.0, *)
-enum SettingsMaskEase {
-    static let forwardDuration: Double = 3.62
-    static let returnDuration: Double = 3.62 / 1.45
-    /// 与安卓 PathInterpolator(0.22, 1, 0.36, 1) 相同的三次贝塞尔
-    static func value(_ x: Double) -> Double {
-        if x <= 0 { return 0 }
-        if x >= 1 { return 1 }
-        var low = 0.0, high = 1.0
-        for _ in 0..<24 {
-            let s = (low + high) / 2
-            let r = 1 - s
-            let bx = 3 * r * r * s * 0.22 + 3 * r * s * s * 0.36 + s * s * s
-            if bx < x { low = s } else { high = s }
-        }
-        let s = (low + high) / 2
-        let r = 1 - s
-        return 3 * r * s * s + s * s * s
-    }
-}
-
-@available(iOS 17.0, *)
-private final class MaskRevealDriver: NSObject {
-    let overlay: UIView
-    let mask = CAShapeLayer()
-    let center: CGPoint
-    let maxR: CGFloat
-    var progress: Double = 0
-    private var from: Double = 0
-    private var to: Double = 0
-    private var t0: CFTimeInterval = 0
-    private var dur: Double = 0
-    private var link: CADisplayLink?
-    var onDone: ((Bool) -> Void)?
-
-    init(overlay: UIView, center: CGPoint) {
-        self.overlay = overlay
-        self.center = center
-        let b = overlay.bounds
-        let corners = [CGPoint(x: 0, y: 0), CGPoint(x: b.width, y: 0), CGPoint(x: 0, y: b.height), CGPoint(x: b.width, y: b.height)]
-        var m: CGFloat = 0
-        for c in corners { m = max(m, hypot(c.x - center.x, c.y - center.y)) }
-        self.maxR = m
-        super.init()
-        mask.frame = b
-        update()
-    }
-
-    func setTarget(_ target: Double) {
-        from = progress
-        to = target
-        let full = target == 1 ? SettingsMaskEase.forwardDuration : SettingsMaskEase.returnDuration
-        dur = full * abs(target - from)
-        t0 = CACurrentMediaTime()
-        if link == nil {
-            let l = CADisplayLink(target: self, selector: #selector(tick))
-            l.add(to: .main, forMode: .common)
-            link = l
-        }
-    }
-
-    @objc private func tick() {
-        let k = dur <= 0 ? 1.0 : min(1.0, (CACurrentMediaTime() - t0) / dur)
-        progress = from + (to - from) * SettingsMaskEase.value(k)
-        update()
-        if k >= 1 {
-            link?.invalidate()
-            link = nil
-            let done = onDone
-            onDone = nil
-            done?(to == 1)
-        }
-    }
-
-    private func update() {
-        let r = CGFloat(progress) * maxR
-        let path = UIBezierPath(rect: overlay.bounds)
-        path.append(UIBezierPath(arcCenter: center, radius: r, startAngle: 0, endAngle: .pi * 2, clockwise: true))
-        mask.path = path.cgPath
-        mask.fillRule = .evenOdd
-    }
-}
-
-@available(iOS 17.0, *)
-extension SettingsWaveRunner {
-    /// 圆形遮罩揭示：content 是盖在最上面的截图，圆形区域露出下面真实的页面。completion(是否走完)
-    @discardableResult
-    static func playMask(on host: UIViewController, content: UIImage, source: CGRect, completion: @escaping (Bool) -> Void) -> SettingsWaveModel {
-        let model = SettingsWaveModel(startRevealed: false)
-        let overlay = UIImageView(image: content)
-        overlay.frame = host.view.bounds
-        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        overlay.isUserInteractionEnabled = false
-        host.view.addSubview(overlay)
-        let driver = MaskRevealDriver(overlay: overlay, center: CGPoint(x: source.midX, y: source.midY))
-        overlay.layer.mask = driver.mask
-        driver.onDone = { revealed in
-            overlay.removeFromSuperview()
-            completion(revealed)
-        }
-        model.onFlip = { revealed in driver.setTarget(revealed ? 1 : 0) }
-        model.isRevealed = true
-        return model
     }
 }
