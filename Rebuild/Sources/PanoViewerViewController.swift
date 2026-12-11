@@ -11,7 +11,8 @@ import simd
 private struct PanoUniforms {
     var M: simd_float3x3
     var S: SIMD2<Float>
-    var L: Float
+    var P: SIMD2<Float>          // 一个屏幕像素在 −1..1 的画面坐标里有多大
+    var W: Float                 // 贴图宽度（像素）
 }
 
 final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestureRecognizerDelegate {
@@ -32,7 +33,8 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
     private var vy: Float = 0, vp: Float = 0
     private var link: CADisplayLink?
     private var lastTs: CFTimeInterval = 0
-    private static let fovMin: Float = 25, fovMax: Float = 110
+    /// 视野范围（度）：放大到 5°、缩小到 170°，默认 75°（3.8.1：原来是 25°~110°）。再小只会更糊；接近 180° 时投影会失效，所以不放更大
+    private static let fovMin: Float = 5, fovMax: Float = 170
 
     // 界面
     private let bar = UIView()
@@ -51,14 +53,20 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
         float2 v[4] = { float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0), float2(1.0, 1.0) };
         VOut o; o.pos = float4(v[vid], 0.0, 1.0); o.p = v[vid]; return o;
     }
-    struct U { float3x3 M; float2 S; float L; };
+    struct U { float3x3 M; float2 S; float2 P; float W; };
     fragment float4 pano_fs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]], constant U& u [[buffer(0)]]) {
-        float3 d = normalize(float3(in.p.x * u.S.x, in.p.y * u.S.y, -1.0));
+        float a = in.p.x * u.S.x, b = in.p.y * u.S.y;
+        float3 d = normalize(float3(a, b, -1.0));
         float3 w = u.M * d;
         float lon = atan2(w.x, -w.z);
         float lat = asin(clamp(w.y, -1.0, 1.0));
         float2 uv = float2(lon * 0.15915494 + 0.5, 0.5 - lat * 0.31830989);
-        return float4(tex.sample(smp, uv, level(u.L)).rgb, 1.0);
+        // 细节层级按「这个像素在球面上对应多大的角度」逐像素算（宽视野下边缘的像素比中心的小得多，用中心值会把边缘糊掉）
+        float n2 = 1.0 + a * a + b * b;
+        float gx = sqrt(1.0 + b * b) / n2 * u.S.x * u.P.x;
+        float gy = sqrt(1.0 + a * a) / n2 * u.S.y * u.P.y;
+        float lod = max(0.0, log2(max(1e-6, u.W * max(gx, gy) * 0.15915494)));
+        return float4(tex.sample(smp, uv, level(lod)).rgb, 1.0);
     }
     """
 
@@ -186,9 +194,7 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
         let m = simd_float3x3(columns: (SIMD3<Float>(r[0], r[3], r[6]), SIMD3<Float>(r[1], r[4], r[7]), SIMD3<Float>(r[2], r[5], r[8])))
         let ty = tanf(fov * Float.pi / 360)
         let tx = ty * w / h
-        let pix = 2 * ty / h
-        let lod = max(0, log2f(max(1e-6, texW * pix / (2 * Float.pi))))
-        return PanoUniforms(M: m, S: SIMD2<Float>(tx, ty), L: lod)
+        return PanoUniforms(M: m, S: SIMD2<Float>(tx, ty), P: SIMD2<Float>(2 / w, 2 / h), W: texW)
     }
 
     // MARK: - 载入
@@ -340,7 +346,9 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
 
     @objc private func onPan(_ g: UIPanGestureRecognizer) {
         let h = max(1, Float(mtk.bounds.height))
-        let k = fov * Float.pi / 180 / h                                // 一屏高度 = 当前视野
+        // 手指粘住画面：画面中心附近 1 点 = 2·tan(视野/2)/屏高 弧度；视野超过 120° 后不再加快（宽视野下转得太猛）。
+        // 原来是「一屏高度 = 视野」，视野小时一样，视野大了会明显偏慢
+        let k = 2 * tanf(min(fov, 120) * Float.pi / 360) / h
         switch g.state {
         case .began:
             stopFling(); vy = 0; vp = 0

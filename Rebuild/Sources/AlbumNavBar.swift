@@ -1,0 +1,206 @@
+import UIKit
+
+/// 相册放大页的底部导航栏（3.9.0，UI 占位版——“马赛克 / 水印”和左侧四个按钮这一版只做外观、布局和点击反馈，
+/// 真正的功能留给后面的任务）。和安卓的 `AlbumNavBar.kt` 布局、图标、动效、文案一一对应：
+/// 左起 编辑 / 调色盘 / 滤镜影调 / 关于，右边 删除，最右侧「更多」；点「更多」从导航栏上方弹出玻璃小面板
+/// （马赛克 / 水印），点面板外或再点一次「更多」收起。
+///
+/// 图标用系统 SF Symbols（和安卓手绘的线条图标一一对应，不是像素级一致）：
+/// 编辑=pencil，调色盘=paintpalette，滤镜影调=camera.filters（面板里滤镜按钮同款），关于=info.circle，
+/// 删除=trash，更多=ellipsis；马赛克=square.grid.3x3，水印=textformat。
+enum AlbumAction { case edit, palette, filter, about, delete, mosaic, watermark }
+
+final class AlbumNavBar: UIView {
+    /// 真正的动作回调；这一版除了 .delete 外都只是占位（调用方自己决定怎么提示）
+    var onAction: ((AlbumAction) -> Void)?
+
+    /// 删除是否可点（和原来 `DualPhotoViewer.trash.isHidden` 一样的规则：只有系统相册资源能删，其它入口禁用但仍显示）
+    var deleteEnabled: Bool = true { didSet { deleteButton.isEnabled = deleteEnabled; deleteButton.alpha = deleteEnabled ? 1 : 0.3 } }
+
+    private let backdrop = DualBackdrop()
+    private let stack = UIStackView()
+    private let deleteButton = AlbumNavButton(symbol: "trash", tint: UIColor(red: 1, green: 0.38, blue: 0.35, alpha: 1))
+    private let moreButton = AlbumNavButton(symbol: "ellipsis", tint: .white)
+    private var morePanel: UIView?
+    private var moreOpen = false
+    private weak var dimCatcher: UIView?
+
+    static let barHeight: CGFloat = 56
+
+    init() {
+        super.init(frame: .zero)
+        backdrop.capsule = true
+        backdrop.apply(glass: DualSettings.shared.glass, flat: UIColor(white: 0.11, alpha: 0.8))
+        addSubview(backdrop)
+
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 2
+        addSubview(stack)
+
+        let edit = AlbumNavButton(symbol: "pencil", tint: .white)
+        let palette = AlbumNavButton(symbol: "paintpalette", tint: .white)
+        let filter = AlbumNavButton(symbol: "camera.filters", tint: .white)
+        let about = AlbumNavButton(symbol: "info.circle", tint: .white)
+        for (btn, action) in [(edit, AlbumAction.edit), (palette, .palette), (filter, .filter), (about, .about)] {
+            btn.addAction { [weak self] in self?.onAction?(action) }
+            stack.addArrangedSubview(btn)
+        }
+        let spacer = UIView(); spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.widthAnchor.constraint(equalToConstant: 6).isActive = true
+        stack.addArrangedSubview(spacer)
+        deleteButton.addAction { [weak self] in self?.onAction?(.delete) }
+        stack.addArrangedSubview(deleteButton)
+        let divider = UIView(); divider.backgroundColor = UIColor(white: 1, alpha: 0.2)
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        divider.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        stack.addArrangedSubview(divider)
+        moreButton.addAction { [weak self] in self?.toggleMore() }
+        stack.addArrangedSubview(moreButton)
+
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: AlbumNavBar.barHeight).isActive = true
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        backdrop.frame = bounds
+        sendSubviewToBack(backdrop)
+    }
+
+    // MARK: - “更多”面板
+
+    private func toggleMore() { setMoreOpen(!moreOpen) }
+
+    func setMoreOpen(_ open: Bool) {
+        guard open != moreOpen, let host = superview else { return }
+        moreOpen = open
+        if open {
+            let catcher = UIView(frame: host.bounds)
+            catcher.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            catcher.backgroundColor = .clear
+            catcher.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dimTapped)))
+            host.insertSubview(catcher, belowSubview: self)
+            dimCatcher = catcher
+
+            let panel = buildMorePanel()
+            panel.alpha = 0
+            panel.transform = CGAffineTransform(scaleX: 0.85, y: 0.85)
+            host.addSubview(panel)
+            NSLayoutConstraint.activate([
+                panel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+                panel.bottomAnchor.constraint(equalTo: topAnchor, constant: -10),
+            ])
+            morePanel = panel
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut]) {
+                panel.alpha = 1; panel.transform = .identity
+            }
+        } else {
+            dimCatcher?.removeFromSuperview(); dimCatcher = nil
+            let panel = morePanel; morePanel = nil
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseIn], animations: {
+                panel?.alpha = 0; panel?.transform = CGAffineTransform(scaleX: 0.85, y: 0.85)
+            }, completion: { _ in panel?.removeFromSuperview() })
+        }
+    }
+
+    @objc private func dimTapped() { setMoreOpen(false) }
+
+    private func buildMorePanel() -> UIView {
+        let bg = DualBackdrop(radius: 18)
+        bg.apply(glass: DualSettings.shared.glass, flat: UIColor(white: 0.11, alpha: 0.9))
+        bg.translatesAutoresizingMaskIntoConstraints = false
+
+        let col = UIStackView()
+        col.axis = .vertical
+        col.translatesAutoresizingMaskIntoConstraints = false
+        bg.contentView.addSubview(col)
+        NSLayoutConstraint.activate([
+            col.leadingAnchor.constraint(equalTo: bg.contentView.leadingAnchor),
+            col.trailingAnchor.constraint(equalTo: bg.contentView.trailingAnchor),
+            col.topAnchor.constraint(equalTo: bg.contentView.topAnchor, constant: 6),
+            col.bottomAnchor.constraint(equalTo: bg.contentView.bottomAnchor, constant: -6),
+        ])
+        col.addArrangedSubview(MoreRow(symbol: "square.grid.3x3", title: "马赛克") { [weak self] in
+            self?.setMoreOpen(false); self?.onAction?(.mosaic)
+        })
+        col.addArrangedSubview(MoreRow(symbol: "textformat", title: "水印") { [weak self] in
+            self?.setMoreOpen(false); self?.onAction?(.watermark)
+        })
+        bg.widthAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
+        return bg
+    }
+}
+
+/// 导航栏里的一个图标按钮：按下轻微缩放，松开弹回（没有单独的毛玻璃背景——背景是整条导航栏共用的那一个胶囊）
+private final class AlbumNavButton: UIButton {
+    private var action: (() -> Void)?
+
+    init(symbol: String, tint: UIColor) {
+        super.init(frame: .zero)
+        setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), for: .normal)
+        tintColor = tint
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 44).isActive = true
+        heightAnchor.constraint(equalToConstant: 44).isActive = true
+        addTarget(self, action: #selector(tapped), for: .touchUpInside)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func addAction(_ a: @escaping () -> Void) { action = a }
+    @objc private func tapped() { action?() }
+
+    override var isHighlighted: Bool {
+        didSet { UIView.animate(withDuration: 0.12) { self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.86, y: 0.86) : .identity } }
+    }
+}
+
+/// “更多”面板里的一行（图标 + 文字），点击高亮
+private final class MoreRow: UIView {
+    private let action: () -> Void
+    private let icon = UIImageView()
+    private let label = UILabel()
+
+    init(symbol: String, title: String, action: @escaping () -> Void) {
+        self.action = action
+        super.init(frame: .zero)
+        icon.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))
+        icon.tintColor = .white
+        label.text = title; label.textColor = .white; label.font = .systemFont(ofSize: 14)
+        let row = UIStackView(arrangedSubviews: [icon, label])
+        row.axis = .horizontal; row.spacing = 12; row.alignment = .center
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        heightAnchor.constraint(equalToConstant: 42).isActive = true
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18), row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func tapped() { action() }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        backgroundColor = UIColor(white: 1, alpha: 0.1)
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        backgroundColor = .clear
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        backgroundColor = .clear
+    }
+}

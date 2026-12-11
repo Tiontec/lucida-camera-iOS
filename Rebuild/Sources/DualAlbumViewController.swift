@@ -346,6 +346,7 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
     private var didScroll = false
     private var playIndex = -1
     private var trash: DualCircleButton!
+    private var navBar: AlbumNavBar!
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -363,9 +364,33 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         back.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6).isActive = true
         trash = DualCircleButton(symbol: "trash", size: 40); trash.setGlass(DualSettings.shared.glass)
         trash.addTarget(self, action: #selector(deleteCurrent), for: .touchUpInside)
-        view.addSubview(trash)
-        trash.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14).isActive = true
-        trash.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6).isActive = true
+        trash.isHidden = true                 // 3.9.0：删除挪到了下面的导航栏里；这个按钮留着不删，只是不再显示，避免改动面扩大
+
+        // 3.9.0：底部导航栏（占位版——编辑 / 调色盘 / 滤镜影调 / 关于 / 马赛克 / 水印这一版只做外观和点击反馈，
+        // 真正的功能留给后面的任务）。删除沿用原来 deleteCurrent() 的那一套逻辑，只是入口从右上角的圆按钮搬进了导航栏。
+        navBar = AlbumNavBar()
+        navBar.onAction = { [weak self] action in
+            guard let self = self else { return }
+            switch action {
+            case .delete: self.deleteCurrent()
+            case .edit: self.placeholderToast("编辑")
+            case .palette: self.placeholderToast("调色盘")
+            case .filter: self.placeholderToast("滤镜影调")
+            case .about: self.placeholderToast("关于")
+            case .mosaic: self.placeholderToast("马赛克")
+            case .watermark: self.placeholderToast("水印")
+            }
+        }
+        view.addSubview(navBar)
+        navBar.centerXAnchor.constraint(equalTo: view.centerXAnchor).isActive = true
+        navBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10).isActive = true
+    }
+
+    /// 占位反馈：这一版「编辑 / 调色盘 / 滤镜影调 / 关于 / 马赛克 / 水印」还没有真正的功能，先弹一行提示
+    private func placeholderToast(_ name: String) {
+        let a = UIAlertController(title: nil, message: name + "：即将推出", preferredStyle: .alert)
+        present(a, animated: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak a] in a?.dismiss(animated: true) }
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -387,7 +412,7 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
     private func syncPage() {
         guard !entries.isEmpty else { return }
         let i = currentIndex()
-        if case .asset = entries[i] { trash.isHidden = false } else { trash.isHidden = true }
+        if case .asset = entries[i] { navBar.deleteEnabled = true } else { navBar.deleteEnabled = false }
         guard i != playIndex else { return }
         playIndex = i
         for c in cv.visibleCells {

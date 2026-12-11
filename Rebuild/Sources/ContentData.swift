@@ -8,10 +8,15 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "3.8.1", date: "2026-12-08", group: "new", items: [
-            UpdateItem(title: "「快速冷启动」改成和安卓一样的真波浪", body: "设置进故障日记 / 关于、返回、开屏，都是旧页面被波浪边缘（彩色光环 + 折射）推走，下面是实时的新页面，边播边能点；不再是圆形遮罩。"),
-            UpdateItem(title: "返回设置不再黑屏", body: "要回到的设置页是离屏的，以前直接截离屏页面是空白图；现在先渲染一次再截。"),
-            UpdateItem(title: "波浪动效删掉了「无」", body: "只剩「快速冷启动」和「截图折射」；以前选过「无」的自动改成「快速冷启动」。"),
+        UpdateEntry(version: "3.9.0", date: "2026-12-10", group: "new", items: [
+            UpdateItem(title: "相册放大页：新导航栏（框架，这一版是占位）。", body: "点开一张照片后，底部出现一条毛玻璃导航栏：编辑 / 调色盘 / 滤镜影调 / 关于 / 删除 / 更多，点「更多」弹出马赛克和水印。这一版这些按钮除了「删除」都只提示「即将推出」，真正的功能在后面的版本做。"),
+            UpdateItem(title: "安卓接入了 Kotlin 和 Jetpack Compose", body: "（这条导航栏是第一个用它写的界面），为后面的功能打基础；原有的全部功能和界面不受影响。"),
+        ]),
+        UpdateEntry(version: "3.8.1", date: "2026-12-08", group: "old", items: [
+            UpdateItem(title: "360° 全景查看器：视野范围放大很多。", body: "放大可以到 5°（原来最小 25°），缩小可以到 170°（原来最大 110°），能一眼看到更广的范围；默认视野仍是 75°。"),
+            UpdateItem(title: "宽视野下的画面更清晰", body: "视野很宽时，画面边缘原来会被过度模糊（细节层级按画面中心算的）；现在改成每个像素按自己的位置计算，边缘也是清楚的。"),
+            UpdateItem(title: "拖动更跟手", body: "手指拖动时画面会粘着手指走（原来视野一宽就越拖越慢）；视野超过 120° 后不再继续加快，免得转得太猛。默认视野下拖动比以前略快一点（约 17%）。"),
+            UpdateItem(title: "放大太多会糊", body: "全景图本身只有 4096 到 6144 像素宽，放到很近时会看到颗粒，这是图片分辨率的限制，不是 bug。"),
         ]),
         UpdateEntry(version: "3.8.0", date: "2026-12-07", group: "old", items: [
             UpdateItem(title: "360° 全景可以拍了（水平一圈）", body: "在「360° 全景」页点「拍摄全景」进入拍摄。手机竖直握稳，对准起点点快门拍第一张，然后原地慢慢转一圈：屏幕上有 12 个圆圈（每 30° 一个），对准一个并稳住约半秒，会自动拍下；拍满 12 张自动拼接，也可以随时点「完成」。"),
