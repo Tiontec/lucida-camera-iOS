@@ -321,6 +321,111 @@ final class GlassSegmented: UIControl {
     }
 }
 
+// MARK: - 拍摄模式滑块（视频 / 照片）
+
+/// 拍摄模式滑块（iPhone 相机同款）：没有底板，只有一枚**液态玻璃胶囊**盖在选中的字上。
+/// 点一下切换；也可以左右拖动胶囊：胶囊跟着手指走（拖动时微微拉长，像一滴玻璃），松手吸附到最近的一项（快速甩动按方向走）。
+/// 选中的字用强调色，没选中的偏白。iOS 26 用系统原生液态玻璃（带触摸反应），其它版本用毛玻璃，没开玻璃时是平面浅色胶囊。
+final class GlassModeSlider: UIControl {
+    private(set) var selectedIndex = 0
+    var onChange: ((Int) -> Void)?
+    var glass = true { didSet { restyle() } }
+    private let thumb = DualBackdrop()
+    private var labels: [UILabel] = []
+    private let itemW: CGFloat
+    private var dragging = false
+    private var dragStartCenterX: CGFloat = 0
+    private let haptic = UISelectionFeedbackGenerator()
+
+    init(items: [String], selected: Int = 0, itemWidth: CGFloat = 66) {
+        self.itemW = itemWidth
+        super.init(frame: .zero)
+        selectedIndex = selected
+        thumb.capsule = true
+        addSubview(thumb)
+        for t in items {
+            let l = UILabel()
+            l.text = t; l.textAlignment = .center; l.font = .systemFont(ofSize: 15, weight: .bold)
+            l.isUserInteractionEnabled = false
+            addSubview(l); labels.append(l)
+        }
+        restyle()
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap(_:))))
+        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(pan(_:))))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: CGSize { CGSize(width: itemW * CGFloat(labels.count), height: 34) }
+
+    /// 程序切换（不触发 onChange）：模式被别处改了、录像中不让切要弹回去时用
+    func select(_ i: Int, animated: Bool = true) {
+        selectedIndex = max(0, min(labels.count - 1, i))
+        restyleLabels(nearest: selectedIndex)
+        guard !dragging else { return }
+        UIView.animate(withDuration: animated ? 0.32 : 0, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0.3, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.thumb.frame = self.restFrame(self.selectedIndex)
+        }
+    }
+
+    private func restFrame(_ i: Int) -> CGRect { CGRect(x: itemW * CGFloat(i), y: 0, width: itemW, height: bounds.height) }
+    private func restyle() {
+        thumb.apply(glass: glass, flat: UIColor(white: 1, alpha: 0.22), interactive: true)
+        restyleLabels(nearest: selectedIndex)
+    }
+    private func restyleLabels(nearest: Int) {
+        for (i, l) in labels.enumerated() { l.textColor = i == nearest ? dualYellow : UIColor(white: 1, alpha: 0.78) }
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for (i, l) in labels.enumerated() { l.frame = CGRect(x: itemW * CGFloat(i), y: 0, width: itemW, height: bounds.height) }
+        if !dragging { thumb.frame = restFrame(selectedIndex) }
+    }
+
+    private func commit(_ i: Int) {
+        let changed = i != selectedIndex
+        selectedIndex = i
+        restyleLabels(nearest: i)
+        if changed { haptic.selectionChanged(); onChange?(i); sendActions(for: .valueChanged) }
+    }
+
+    @objc private func tap(_ g: UITapGestureRecognizer) {
+        let i = max(0, min(labels.count - 1, Int(g.location(in: self).x / itemW)))
+        commit(i)
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.4, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.thumb.frame = self.restFrame(self.selectedIndex)
+        }
+    }
+
+    @objc private func pan(_ g: UIPanGestureRecognizer) {
+        let minX = itemW / 2, maxX = itemW * (CGFloat(labels.count) - 0.5)
+        switch g.state {
+        case .began:
+            dragging = true
+            thumb.layer.removeAllAnimations()
+            dragStartCenterX = thumb.center.x
+            haptic.prepare()
+            UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0, options: [.allowUserInteraction]) {
+                self.thumb.transform = CGAffineTransform(scaleX: 1.14, y: 1.08)      // 拖动时微微拉长，像一滴玻璃
+            }
+        case .changed:
+            let cx = max(minX, min(maxX, dragStartCenterX + g.translation(in: self).x))
+            thumb.center = CGPoint(x: cx, y: bounds.height / 2)
+            let near = max(0, min(labels.count - 1, Int(cx / itemW)))
+            restyleLabels(nearest: near)                                              // 拖到哪一项上，哪一项的字就先变成强调色
+        case .ended, .cancelled, .failed:
+            dragging = false
+            let projected = thumb.center.x + g.velocity(in: self).x * 0.12            // 甩动：按速度往前多算一点
+            let target = max(0, min(labels.count - 1, Int(max(minX, min(maxX, projected)) / itemW)))
+            commit(target)
+            UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.3, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.thumb.transform = .identity
+                self.thumb.frame = self.restFrame(self.selectedIndex)
+            }
+        default: break
+        }
+    }
+}
+
 // MARK: - 开关
 
 /// 开关（紧凑尺寸 50 × 28）：旋钮平时是纯白色长圆；按住 / 点击 / 拖动时变成液态玻璃水滴，

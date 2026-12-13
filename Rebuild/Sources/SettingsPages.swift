@@ -15,7 +15,7 @@ final class SettingsContext {
     func push(_ kind: SettingsPageKind) {
         guard let nav = nav else { return }
         let to = SettingsPageViewController(ctx: self, kind: kind)
-        if case .page(let a) = kind, a == "log" || a == "about", SettingsWave.canPlay, #available(iOS 17.0, *) {
+        if case .page(let a) = kind, a == "log" || a == "about", SettingsWave.otherOn, #available(iOS 17.0, *) {
             SettingsWaveNav.forward(nav: nav, to: to, cacheKey: a == "about" ? SettingsWaveNav.aboutCacheKey : nil)   // 设置 → 故障报告 / 关于：播前进波浪
             return
         }
@@ -130,7 +130,7 @@ final class SettingsPageViewController: UIViewController {
     @objc private func backTapped() {
         if #available(iOS 17.0, *), let m = SettingsWaveNav.activeModel { m.isRevealed = false; return }   // 动画中途返回：从当前位置倒放
         if isHome { dismiss(animated: true); return }
-        if case .page(let a) = kind, a == "log" || a == "about", SettingsWave.canPlay, #available(iOS 17.0, *), let nav = navigationController {
+        if case .page(let a) = kind, a == "log" || a == "about", SettingsWave.otherOn, #available(iOS 17.0, *), let nav = navigationController {
             SettingsWaveNav.back(nav: nav)                 // 故障报告 → 设置：播返回波浪
             return
         }
@@ -155,7 +155,7 @@ final class SettingsPageViewController: UIViewController {
     }
 
     private func buildHome() {
-        for c in SettingsRegistry.collections {
+        for c in SettingsRegistry.collections where !SettingsRegistry.hiddenOnHome.contains(c.id) {     // 「波浪动画」只能从「界面与外观」点进去
             stack.addArrangedSubview(SettingsText.heading(c.title))
             if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(8, after: last) }
             switch c.kind {
@@ -302,6 +302,8 @@ final class SettingsPageViewController: UIViewController {
             if live && dest == "order" {
                 let v = DualPresetOrderViewController(); v.modalPresentationStyle = .pageSheet
                 self.present(v, animated: true)
+            } else if live && dest.hasPrefix("col:") {
+                self.ctx.push(.collection(String(dest.dropFirst(4))))   // 点进某个集合页（例如 波浪动画）
             } else if live && SettingsPageViewController.m3Dests.contains(dest) {
                 self.ctx.push(.page(dest))                      // 日志 / 摄像头检测 / 版本 / 关于 / 赞赏
             } else {

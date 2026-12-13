@@ -35,7 +35,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private let shutter = UIButton(type: .custom)
     private let shutterRing = UIView()
     private let thumb = UIButton(type: .custom)
-    private let tabPhoto = UIButton(type: .system), tabVideo = UIButton(type: .system)
+    private let modeSlider = GlassModeSlider(items: ["视频", "照片"], selected: 1)     // 视频 / 照片：液态玻璃胶囊滑块（iPhone 相机同款）
     private let toastBox = DualToastView()
     private let hintStack = UIStackView()          // 取景框左上角：实况计时 + 提示条，从上往下排
     private let timerLabel = UILabel()
@@ -142,17 +142,19 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self = self else { splash.removeFromSuperview(); return }
             splash.isUserInteractionEnabled = false                                // 启动画面本身也不拦触摸了
-            // 无：只有图标和文字，没有任何动效，直接开始拍摄。快速冷启动：圆形遮罩露出真实界面；截图折射：见 waitMainScreenThenRefract
-            if SettingsWave.mode == .none || !SettingsWave.canPlay {
+            // 开了「减少动态效果」/ 系统太旧：不播波浪，直接开始拍摄。
+            // 快速冷启动（和安卓一样的实时波浪，下面是真实的相机界面）；截图折射：见 waitMainScreenThenRefract
+            if !SettingsWave.canPlay {
                 splash.removeFromSuperview()
             } else if #available(iOS 17.0, *) {
-                if SettingsWave.mode == .refract {
+                if SettingsWave.splashMode == .refract {
                     self.waitMainScreenThenRefract(splash: splash, t0: t0)
                 } else {
                     let size = self.view.bounds.size
                     let launchImg = SettingsWave.shotHierarchy(of: splash, size: size)     // 启动画面截图（波浪要带走的）
-                    splash.removeFromSuperview()
-                    SettingsWaveRunner.playMask(on: self, content: launchImg, source: SettingsWave.source(for: size)) { _ in }
+                    SettingsWaveRunner.playLive(on: self, content: launchImg, source: SettingsWave.source(for: size)) {
+                        splash.removeFromSuperview()                                       // 舞台第一帧上屏后才撤掉真正的启动画面
+                    }
                 }
             } else {
                 splash.removeFromSuperview()
@@ -182,8 +184,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
                 splash.removeFromSuperview()
             }
         } else {
-            splash.removeFromSuperview()
-            SettingsWaveRunner.playMask(on: self, content: launchImg, source: SettingsWave.source(for: size)) { _ in }
+            // 5 秒还没有相机画面：回落到实时波浪（下面就是真实界面，不需要相机截图）
+            SettingsWaveRunner.playLive(on: self, content: launchImg, source: SettingsWave.source(for: size)) {
+                splash.removeFromSuperview()
+            }
         }
     }
 
@@ -512,10 +516,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         btnSwap = rb("arrow.triangle.2.circlepath", 46, #selector(swapMain))
         btnMore = rb("square.grid.2x2.fill", 46, #selector(openMore))
         for b in [btnLayout!, btnShape!, btnMirror!, btnTorch!, btnSwap!, btnMore!] { bottomBar.addSubview(b); b.translatesAutoresizingMaskIntoConstraints = true }
-        for (b, t) in [(tabVideo, "视频"), (tabPhoto, "照片")] {
-            b.setTitle(t, for: .normal); b.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
-            b.addTarget(self, action: #selector(tabTapped(_:)), for: .touchUpInside); bottomBar.addSubview(b)
-        }
+        modeSlider.onChange = { [weak self] i in self?.modeSliderChanged(i) }
+        bottomBar.addSubview(modeSlider)
         shutterRing.layer.borderColor = UIColor.white.cgColor; shutterRing.layer.borderWidth = 4; shutterRing.isUserInteractionEnabled = false
         shutter.backgroundColor = .white
         shutter.addTarget(self, action: #selector(shutterTapped), for: .touchUpInside)
@@ -542,8 +544,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         btnShape.frame = CGRect(x: 58, y: y0, width: 34, height: 34)
         btnTorch.frame = CGRect(x: W - 50, y: y0, width: 34, height: 34)
         btnMirror.frame = CGRect(x: W - 92, y: y0, width: 34, height: 34)
-        tabVideo.frame = CGRect(x: W / 2 - 64, y: y0, width: 64, height: 34)
-        tabPhoto.frame = CGRect(x: W / 2, y: y0, width: 64, height: 34)
+        modeSlider.frame = CGRect(x: (W - 132) / 2, y: y0, width: 132, height: 34)
         // 第二行：缩略图 · 快门 · 翻转
         let cy: CGFloat = 8 + 34 + 16 + 38
         shutterRing.frame = CGRect(x: W / 2 - 38, y: cy - 38, width: 76, height: 76); shutterRing.layer.cornerRadius = 38
@@ -603,6 +604,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func applyGlass() {
         let g = st.glass
         roundBtns.forEach { $0.setGlass(g) }
+        modeSlider.glass = g
         zoomCtl.glass = g
         palette.glass = g
         specSegs.forEach { $0.glass = g }
@@ -638,8 +640,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         btnTorch.isEnabled = !(!engine.dual && !mainIsBack); btnTorch.alpha = btnTorch.isEnabled ? 1 : 0.4
     }
     private func syncTabs() {
-        tabPhoto.setTitleColor(mode == .photo ? yellow : UIColor(white: 1, alpha: 0.75), for: .normal)
-        tabVideo.setTitleColor(mode == .video ? yellow : UIColor(white: 1, alpha: 0.75), for: .normal)
+        modeSlider.select(mode == .video ? 0 : 1, animated: true)
         let vid = mode == .video
         UIView.animate(withDuration: 0.3) {
             self.shutter.backgroundColor = vid ? UIColor(red: 0.937, green: 0.325, blue: 0.314, alpha: 1) : .white
@@ -653,9 +654,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     // MARK: - 动作
 
-    @objc private func tabTapped(_ b: UIButton) {
-        guard !engine.isRecording else { return }
-        mode = b === tabVideo ? .video : .photo
+    private func modeSliderChanged(_ i: Int) {
+        guard !engine.isRecording else { modeSlider.select(mode == .video ? 0 : 1, animated: true); return }     // 录像中不能切：胶囊弹回
+        mode = i == 0 ? .video : .photo
         engine.liveEnabled = st.liveOn && mode == .photo
         syncTabs(); layoutBottom(); syncButtons()
     }

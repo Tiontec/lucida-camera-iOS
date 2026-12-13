@@ -1106,7 +1106,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let capFps = Double((actualBackFps > 30 && !fullRate) ? 30 : max(1, actualBackFps))   // 非「满帧」时取景只处理 30 帧/秒
         let step = max(1, Int((capFps / Double(cachedLiveFps)).rounded()))
         if pvFrameN % step != 0 { return }
-        if liveEnc == nil || liveEnc!.size != liveSize { liveEnc = LiveEncoder(size: liveSize) }
+        if liveEnc == nil || liveEnc!.size != liveSize || liveEnc!.fps != cachedLiveFps { liveEnc = LiveEncoder(size: liveSize, fps: cachedLiveFps) }   // 帧率变了：码率要跟着变，重建（正在等的实况仍用旧的，不受影响）
         guard let enc = liveEnc else { return }
         // 画面断过（录像期间 / 刚把实况打开）：旧样本接不上新画面，清掉重来
         if liveLastPTS.isValid, CMTimeGetSeconds(CMTimeSubtract(pts, liveLastPTS)) > 0.5, liveJobs.isEmpty { enc.reset() }
@@ -1140,12 +1140,12 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 AppLog.error("实况", "第 \(tag)：实况缓存里没有画面（\(j.enc.diag)）"); j.done(nil, 0, 0, "实况缓存里没有画面（\(j.enc.diag)）"); return
             }
             // 实际时长 = 最后一帧 + 一帧 - 第一帧（按 30 帧 / 秒计）
-            let real = max(0, CMTimeGetSeconds(CMTimeSubtract(CMTimeAdd(last.pts, CMTime(value: 1, timescale: 30)), first.pts)))
+            let real = max(0, CMTimeGetSeconds(CMTimeSubtract(CMTimeAdd(last.pts, CMTime(value: 1, timescale: Int32(j.enc.fps))), first.pts)))
             AppLog.info("实况", "第 \(tag)：取到 \(clip.count) 帧 ≈ \(String(format: "%.2f", real)) 秒（目标 \(String(format: "%.1f", j.total)) 秒）")
             if real < j.total - 0.4 { AppLog.warn("实况", "第 \(tag)：录短了（\(String(format: "%.2f", real)) 秒 < 目标 \(String(format: "%.1f", j.total)) 秒，\(j.enc.diag)）") }
             let url = AppDirs.outDir.appendingPathComponent("澄影双摄_实况_\(UUID().uuidString).mov")
             let w0 = Date()
-            let werr = LiveEncoder.writeMOV(clip, audio: aclip, to: url)
+            let werr = LiveEncoder.writeMOV(clip, audio: aclip, fps: j.enc.fps, to: url)
             AppLog.info("实况", "第 \(tag)：快门后 \(String(format: "%.1f", waited)) 秒取齐画面，写文件用 \(String(format: "%.2f", Date().timeIntervalSince(w0))) 秒")
             if let e = werr {
                 try? FileManager.default.removeItem(at: url)

@@ -59,6 +59,8 @@ enum SettingsStore {
         case "countVibrate": return b(s.countVibrate)
         default: break
         }
+        // 「波浪动效」的「无」选项已经删掉：以前存过 none 的，统一当作快速冷启动（soft），设置页里才会有一项被勾上
+        if id == "waveBlur", let o = UserDefaults.standard.object(forKey: prefix + id), "\(o)" == "none" { return "soft" }
         // 旧值 0（只存实况）/ 1（实况 + 静态照片）统一迁移为 pair（照片 + 视频）：两个旧值都不丢信息
         if id == "sLiveStill", let o = UserDefaults.standard.object(forKey: prefix + id), ["0", "1"].contains("\(o)") {
             return "pair"

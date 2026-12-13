@@ -13,6 +13,8 @@ final class LiveEncoder {
     struct Sample { let sb: CMSampleBuffer; let pts: CMTime; let key: Bool }
 
     let size: CGSize
+    /// 实况视频帧率（15 / 30 / 60）：码率、每帧时长都跟着它走
+    let fps: Int
     private var session: VTCompressionSession?
     private var gen = 0                            // 会话代数：重建后，旧会话迟到的输出直接丢掉
     private var restarts = 0
@@ -27,13 +29,16 @@ final class LiveEncoder {
     var diag: String { lock.lock(); defer { lock.unlock() }; return "送入\(inCount) 输出\(outCount) 库存\(samples.count) 重启\(restarts) 错误\(lastErr)" }
     private var forceKey = true                    // 下一帧要求是关键帧（刚开始 / 画面中断过之后）
 
-    init?(size: CGSize) {
+    init?(size: CGSize, fps: Int = 30) {
         self.size = size
-        guard let sess = LiveEncoder.makeSession(size) else { return nil }
+        self.fps = max(1, fps)
+        guard let sess = LiveEncoder.makeSession(size, fps: max(1, fps)) else { return nil }
         session = sess
     }
 
-    private static func makeSession(_ size: CGSize) -> VTCompressionSession? {
+    deinit { if let s = session { VTCompressionSessionInvalidate(s) } }
+
+    private static func makeSession(_ size: CGSize, fps: Int) -> VTCompressionSession? {
         var s: VTCompressionSession?
         let st = VTCompressionSessionCreate(allocator: nil, width: Int32(size.width), height: Int32(size.height),
                                             codecType: kCMVideoCodecType_H264, encoderSpecification: nil,
@@ -43,9 +48,14 @@ final class LiveEncoder {
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
-        VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: Int(size.width * size.height * 8)))
+        // 码率跟着帧率走：以前固定「宽 × 高 × 8」比特 / 秒，和帧率无关——15 帧时每帧分到很多比特所以清楚，
+        // 60 帧时每帧只剩四分之一，画面就糊了（长按实况看动态视频很模糊）。现在保证每个像素每帧约 0.45 比特，
+        // 但不低于原来的数值（15 帧的画质不变）。
+        let px = Double(size.width * size.height)
+        let bitrate = max(px * 8, px * Double(fps) * 0.45)
+        VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: Int(bitrate)))
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 0.5))
-        VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: 30))
+        VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: fps))
         VTCompressionSessionPrepareToEncodeFrames(sess)
         return sess
     }
@@ -54,7 +64,7 @@ final class LiveEncoder {
     private func restartSession() {
         AppLog.warn("实况", "编码器卡住，重建 VT 会话（已重建 \(restarts) 次）")
         if let old = session { VTCompressionSessionInvalidate(old) }
-        session = LiveEncoder.makeSession(size)
+        session = LiveEncoder.makeSession(size, fps: fps)
         lock.lock()
         gen += 1; restarts += 1; samples.removeAll(); stalled = 0; errStreak = 0; lastOutSeen = outCount
         lock.unlock()
@@ -79,7 +89,7 @@ final class LiveEncoder {
         forceKey = false
         var flags = VTEncodeInfoFlags()
         lock.lock(); inCount += 1; lock.unlock()
-        let es = VTCompressionSessionEncodeFrame(sess, imageBuffer: pb, presentationTimeStamp: pts, duration: CMTime(value: 1, timescale: 30),
+        let es = VTCompressionSessionEncodeFrame(sess, imageBuffer: pb, presentationTimeStamp: pts, duration: CMTime(value: 1, timescale: Int32(fps)),
                                             frameProperties: props, infoFlagsOut: &flags) { [weak self] status, _, sb in
             guard let self = self else { return }
             guard status == noErr, let sb = sb else { if status != noErr { self.lock.lock(); self.lastErr = status; self.errStreak += 1; self.lock.unlock() }; return }
@@ -125,9 +135,33 @@ final class LiveEncoder {
 
     /// 送一段麦克风音频（未压缩 PCM）。在写 MOV 时才压成 AAC。
     func appendAudio(_ sb: CMSampleBuffer) {
+        // 必须复制成自己的内存，不能直接留着采集管线给的样本：留得久了（实况超过 3 秒，声音要留住 5 秒以上）管线里的
+        // 音频缓冲池会被占满，后面的声音就再也送不进来——「实况超过 3 秒就没有声音」就是这个原因。
+        let mine = LiveEncoder.copyAudio(sb) ?? sb
         lock.lock(); defer { lock.unlock() }
-        audio.append(sb)
-        if audio.count > 600 { audio.removeFirst(audio.count - 600) }     // 兜底：不让它无限涨
+        audio.append(mine)
+        if audio.count > 8000 { audio.removeFirst(audio.count - 8000) }    // 兜底：不让它无限涨（正常由 trimLocked 按时间清）
+    }
+
+    /// 把一段 PCM 音频样本复制成独立的内存（复制失败返回 nil，调用方退回用原样本）
+    private static func copyAudio(_ sb: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let bb = CMSampleBufferGetDataBuffer(sb), let fmt = CMSampleBufferGetFormatDescription(sb) else { return nil }
+        let len = CMBlockBufferGetDataLength(bb)
+        guard len > 0 else { return nil }
+        var tmp = [UInt8](repeating: 0, count: len)
+        guard CMBlockBufferCopyDataBytes(bb, atOffset: 0, dataLength: len, destination: &tmp) == noErr else { return nil }
+        var newBB: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: len,
+                                                 blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+                                                 dataLength: len, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &newBB) == noErr,
+              let nb = newBB else { return nil }
+        guard CMBlockBufferReplaceDataBytes(with: tmp, blockBuffer: nb, offsetIntoDestination: 0, dataLength: len) == noErr else { return nil }
+        var out: CMSampleBuffer?
+        let st = CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: kCFAllocatorDefault, dataBuffer: nb, formatDescription: fmt,
+                                                                      sampleCount: CMSampleBufferGetNumSamples(sb),
+                                                                      presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sb),
+                                                                      packetDescriptions: nil, sampleBufferOut: &out)
+        return st == noErr ? out : nil
     }
 
     /// 画面中断过（录像 / 关过实况再打开）：旧样本和新画面接不上，清空重来，下一帧强制关键帧
@@ -189,7 +223,8 @@ final class LiveEncoder {
     // MARK: 写文件
 
     /// 把一段压缩样本直通写成 MOV（不重新编码）。成功返回 nil，失败返回原因。
-    static func writeMOV(_ clip: [Sample], audio: [CMSampleBuffer] = [], to url: URL) -> String? {
+    static func writeMOV(_ clip: [Sample], audio: [CMSampleBuffer] = [], fps: Int = 30, to url: URL) -> String? {
+        let frameDur = CMTime(value: 1, timescale: Int32(max(1, fps)))
         guard let first = clip.first, let fmt = CMSampleBufferGetFormatDescription(first.sb) else { return "实况缓存里没有画面" }
         try? FileManager.default.removeItem(at: url)
         do {
@@ -212,13 +247,13 @@ final class LiveEncoder {
             guard w.startWriting() else { return w.error?.localizedDescription ?? "无法写入" }
             w.startSession(atSourceTime: .zero)
             let base = first.pts
-            let lastEnd = CMTimeAdd(CMTimeSubtract(clip[clip.count - 1].pts, base), CMTime(value: 1, timescale: 30))
+            let lastEnd = CMTimeAdd(CMTimeSubtract(clip[clip.count - 1].pts, base), frameDur)
             // 视频样本的时间戳（先算好，推送时只是 append）
             var vOut: [CMSampleBuffer] = []
             vOut.reserveCapacity(clip.count)
             for s in clip {
                 let t = CMTimeSubtract(s.pts, base)
-                var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30), presentationTimeStamp: t, decodeTimeStamp: t)
+                var timing = CMSampleTimingInfo(duration: frameDur, presentationTimeStamp: t, decodeTimeStamp: t)
                 var out: CMSampleBuffer?
                 if CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: s.sb, sampleTimingEntryCount: 1,
                                                          sampleTimingArray: &timing, sampleBufferOut: &out) == noErr, let o = out {

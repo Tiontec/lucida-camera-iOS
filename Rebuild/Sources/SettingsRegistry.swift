@@ -58,6 +58,9 @@ enum SettingsRegistry {
     /// 设置主页的集合顺序
     static let collections: [SCollection] = SettingsRegistry.buildAll()
 
+    /// 不在设置主页单独出现的集合（只能从别的页面点进去）
+    static let hiddenOnHome: Set<String> = ["wave"]
+
     static let soonToast = "不可用"            // 设置里灰色项被点击
     static let panelSoonToast = "未加入此功能"   // 多功能面板里灰色按钮被点击
 

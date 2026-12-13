@@ -19,18 +19,7 @@ extension SettingsRegistry {
             var items: [SItem] = []
             do {
                 var opts: [SOption] = []
-                items.append(SItem(id: "splash", title: "启动动画", sub: "打开 App 时先显示图标和澄影文字，再用波浪过渡到拍摄界面。关闭时快速打开", type: .toggle, scope: .both, status: .live, def: "0", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "sparkles", min: 0, max: 0))
-            }
-            groups.append(SGroup(head: "", foot: "", items: items))
-        }
-        do {
-            var items: [SItem] = []
-            do {
-                var opts: [SOption] = []
-                opts.append(SOption(v: "soft", title: "快速冷启动", sub: "实时播放第二个页面，没有折射（默认）", short: "快速冷启动", soon: false))
-                opts.append(SOption(v: "clear", title: "截图折射", sub: "截图抓取页面，做折射效果（静态）", short: "截图折射", soon: false))
-                opts.append(SOption(v: "none", title: "无", sub: "没有任何动效，直接开始拍摄或切换页面", short: "无", soon: false))
-                items.append(SItem(id: "waveBlur", title: "波浪动效", sub: "所有波浪动画用哪种效果。安卓：微模糊（默认）/ 无模糊；苹果：快速冷启动（默认）/ 截图折射 / 无", type: .radio, scope: .both, status: .live, def: "soft", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "waveform", min: 0, max: 0))
+                items.append(SItem(id: "waveEntry", title: "波浪动画", sub: "开屏波浪动画和应用内其他波浪动画", type: .link, scope: .both, status: .live, def: "", options: opts, notes: [], dest: "col:wave", inline: false, reconfigure: false, icon: "waveform", min: 0, max: 0))
             }
             groups.append(SGroup(head: "", foot: "", items: items))
         }
@@ -87,6 +76,47 @@ extension SettingsRegistry {
             groups.append(SGroup(head: "灵动岛", foot: "", items: items))
         }
         return SCollection(id: "appearance", title: "界面与外观", kind: .page, summary: "皮肤 · 面板 · 大小 · 字体", intro: "界面风格和面板样式现在可以用；皮肤、大小和字体的设置还在适配中。", icon: "paintbrush", groups: groups)
+    }
+
+    static func build_wave() -> SCollection {
+        var groups: [SGroup] = []
+        do {
+            var items: [SItem] = []
+            do {
+                var opts: [SOption] = []
+                items.append(SItem(id: "splash", title: "开屏波浪动画", sub: "打开 App 时先显示图标和澄影文字，再用波浪过渡到拍摄界面。关闭时快速打开", type: .toggle, scope: .both, status: .live, def: "0", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "sparkles", min: 0, max: 0))
+            }
+            groups.append(SGroup(head: "开屏", foot: "", items: items))
+        }
+        do {
+            var items: [SItem] = []
+            do {
+                var opts: [SOption] = []
+                opts.append(SOption(v: "soft", title: "快速冷启动", sub: "波浪推走旧页面，下面是实时的新页面，边播边能点（默认）", short: "快速冷启动", soon: false))
+                opts.append(SOption(v: "clear", title: "截图折射", sub: "截图抓取页面，做折射效果（静态）", short: "截图折射", soon: false))
+                items.append(SItem(id: "waveBlur", title: "开屏波浪动画选择", sub: "开屏的波浪用哪种效果。快速冷启动（默认）/ 截图折射", type: .radio, scope: .both, status: .live, def: "soft", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "waveform", min: 0, max: 0))
+            }
+            groups.append(SGroup(head: "", foot: "", items: items))
+        }
+        do {
+            var items: [SItem] = []
+            do {
+                var opts: [SOption] = []
+                items.append(SItem(id: "otherWave", title: "其他波浪动画", sub: "除开屏外，应用内其他全部的波浪动画：设置页 → 故障日记、设置页 → 关于页（返回同理），以及其他地方。关闭后直接切换页面，不播波浪", type: .toggle, scope: .both, status: .live, def: "1", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "sparkles", min: 0, max: 0))
+            }
+            groups.append(SGroup(head: "其他", foot: "", items: items))
+        }
+        do {
+            var items: [SItem] = []
+            do {
+                var opts: [SOption] = []
+                opts.append(SOption(v: "soft", title: "快速冷启动", sub: "波浪推走旧页面，下面是实时的新页面，边播边能点（默认）", short: "快速冷启动", soon: false))
+                opts.append(SOption(v: "clear", title: "折射", sub: "截图抓取页面，做折射效果（静态）", short: "折射", soon: false))
+                items.append(SItem(id: "otherWaveBlur", title: "其他波浪动画选择", sub: "其他波浪动画用哪种效果。快速冷启动（默认）/ 折射；和开屏的选择互不影响", type: .radio, scope: .both, status: .live, def: "soft", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "waveform", min: 0, max: 0))
+            }
+            groups.append(SGroup(head: "", foot: "", items: items))
+        }
+        return SCollection(id: "wave", title: "波浪动画", kind: .page, summary: "开屏 · 其他", intro: "波浪动画分两类：开屏（打开 App 时）和其他（应用内切换页面时）。两类可以分别开关、分别选效果。", icon: "waveform", groups: groups)
     }
 
     static func build_shoot() -> SCollection {
@@ -423,6 +453,7 @@ extension SettingsRegistry {
     static func buildAll() -> [SCollection] {
         var all: [SCollection] = []
         all.append(build_appearance())
+        all.append(build_wave())
         all.append(build_shoot())
         all.append(build_photo())
         all.append(build_palette())
