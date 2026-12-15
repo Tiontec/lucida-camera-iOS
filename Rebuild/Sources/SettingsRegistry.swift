@@ -54,29 +54,9 @@ struct SCollection {
     var groups: [SGroup]
 }
 
-/// 设置主页的章节：把集合按内容归类，主页按「章节标题 → 这一章的集合」排版，找设置不用从头划到尾。
-/// （安卓的数据源 tools/gen_settings.py 没有章节概念，章节只用于 iOS 主页排版。）
-struct SSection {
-    let title: String
-    let ids: [String]        // 这一章包含的集合 id（按显示顺序）
-}
-
 enum SettingsRegistry {
     /// 设置主页的集合顺序
     static let collections: [SCollection] = SettingsRegistry.buildAll()
-
-    /// 主页的章节（新的分类排版）：章节标题 → 收进这一章的集合。
-    /// 顺序 = 主页上的显示顺序；没被列进任何章节的集合（如「波浪动画」这种只能从别处进的）不会单独出现在主页。
-    static let sections: [SSection] = [
-        SSection(title: "拍摄", ids: ["shoot"]),
-        SSection(title: "实况 · 照片", ids: ["photo"]),
-        SSection(title: "界面与外观", ids: ["appearance"]),
-        SSection(title: "变焦与镜头", ids: ["zoom"]),
-        SSection(title: "360° 全景", ids: ["pano"]),
-        SSection(title: "双摄", ids: ["dual"]),
-        SSection(title: "设备与检测", ids: ["device"]),
-        SSection(title: "关于与支持", ids: ["about", "support"]),
-    ]
 
     /// 不在设置主页单独出现的集合（只能从别的页面点进去）
     static let hiddenOnHome: Set<String> = ["wave"]

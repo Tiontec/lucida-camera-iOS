@@ -8,15 +8,20 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "3.11.0", date: "2026-12-15", group: "new", items: [
-            UpdateItem(title: "灵动岛设置改成开关", body: "更多设置 → 界面与外观 → 灵动岛，现在是一个开关（原来要选「无 / iPhone 17 Pro / iPhone 18 Pro」，已去掉机型选择）；打开就在拍摄界面顶部中间显示岛，关掉只显示左上角计时。以前选过任意机型的，升级后灵动岛保持打开。"),
-            UpdateItem(title: "灵动岛会自动变长变短", body: "以前显示的内容超过岛的宽度就被截掉看不见了；现在岛按内容自动变宽变窄（最宽约为原来的两倍），特别长时再换成两行并稍微加高，进度文字始终完整显示。"),
-            UpdateItem(title: "更多设置重新分类排版", body: "设置主页按「拍摄 / 实况 · 照片 / 界面与外观 / 变焦与镜头 / 360° 全景 / 双摄 / 设备与检测 / 关于与支持」分成八个章节，每章一个标题加一条分割线，同类设置都收到自己的章节里，找设置不用再从头划到尾。"),
-            UpdateItem(title: "360° 全景补全成真正的 360°", body: "原来只拍水平一圈，天顶和天底是补色；现在水平拍完后引导把镜头对准正上方拍天顶、对准正下方拍天底，上下也能拼进全景，查看器里往上 / 往下看不再是糊的。天顶、天底没拍也能出图，只是那两块是补色。"),
-            UpdateItem(title: "360° 全景可以选择镜头", body: "进入拍摄前可以选用超广角、主摄还是长焦来拍（设备没有的镜头置灰）：超广角拍得快（每 30° 一张），主摄画质均衡，长焦拍得最慢但远处细节最多；选定后提示条上会显示当前用的镜头。"),
-            UpdateItem(title: "360° 全景拼接融合开关已开放", body: "更多设置 → 360° 全景 → 拼接融合可选「柔和羽化（推荐）/ 细节优先（两频段）」，原来这一项是灰的。"),
+        UpdateEntry(version: "3.11.5", date: "2026-12-16", group: "new", items: [
+            UpdateItem(title: "灵动岛设置改开关", body: "删除了 iPhone 17/18 Pro 选项，改为简单的开/关。旧值 17/18 视为开启。DualIslandStyle 枚举改为 off/on，并内置 72/126/268pt 三档宽度常量。"),
+            UpdateItem(title: "灵动岛内容自适应宽度", body: "updateIsland 里用 sizeThatFits 重算宽高，内容超 268pt 时自动换两行并加高。"),
+            UpdateItem(title: "更多设置主页分 8 章", body: "SettingsRegistry.sections 新增 SSection 表，只动 iOS 不动 gen_settings.py。"),
+            UpdateItem(title: "360° 全景补全天顶/天底", body: "PanoCaptureViewController 重写：水平 12 张 → 拍天顶 → 天底，可跳过；PanoStitcher.stitchSpherical 实现极冠融合。"),
+            UpdateItem(title: "全景可选镜头", body: "超广角/主摄/长焦胶囊，开拍后锁定，换镜头重挂 input + 重读 FOV。"),
+            UpdateItem(title: "panoBlend 设置 soon→live", body: "两频段实际接线未做。"),
         ]),
-        UpdateEntry(version: "3.10.0", date: "2026-12-10", group: "new", items: [
+        UpdateEntry(version: "3.10.1", date: "2026-12-15", group: "old", items: [
+            UpdateItem(title: "实况连拍闪退（修）", body: "实况不再排队等待加工。拍照和合成视频时就把同一个「实况标识」写进去，存相册时直接交给系统，不再把整张照片重新压缩、整段视频重新封装；同时最多只允许同时加工 2 个，万一要加工也不会把内存撑爆。"),
+            UpdateItem(title: "实况声音与清晰度（沿用 3.10.0 的修复）", body: "声音样本复制成自己的内存，5 秒 / 8 秒实况声音完整；30 / 60 帧码率跟着帧率走。"),
+            UpdateItem(title: "未改动", body: "安卓端、设置、相册、主界面和功能面板都没有改动。"),
+        ]),
+        UpdateEntry(version: "3.10.0", date: "2026-12-10", group: "old", items: [
             UpdateItem(title: "设置里新增「波浪动画」", body: "设置 → 界面与外观 → 波浪动画。里面有：开屏波浪动画（开关）、开屏波浪动画选择（快速冷启动 / 截图折射）、其他波浪动画（开关）、其他波浪动画选择（快速冷启动 / 折射）。「其他波浪动画」管除开屏外应用内所有的波浪（设置页 ↔ 故障日记、设置页 ↔ 关于页，以及其他）；关掉就直接切换页面。两类可以分别选效果。"),
             UpdateItem(title: "实况超过 3 秒没有声音（已修）", body: "声音样本直接留着系统采集管线给的缓冲区，留得久了（5 秒、8 秒的实况要留住 5 秒以上）缓冲池被占满，后面的声音就送不进来；现在收到声音就复制成自己的内存，立刻把缓冲区还给系统。"),
             UpdateItem(title: "30 / 60 帧实况动态视频模糊（已修）", body: "实况视频的码率以前固定为「宽 × 高 × 8」，和帧率无关，60 帧时每帧只分到 15 帧的四分之一；现在码率跟着帧率走（每像素每帧约 0.45 比特，15 帧的画质不变）。"),

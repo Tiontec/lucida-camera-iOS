@@ -223,7 +223,9 @@ final class LiveEncoder {
     // MARK: 写文件
 
     /// 把一段压缩样本直通写成 MOV（不重新编码）。成功返回 nil，失败返回原因。
-    static func writeMOV(_ clip: [Sample], audio: [CMSampleBuffer] = [], fps: Int = 30, to url: URL) -> String? {
+    /// contentID 不为空时，在写视频的同时就把「实况标识」和「静帧时间轨」（stillAt 秒处）一起写进去，
+    /// 存相册时不用再把整段视频重封装一遍（以前连拍时十几段同时重封，慢、占内存、还会闪退）。
+    static func writeMOV(_ clip: [Sample], audio: [CMSampleBuffer] = [], fps: Int = 30, contentID: String? = nil, stillAt: Double = 0, to url: URL) -> String? {
         let frameDur = CMTime(value: 1, timescale: Int32(max(1, fps)))
         guard let first = clip.first, let fmt = CMSampleBufferGetFormatDescription(first.sb) else { return "实况缓存里没有画面" }
         try? FileManager.default.removeItem(at: url)
@@ -233,6 +235,27 @@ final class LiveEncoder {
             vi.expectsMediaDataInRealTime = false
             guard w.canAdd(vi) else { return "无法创建实况视频" }
             w.add(vi)
+            // 实况标识 + still-image-time 定时元数据轨（系统靠这两样认定「这是实况」）
+            var metaIn: AVAssetWriterInput?
+            var metaAdaptor: AVAssetWriterInputMetadataAdaptor?
+            if let cid = contentID {
+                let idItem = AVMutableMetadataItem()
+                idItem.keySpace = AVMetadataKeySpace.quickTimeMetadata
+                idItem.key = AVMetadataKey.quickTimeMetadataKeyContentIdentifier as NSString
+                idItem.value = cid as NSString
+                idItem.dataType = "com.apple.metadata.datatype.UTF-8"
+                w.metadata = [idItem]
+                let spec: [String: Any] = [
+                    kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String: "mdta/com.apple.quicktime.still-image-time",
+                    kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String: "com.apple.metadata.datatype.int8"
+                ]
+                var mfd: CMFormatDescription?
+                CMMetadataFormatDescriptionCreateWithMetadataSpecifications(
+                    allocator: kCFAllocatorDefault, metadataType: kCMMetadataFormatType_Boxed,
+                    metadataSpecifications: [spec] as CFArray, formatDescriptionOut: &mfd)
+                let mi = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: mfd)
+                if w.canAdd(mi) { w.add(mi); metaIn = mi; metaAdaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: mi) }
+            }
             // 声音：PCM → AAC（有就加；加不上也不影响视频）
             var ai: AVAssetWriterInput?
             if let a0 = audio.first, let afmt = CMSampleBufferGetFormatDescription(a0),
@@ -246,6 +269,16 @@ final class LiveEncoder {
             }
             guard w.startWriting() else { return w.error?.localizedDescription ?? "无法写入" }
             w.startSession(atSourceTime: .zero)
+            if let ad = metaAdaptor, let mi = metaIn {
+                let stillItem = AVMutableMetadataItem()
+                stillItem.keySpace = AVMetadataKeySpace.quickTimeMetadata
+                stillItem.key = "com.apple.quicktime.still-image-time" as NSString
+                stillItem.value = NSNumber(value: 0)
+                stillItem.dataType = "com.apple.metadata.datatype.int8"
+                ad.append(AVTimedMetadataGroup(items: [stillItem],
+                                               timeRange: CMTimeRange(start: CMTime(seconds: max(0, stillAt), preferredTimescale: 600), duration: CMTime(value: 1, timescale: 100))))
+                mi.markAsFinished()
+            }
             let base = first.pts
             let lastEnd = CMTimeAdd(CMTimeSubtract(clip[clip.count - 1].pts, base), frameDur)
             // 视频样本的时间戳（先算好，推送时只是 append）

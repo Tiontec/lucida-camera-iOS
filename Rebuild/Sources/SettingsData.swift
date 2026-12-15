@@ -68,7 +68,10 @@ extension SettingsRegistry {
             var items: [SItem] = []
             do {
                 var opts: [SOption] = []
-                items.append(SItem(id: "island", title: "灵动岛", sub: "拍摄界面顶部中间显示黑色胶囊岛，拍实况时在里面显示进度（关掉就只显示左上角计时）", type: .toggle, scope: .both, status: .live, def: "1", options: opts, notes: ["岛的大小会跟着内容自动变宽变窄：内容比标准岛宽时向两边撑开（最宽约两倍），特别长时再换成两行，内容始终完整显示；选中后立即生效。"], dest: "", inline: false, reconfigure: false, icon: "capsule", min: 0, max: 0))
+                opts.append(SOption(v: "0", title: "无", sub: "不显示灵动岛（录制时仅显示计时）", short: "无", soon: false))
+                opts.append(SOption(v: "17", title: "iPhone 17 Pro", sub: "标准灵动岛", short: "iPhone 17 Pro", soon: false))
+                opts.append(SOption(v: "18", title: "iPhone 18 Pro", sub: "更小的灵动岛（宽度缩小约 25%）", short: "iPhone 18 Pro", soon: false))
+                items.append(SItem(id: "island", title: "灵动岛样式", sub: "", type: .radio, scope: .both, status: .live, def: "17", options: opts, notes: ["用于调整相机界面顶部灵动岛（含录制计时）的外观，选中后立即生效。"], dest: "", inline: false, reconfigure: false, icon: "capsule", min: 0, max: 0))
             }
             groups.append(SGroup(head: "灵动岛", foot: "", items: items))
         }
@@ -312,11 +315,11 @@ extension SettingsRegistry {
                 var opts: [SOption] = []
                 opts.append(SOption(v: "soft", title: "柔和羽化（推荐）", sub: "接缝处按离画面中心远近柔和过渡，整体自然、没有硬接缝（第一版的效果）", short: "柔和羽化", soon: false))
                 opts.append(SOption(v: "detail", title: "细节优先（两频段）", sub: "低频柔和、细节取最近一张，近处物体更少重影，但接缝处可能出现切割线", short: "细节优先", soon: false))
-                items.append(SItem(id: "panoBlend", title: "360° 全景拼接融合", sub: "拼接时接缝处怎么过渡", type: .radio, scope: .both, status: .live, def: "soft", options: opts, notes: [], dest: "", inline: true, reconfigure: false, icon: "waveform.path", min: 0, max: 0))
+                items.append(SItem(id: "panoBlend", title: "360° 全景拼接融合", sub: "等全景拍摄功能完成后开放（全景拍摄暂未加入）", type: .radio, scope: .both, status: .soon, def: "soft", options: opts, notes: [], dest: "", inline: true, reconfigure: false, icon: "waveform.path", min: 0, max: 0))
             }
             groups.append(SGroup(head: "360° 全景拼接融合", foot: "", items: items))
         }
-        return SCollection(id: "pano", title: "全景", kind: .page, summary: "拼接融合", intro: "360° 全景拍摄和查看都在多功能面板的「360° 全景」里。", icon: "pano", groups: groups)
+        return SCollection(id: "pano", title: "全景", kind: .page, summary: "拼接融合", intro: "全景拍摄暂未加入，先保留设置入口。", icon: "pano", groups: groups)
     }
 
     static func build_device() -> SCollection {

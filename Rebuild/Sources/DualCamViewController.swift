@@ -58,6 +58,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let n: Int, t0 = Date(), total: Double, photo: URL
         var actualDur = 0.0                // 实际录到的秒数（写 Live Photo 元数据用，比请求的时长更准）
         var stillDone = false, stillOK = false
+        let cid = UUID().uuidString        // 实况标识：拍照和合成视频时就写进去（存相册时不用再加工）
+        var photoTagged = false, movTagged = false
         var liveDone = false, mov: URL?, stillAt = 0.0, err: String?
         var phase = 0                      // 0 录制中 · 1 合成保存中 · 2 完成 · 3 失败
         var note = ""
@@ -67,11 +69,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private var liveTasks: [LiveTask] = []
     private var liveSeq = 0
     private let liveStack = UIStackView()
-    /// 灵动岛：屏幕顶部中间，拍实况时显示进度（设置关掉时不显示）
+    /// 灵动岛：屏幕顶部中间，拍实况时显示进度（选「无」时不显示）
     private let islandView = UIView()
     private let islandLabel = UILabel()
     private var islandWidthC: NSLayoutConstraint?
-    private var islandHeightC: NSLayoutConstraint?
     private var liveTick: Timer?
     private var liveHideToken = 0
     private let focusBox = FocusIndicator()
@@ -248,16 +249,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         islandView.translatesAutoresizingMaskIntoConstraints = false
         islandLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         islandLabel.textColor = .white; islandLabel.textAlignment = .center
-        islandLabel.numberOfLines = 0                             // 特别长时兜底换成两行
         islandLabel.translatesAutoresizingMaskIntoConstraints = false
         islandView.addSubview(islandLabel)
         view.addSubview(islandView)
-        let iw = islandView.widthAnchor.constraint(equalToConstant: dualIslandStandardWidth)
+        let iw = islandView.widthAnchor.constraint(equalToConstant: 126)
         islandWidthC = iw
-        let ih = islandView.heightAnchor.constraint(equalToConstant: 37)
-        islandHeightC = ih
         NSLayoutConstraint.activate([
-            islandView.heightAnchor.constraint(greaterThanOrEqualToConstant: 37), ih, iw,
+            islandView.heightAnchor.constraint(equalToConstant: 37), iw,
             islandLabel.centerXAnchor.constraint(equalTo: islandView.centerXAnchor),
             islandLabel.centerYAnchor.constraint(equalTo: islandView.centerYAnchor),
             islandLabel.leadingAnchor.constraint(greaterThanOrEqualTo: islandView.leadingAnchor, constant: 10),
@@ -1210,23 +1208,23 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             let t = LiveTask(n: liveSeq, total: max(1.0, liveSeconds), photo: url)
             task = t; liveTasks.append(t); saving += 1
             addLiveRow(t)
-            engine.captureLive(totalSeconds: liveSeconds) { [weak self] mov, still, dur, err in
-                DispatchQueue.main.async { self?.liveCaptured(t, mov, still, dur, err) }
+            engine.captureLive(totalSeconds: liveSeconds, contentID: t.cid) { [weak self] mov, still, dur, err, tagged in
+                DispatchQueue.main.async { self?.liveCaptured(t, mov, still, dur, err, tagged) }
             }
         }
-        engine.takePhoto(to: url, heif: heif) { [weak self] ok, err in
+        engine.takePhoto(to: url, heif: heif, contentID: task?.cid) { [weak self] ok, err, tagged in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 if !ok { self.say("拍照失败：\(err ?? "未知错误")") }
-                if let t = task { t.stillDone = true; t.stillOK = ok; self.liveTryFinish(t) }
+                if let t = task { t.stillDone = true; t.stillOK = ok; t.photoTagged = tagged; self.liveTryFinish(t) }
                 else if ok { self.store(url, isVideo: false) }
             }
         }
     }
 
     /// 实况视频收完（或失败）
-    private func liveCaptured(_ t: LiveTask, _ mov: URL?, _ still: Double, _ dur: Double, _ err: String?) {
-        t.liveDone = true; t.mov = mov; t.stillAt = still; t.actualDur = dur; t.err = err
+    private func liveCaptured(_ t: LiveTask, _ mov: URL?, _ still: Double, _ dur: Double, _ err: String?, _ tagged: Bool) {
+        t.liveDone = true; t.mov = mov; t.stillAt = still; t.actualDur = dur; t.err = err; t.movTagged = tagged
         if mov != nil { t.phase = 1 } else { t.note = err ?? "" }
         refreshLiveRows()
         liveTryFinish(t)
@@ -1247,7 +1245,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             liveTaskEnded(t, msg: "实况失败：\(t.err ?? "")，已保存静态照片"); return
         }
         t.phase = 1; refreshLiveRows()
-        LivePhotoSaver.saveWithID(photo: t.photo, video: mov, duration: t.actualDur > 0 ? t.actualDur : t.total, still: t.stillAt) { [weak self] ok, msg, id in
+        LivePhotoSaver.saveWithID(photo: t.photo, video: mov, duration: t.actualDur > 0 ? t.actualDur : t.total, still: t.stillAt,
+                                  pretaggedID: (t.photoTagged && t.movTagged) ? t.cid : nil) { [weak self] ok, msg, id in
             AppLog.info("实况", "第 \(t.n)：从快门到\(ok ? "存入相册" : "失败")共 \(String(format: "%.1f", Date().timeIntervalSince(t.t0))) 秒")
             guard let self = self else { return }
             self.saving -= 1
@@ -1273,33 +1272,24 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         }
     }
 
-    /// 灵动岛：按最新一张实况的状态显示文字；设置关掉或没有实况在进行时隐藏。
-    /// 宽度自适应：文字有多宽，岛就撑多宽（72 ~ 268pt），超过最大宽度再换行加高，内容永远完整显示。
+    /// 灵动岛：按最新一张实况的状态显示文字；选「无」或没有实况在进行时隐藏
     private func updateIsland() {
-        guard dualIslandOn, liveTimerOn, let t = liveTasks.last(where: { $0.phase < 2 }) else {
+        let style = dualIslandStyle
+        guard style != .none, liveTimerOn, let t = liveTasks.last(where: { $0.phase < 2 }) else {
             islandView.isHidden = true
             timerTop.constant = 10            // 灵动岛不在了，计时胶囊回到原位
             return
         }
-        let text: String
-        if t.phase == 0 {
-            let e = min(t.total, min(1.5, t.total / 2) + Date().timeIntervalSince(t.t0))
-            text = e >= t.total ? "◐ 实况 #\(t.n) 收尾中…" : String(format: "● 实况 #%d  %.1f / %.0f 秒", t.n, e, t.total)
-        } else {
-            text = "◐ 实况 #\(t.n) 合成保存中…"
-        }
-        if islandLabel.text != text { islandLabel.text = text }
-        // 按文字实际大小算岛需要的宽高：宽 = 文字宽 + 左右各 12pt 内边距（比左右约束的 10pt 稍紧，免得频繁换行）
-        let pad: CGFloat = 12
-        let fit = islandLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
-        let w = max(dualIslandMinWidth, min(dualIslandMaxWidth, ceil(fit.width) + pad * 2))
-        let h = max(37, ceil(fit.height) + 14)
-        if let cw = islandWidthC?.constant, abs(cw - w) > 0.5 { islandWidthC?.constant = w }
-        if let ch = islandHeightC?.constant, abs(ch - h) > 0.5 { islandHeightC?.constant = h }
-        islandView.layer.cornerRadius = min(18.5, h / 2)      // 变高时圆角跟着变，保持胶囊形状
+        islandWidthC?.constant = dualIslandWidth(style)
         islandView.isHidden = false
         view.bringSubviewToFront(islandView)        // 取景区不能盖住它
         timerTop.constant = 53           // 灵动岛在顶部中间，计时胶囊让出一行
+        if t.phase == 0 {
+            let e = min(t.total, min(1.5, t.total / 2) + Date().timeIntervalSince(t.t0))
+            islandLabel.text = e >= t.total ? "◐ 实况 #\(t.n) 收尾中…" : String(format: "● 实况 #%d  %.1f / %.0f 秒", t.n, e, t.total)
+        } else {
+            islandLabel.text = "◐ 实况 #\(t.n) 合成保存中…"
+        }
     }
 
     private func refreshLiveRows() {

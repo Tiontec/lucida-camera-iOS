@@ -67,9 +67,11 @@ C.append(coll("appearance", "界面与外观", "page", summary="皮肤 · 面板
                 sub="等字体大小功能完成后开放。开放后会缩放全部界面文字，设置页里最小只缩到 30%。")], head="大小与字体"),
     group([item("uiReset", "每一次打开都重置界面大小和字体大小", "switch", status=SOON, default="1", icon="arrow.counterclockwise",
                 sub="等界面大小和字体大小功能完成后开放。调得太大点不到设置时，重启 App 就恢复 100%")]),
-    group([item("island", "灵动岛", "switch", default="1", platform="ios", icon="capsule",
-                sub="拍摄界面顶部中间显示黑色胶囊岛，拍实况时在里面显示进度（关掉就只显示左上角计时）",
-                notes=["岛的大小会跟着内容自动变宽变窄：内容比标准岛宽时向两边撑开（最宽约两倍），特别长时再换成两行，内容始终完整显示；选中后立即生效。"])], head="灵动岛"),
+    group([item("island", "灵动岛样式", "radio", default="17", platform="ios", icon="capsule", options=[
+        opt("0", "无", "不显示灵动岛（录制时仅显示计时）"),
+        opt("17", "iPhone 17 Pro", "标准灵动岛", short="iPhone 17 Pro"),
+        opt("18", "iPhone 18 Pro", "更小的灵动岛（宽度缩小约 25%）", short="iPhone 18 Pro")],
+        notes=["用于调整相机界面顶部灵动岛（含录制计时）的外观，选中后立即生效。"])], head="灵动岛"),
 ]))
 
 # 2b. 波浪动画（从「界面与外观」点进来；不在设置主页单独出现，见 SettingsRegistry.hiddenOnHome）
@@ -176,8 +178,8 @@ C.append(coll("zoom", "变焦与镜头", "page", summary="变焦 · 镜头 · �
 
 # 7. 全景 ▶（暂缓）
 C.append(coll("pano", "全景", "page", summary="拼接融合", icon="pano",
-  intro="360° 全景拍摄和查看都在多功能面板的「360° 全景」里。", groups=[
-    group([item("panoBlend", "360° 全景拼接融合", "radio", default="soft", inline=True, icon="waveform.path", sub="拼接时接缝处怎么过渡", options=[
+  intro="全景拍摄暂未加入，先保留设置入口。", groups=[
+    group([item("panoBlend", "360° 全景拼接融合", "radio", status=SOON, default="soft", inline=True, icon="waveform.path", sub="等全景拍摄功能完成后开放（全景拍摄暂未加入）", options=[
         opt("soft", "柔和羽化（推荐）", "接缝处按离画面中心远近柔和过渡，整体自然、没有硬接缝（第一版的效果）", short="柔和羽化"),
         opt("detail", "细节优先（两频段）", "低频柔和、细节取最近一张，近处物体更少重影，但接缝处可能出现切割线", short="细节优先")])],
         head="360° 全景拼接融合")

@@ -968,23 +968,36 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     // MARK: - 拍照
 
     /// 把当前一帧合成并存成 JPEG / HEIF 文件
-    func takePhoto(to url: URL, heif: Bool, completion: @escaping (Bool, String?) -> Void) {
+    /// contentID 不为空（实况）时，拍照这一刻就把「实况标识」写进照片（MakerApple 17），存相册时不用再把整张 4K 照片
+    /// 解码、重新压缩一遍（以前这一步又慢、又占几十 MB 内存、还让画质多损失一次）。completion 的第三个值：标识是否已写进照片。
+    func takePhoto(to url: URL, heif: Bool, contentID: String? = nil, completion: @escaping (Bool, String?, Bool) -> Void) {
         // 按下快门这一刻的画面，立刻在这里取走；合成和写文件交给 photoQueue
         lock.lock(); let b = lastBack, f = lastFront; if b != nil { _photoPending += 1 }; lock.unlock()
-        guard let back = b else { completion(false, "还没有画面"); return }
+        guard let back = b else { completion(false, "还没有画面", false); return }
         photoQueue.async {
             autoreleasepool {
             let img = self.compose(back: back, front: f, size: self.canvas)
             do {
+                var tagged = false
                 if heif {
                     try self.ciPhoto.writeHEIFRepresentation(of: img, to: url, format: .RGBA8, colorSpace: self.rgb,
                                                         options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.9])
                 } else {
-                    try self.ciPhoto.writeJPEGRepresentation(of: img, to: url, colorSpace: self.rgb,
-                                                        options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.93])
+                    if let cid = contentID,
+                       let cg = self.ciPhoto.createCGImage(img, from: img.extent, format: .RGBA8, colorSpace: self.rgb),
+                       let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) {
+                        let props: [String: Any] = [kCGImageDestinationLossyCompressionQuality as String: 0.93,
+                                                    kCGImagePropertyMakerAppleDictionary as String: ["17": cid]]
+                        CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+                        tagged = CGImageDestinationFinalize(dest)
+                    }
+                    if !tagged {                                  // 实况标识没写成（或不是实况）：走原来的写法
+                        try self.ciPhoto.writeJPEGRepresentation(of: img, to: url, colorSpace: self.rgb,
+                                                            options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.93])
+                    }
                 }
-                completion(true, nil)
-            } catch { completion(false, error.localizedDescription) }
+                completion(true, nil, tagged)
+            } catch { completion(false, error.localizedDescription, false) }
             self.lock.lock(); self._photoPending -= 1; let idle = self._photoPending <= 0; self.lock.unlock()
             if idle { self.ciPhoto.clearCaches() }   // 连拍时 4K 调色的中间结果别越攒越多
             }
@@ -1091,7 +1104,8 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let start: CMTime, shutter: CMTime, end: CMTime
         let total: Double
         let t0: Date                                   // 快门时间（算耗时用）
-        let done: (URL?, Double, Double, String?) -> Void   // (MOV, 静帧所在秒, 实际录到的秒数, 错误)
+        let contentID: String?                         // 实况标识：写视频时就一起写进去（照片拍摄时也写了同一个）
+        let done: (URL?, Double, Double, String?, Bool) -> Void   // (MOV, 静帧所在秒, 实际录到的秒数, 错误, 标识是否已经写进视频)
     }
     private var liveJobs: [LiveJob] = []
     private var cachedLiveFps = 30
@@ -1137,7 +1151,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             j.enc.release(j.id)
             let tag = String(j.id.uuidString.prefix(4))
             guard let first = clip.first, let last = clip.last else {
-                AppLog.error("实况", "第 \(tag)：实况缓存里没有画面（\(j.enc.diag)）"); j.done(nil, 0, 0, "实况缓存里没有画面（\(j.enc.diag)）"); return
+                AppLog.error("实况", "第 \(tag)：实况缓存里没有画面（\(j.enc.diag)）"); j.done(nil, 0, 0, "实况缓存里没有画面（\(j.enc.diag)）", false); return
             }
             // 实际时长 = 最后一帧 + 一帧 - 第一帧（按 30 帧 / 秒计）
             let real = max(0, CMTimeGetSeconds(CMTimeSubtract(CMTimeAdd(last.pts, CMTime(value: 1, timescale: Int32(j.enc.fps))), first.pts)))
@@ -1145,13 +1159,21 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             if real < j.total - 0.4 { AppLog.warn("实况", "第 \(tag)：录短了（\(String(format: "%.2f", real)) 秒 < 目标 \(String(format: "%.1f", j.total)) 秒，\(j.enc.diag)）") }
             let url = AppDirs.outDir.appendingPathComponent("澄影双摄_实况_\(UUID().uuidString).mov")
             let w0 = Date()
-            let werr = LiveEncoder.writeMOV(clip, audio: aclip, fps: j.enc.fps, to: url)
+            let stillAt = max(0, CMTimeGetSeconds(CMTimeSubtract(j.shutter, first.pts)))
+            var werr = LiveEncoder.writeMOV(clip, audio: aclip, fps: j.enc.fps, contentID: j.contentID, stillAt: stillAt, to: url)
+            var tagged = j.contentID != nil
+            if werr != nil, j.contentID != nil {
+                // 带标识写失败：退回普通写法（之后存相册时再补标识，慢一点，但不丢这张实况）
+                AppLog.warn("实况", "第 \(tag)：带标识写入失败（\(werr ?? "")），退回普通写法")
+                werr = LiveEncoder.writeMOV(clip, audio: aclip, fps: j.enc.fps, to: url)
+                tagged = false
+            }
             AppLog.info("实况", "第 \(tag)：快门后 \(String(format: "%.1f", waited)) 秒取齐画面，写文件用 \(String(format: "%.2f", Date().timeIntervalSince(w0))) 秒")
             if let e = werr {
                 try? FileManager.default.removeItem(at: url)
-                AppLog.error("实况", "第 \(tag)：实况合成失败：\(e)（\(j.enc.diag)）"); j.done(nil, 0, 0, e)
+                AppLog.error("实况", "第 \(tag)：实况合成失败：\(e)（\(j.enc.diag)）"); j.done(nil, 0, 0, e, false)
             } else {
-                j.done(url, max(0, CMTimeGetSeconds(CMTimeSubtract(j.shutter, first.pts))), real, nil)
+                j.done(url, stillAt, real, nil, tagged)
             }
         }
     }
@@ -1164,16 +1186,16 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// 按下快门：登记一个窗口（快门前 1.5 秒 → 总长 totalSeconds），到点后自动合成 MOV。可以连续按任意多次。
     /// done(MOV 文件, 静帧所在秒数, 错误)
-    func captureLive(totalSeconds: Double, done: @escaping (URL?, Double, Double, String?) -> Void) {
+    func captureLive(totalSeconds: Double, contentID: String? = nil, done: @escaping (URL?, Double, Double, String?, Bool) -> Void) {
         dataQueue.async {
-            guard let enc = self.liveEnc, self.liveLastPTS.isValid else { done(nil, 0, 0, "实况缓存还没准备好，请稍等一下再拍"); return }
+            guard let enc = self.liveEnc, self.liveLastPTS.isValid else { done(nil, 0, 0, "实况缓存还没准备好，请稍等一下再拍", false); return }
             let shutter = self.liveLastPTS
             let start = CMTimeSubtract(shutter, CMTime(seconds: 1.5, preferredTimescale: 600))
             let total = max(1.0, totalSeconds)
             let end = CMTimeAdd(start, CMTime(seconds: total, preferredTimescale: 600))
             let id = UUID()
             enc.hold(id, from: start)
-            self.liveJobs.append(LiveJob(id: id, enc: enc, start: start, shutter: shutter, end: end, total: total, t0: Date(), done: done))
+            self.liveJobs.append(LiveJob(id: id, enc: enc, start: start, shutter: shutter, end: end, total: total, t0: Date(), contentID: contentID, done: done))
             // 保险：万一画面中途断了，到时间也要收尾，不让这一张一直挂着
             self.dataQueue.asyncAfter(deadline: .now() + total + 4) { [weak self] in
                 guard let self = self, let i = self.liveJobs.firstIndex(where: { $0.id == id }) else { return }

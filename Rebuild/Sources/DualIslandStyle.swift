@@ -1,28 +1,33 @@
 import UIKit
 
-// 灵动岛开关（设置 →「灵动岛」，iOS 专用，安卓不显示）
-//   off = 关：不画岛，录制时只显示计时胶囊
-//   on  = 开：顶部中间显示黑色胶囊，拍实况时显示进度
-// 岛的宽度不是固定的：内容有多长就撑多宽（在 72 ~ 268pt 之间自适应），
-// 每次更新文字时按文字实际宽度重算，超过标准宽度的内容也能完整显示。
+// 灵动岛样式（设置 →「灵动岛样式」，iOS 专用，安卓不显示）
+//   none  = 无：不画岛，录制时只显示计时胶囊
+//   pro17 = iPhone 17 Pro：标准宽度（默认）
+//   pro18 = iPhone 18 Pro：更小，宽度 = 标准宽 × 0.75（约缩小 25%）
+// 只提供样式和宽度；相机界面里怎么排版由 A 接入（见 CHANGES.md「给 A 的接口」）。
 
-enum DualIslandStyle { case off, on }
+enum DualIslandStyle { case none, pro17, pro18 }
 
-/// 岛的最小宽度（pt）：内容很短时至少保持这个宽度，看起来还是一个「岛」
-let dualIslandMinWidth: CGFloat = 72
-/// 岛的标准宽度（pt）：内容不超过它时用标准宽度，超过时向右撑（见 DualCamViewController.updateIsland）
+/// 17 Pro 的标准岛宽（pt）。暂用 126，A 接线时请按实机测量后校准。
 let dualIslandStandardWidth: CGFloat = 126
-/// 岛的最大宽度（pt）：再长的内容也不超过它（超过的交给两行显示）
-let dualIslandMaxWidth: CGFloat = 268
 
-/// 当前灵动岛是否打开（读设置键 island："1" = 开；"0" 或其它 = 关。
-/// 旧版本存过 "17" / "18" 的按开处理，升级后灵动岛照常显示）
-var dualIslandOn: Bool {
+/// 当前灵动岛样式（读设置键 island："0" 无 / "17" 或其它 = 17 Pro / "18" = 18 Pro）
+var dualIslandStyle: DualIslandStyle {
     switch SettingsStore.get("island") {
-    case "0": return false
-    default: return true
+    case "0": return .none
+    case "18": return .pro18
+    default: return .pro17
     }
 }
 
-/// 是否要画岛本身。关了只显示录制计时胶囊
-var dualIslandShowsShape: Bool { dualIslandOn }
+/// 岛的宽度（pt）。「无」返回 0
+func dualIslandWidth(_ style: DualIslandStyle) -> CGFloat {
+    switch style {
+    case .none: return 0
+    case .pro17: return dualIslandStandardWidth
+    case .pro18: return dualIslandStandardWidth * 0.75
+    }
+}
+
+/// 是否要画岛本身。「无」档只显示录制计时胶囊
+var dualIslandShowsShape: Bool { dualIslandStyle != .none }

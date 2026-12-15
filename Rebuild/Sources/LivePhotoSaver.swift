@@ -39,13 +39,44 @@ enum LivePhotoSaver {
     /// 连拍时可能同时有十几张要存：全部排进同一条队列，一次只处理一张（以前同时处理，十几张 4K 照片同时重新编码，内存撑爆就闪退）
     /// 并行保存：每张实况各自处理，前一张还没存完，后一张不用排队等
     private static let saveQ = DispatchQueue(label: "lucida.livesave", qos: .utility, attributes: .concurrent)
-    static func saveWithID(photo: URL, video: URL, duration: Double, still stillSec: Double? = nil, completion: @escaping (Bool, String?, String?) -> Void) {
-        saveQ.async {
-            autoreleasepool {
-                saveNow(photo: photo, video: video, duration: duration, still: stillSec) { ok, msg, id in
-                    DispatchQueue.main.async { completion(ok, msg, id) }
+    private static let gateQ = DispatchQueue(label: "lucida.livesave.gate", qos: .utility)   // 只有一个线程在这里等名额
+    private static let gate = DispatchSemaphore(value: 2)
+
+    /// pretaggedID 不为空：照片和视频在生成的时候就已经写好了同一个实况标识（见 takePhoto / writeMOV），
+    /// 这里什么都不用再加工，直接把两个文件交给系统相册——不排队、不解码、不重新压缩、不重封装，所以又快又稳，画质也没有二次损失。
+    /// 为空（标识没写成的少数情况）：走原来的加工路线，但最多同时处理 2 张，免得连拍时内存被撑爆。
+    static func saveWithID(photo: URL, video: URL, duration: Double, still stillSec: Double? = nil, pretaggedID: String? = nil, completion: @escaping (Bool, String?, String?) -> Void) {
+        if pretaggedID != nil {
+            savePretagged(photo: photo, video: video) { ok, msg, id in DispatchQueue.main.async { completion(ok, msg, id) } }
+            return
+        }
+        gateQ.async {
+            let got = gate.wait(timeout: .now() + 90) == .success      // 超时也继续做（不能因为某一张卡住让后面全卡住）
+            saveQ.async {
+                autoreleasepool {
+                    saveNow(photo: photo, video: video, duration: duration, still: stillSec) { ok, msg, id in
+                        if got { gate.signal() }
+                        DispatchQueue.main.async { completion(ok, msg, id) }
+                    }
                 }
             }
+        }
+    }
+
+    /// 快速路径：文件已经带着实况标识，直接创建相册资源
+    private static func savePretagged(photo: URL, video: URL, completion: @escaping (Bool, String?, String?) -> Void) {
+        PhotoSaver.auth { granted in
+            guard granted else { completion(false, "没有系统相册权限", nil); return }
+            var newID: String?
+            PHPhotoLibrary.shared().performChanges({
+                let req = PHAssetCreationRequest.forAsset()
+                req.addResource(with: .photo, fileURL: photo, options: nil)
+                let o = PHAssetResourceCreationOptions(); o.shouldMoveFile = false
+                req.addResource(with: .pairedVideo, fileURL: video, options: o)
+                newID = req.placeholderForCreatedAsset?.localIdentifier
+            }, completionHandler: { success, err in
+                completion(success, err?.localizedDescription, success ? newID : nil)
+            })
         }
     }
 
