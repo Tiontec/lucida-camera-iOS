@@ -155,22 +155,34 @@ final class SettingsPageViewController: UIViewController {
     }
 
     private func buildHome() {
-        for c in SettingsRegistry.collections where !SettingsRegistry.hiddenOnHome.contains(c.id) {     // 「波浪动画」只能从「界面与外观」点进去
-            stack.addArrangedSubview(SettingsText.heading(c.title))
-            if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(8, after: last) }
-            switch c.kind {
-            case .inline:
-                addGroups(of: c)
-            case .page:
-                let card = SettingsCard(glass: st.glass)
-                let chev = chevron()
-                let row = SettingsRowView(title: c.summary, accessory: chev)
-                let id = c.id
-                row.onTap = { [weak self] in self?.ctx.push(.collection(id)) }
-                card.addRow(row)
-                stack.addArrangedSubview(card)
-                spaceAfterLast(22)
+        for s in SettingsRegistry.sections {
+            // 章节标题 + 标题下的分割线，一章一块
+            let t = SettingsText.heading(s.title)
+            stack.addArrangedSubview(t)
+            stack.setCustomSpacing(6, after: t)
+            let line = UIView()
+            line.backgroundColor = PanelPalette.hover
+            line.translatesAutoresizingMaskIntoConstraints = false
+            line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            stack.addArrangedSubview(line)
+            stack.setCustomSpacing(10, after: line)
+            for id in s.ids {
+                guard let c = SettingsRegistry.collection(id) else { continue }
+                switch c.kind {
+                case .inline:
+                    addGroups(of: c)
+                case .page:
+                    let card = SettingsCard(glass: st.glass)
+                    let chev = chevron()
+                    let row = SettingsRowView(title: c.title, sub: "", value: c.summary, accessory: chev)
+                    let cid = c.id
+                    row.onTap = { [weak self] in self?.ctx.push(.collection(cid)) }
+                    card.addRow(row)
+                    stack.addArrangedSubview(card)
+                    spaceAfterLast(10)
+                }
             }
+            spaceAfterLast(24)      // 章与章之间空开
         }
     }
 

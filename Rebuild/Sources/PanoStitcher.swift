@@ -27,6 +27,113 @@ struct PanoStitchResult {
 
 struct PanoStitchCancelled: Error {}
 
+extension PanoStitcher {
+    /// 真正的 360° 拼接（3.11.0）：水平一圈 + 可选的天顶 / 天底两张。
+    /// 水平照片还是走原来的 stitch；天顶 / 天底照片单独按「极冠」贴到等距柱状图的最上 / 最下一条带里，
+    /// 与水平部分的重叠处按融合权重混合（和 stitch 内部同一套加权平均）。
+    /// 天顶 / 天底传 nil（没拍）时那两块由 stitch 原有的补洞逻辑用周围颜色填上。
+    static func stitchSpherical(_ horizon: [PanoShot], fovLongDeg: Double, zenith: PanoShot?, nadir: PanoShot?, outW: Int, progress: ((Float, String) -> Bool)?) throws -> PanoStitchResult {
+        var all = horizon
+        if zenith != nil { all.append(zenith!) }
+        if nadir != nil { all.append(nadir!) }
+        var res = try stitch(all, fovLongDeg: fovLongDeg, outW: outW) { f, m in
+            if let p = progress { return p(f, m) }
+            return true
+        }
+        // 没有上下照片就不用再处理（补洞已经把没拍到的填了）
+        guard zenith != nil || nadir != nil else { return res }
+        let W = res.w, H = res.h
+        let tanL = tan(fovLongDeg * Double.pi / 360)
+        // 极冠半径（像素）：照片短边视角 ≈ 2·atan(tanL·h/w)，它在球面上盖住距极点那么大的角。
+        // 用照片「竖直方向覆盖角」的一半换算到输出行数，再放宽 10% 保证接上一圈重叠。
+        var r0 = H / 2
+        if let z = zenith {
+            let ty = z.w >= z.h ? tanL * Double(z.h) / Double(z.w) : tanL
+            r0 = Int((atan(ty) / Double.pi) * Double(H) * 1.1)
+        }
+        r0 = max(2, min(H / 2, r0))
+        let zenithRows = zenith != nil ? r0 : 0
+        let nadirStart = H - (nadir != nil ? r0 : 0)
+        // 权重：距极点 r0 行以内是照片自己的地盘（权重向边缘线性降到 0），外面只剩水平照片的贡献
+        var acc = [Float](repeating: 0, count: W * H * 3)
+        var wsum = [Float](repeating: 0, count: W * H)
+        for y in 0..<H {
+            let inZenith = y < zenithRows
+            let inNadir = y >= nadirStart
+            if !inZenith && !inNadir { continue }
+            let shot = inZenith ? zenith! : nadir!
+            let src = (inZenith ? zenith! : nadir!).rgba
+            for x in 0..<W {
+                let p = y * W + x
+                let horiz = res.known[p] ? 1 : 0
+                if horiz == 0 {
+                    // 水平没拍到的像素：直接用上下照片的值
+                    if let c = pixel(of: inZenith ? zenith! : nadir!, lon: (Double(x) + 0.5) / Double(W) * 2 * Double.pi - Double.pi,
+                                     lat: Double.pi / 2 - (Double(y) + 0.5) / Double(H) * Double.pi, tanL: tanL) {
+                        acc[p * 3] = c.0; acc[p * 3 + 1] = c.1; acc[p * 3 + 2] = c.2
+                        wsum[p] = 1
+                    }
+                    continue
+                }
+                // 极冠内的权重：从极点 1 → 边缘 0（离极点越近越信上下照片）
+                let dy = inZenith ? Double(zenithRows - y) : Double(y - nadirStart + 1)
+                let t = Float(max(0, min(1, 1 - dy / Double(max(1, r0)))))
+                let w = t * t
+                if w <= 0 { continue }
+                guard let c = pixel(of: shot, lon: (Double(x) + 0.5) / Double(W) * 2 * Double.pi - Double.pi,
+                                    lat: Double.pi / 2 - (Double(y) + 0.5) / Double(H) * Double.pi, tanL: tanL) else { continue }
+                acc[p * 3] = w * c.0 + Float(horiz) * Float(res.rgba[p * 4])
+                acc[p * 3 + 1] = w * c.1 + Float(horiz) * Float(res.rgba[p * 4 + 1])
+                acc[p * 3 + 2] = w * c.2 + Float(horiz) * Float(res.rgba[p * 4 + 2])
+                wsum[p] = w + Float(horiz)
+            }
+        }
+        for y in 0..<H {
+            let inZenith = y < zenithRows, inNadir = y >= nadirStart
+            guard inZenith || inNadir else { continue }
+            for x in 0..<W {
+                let p = y * W + x
+                if wsum[p] > 0 {
+                    let inv = 1 / wsum[p]
+                    res.rgba[p * 4] = UInt8(max(0, min(255, Int((acc[p * 3] * inv).rounded()))))
+                    res.rgba[p * 4 + 1] = UInt8(max(0, min(255, Int((acc[p * 3 + 1] * inv).rounded()))))
+                    res.rgba[p * 4 + 2] = UInt8(max(0, min(255, Int((acc[p * 3 + 2] * inv).rounded()))))
+                }
+            }
+        }
+        return res
+    }
+
+    /// 在等距柱状图的 (lon, lat) 处从一张照片取双线性插值颜色（照片姿态 R：相机 → 世界）
+    private static func pixel(of s: PanoShot, lon: Double, lat: Double, tanL: Double) -> (Float, Float, Float)? {
+        let cl = cos(lat)
+        let dx = Float(cl * sin(lon)), dy = Float(sin(lat)), dz = Float(-cl * cos(lon))
+        let R = s.R
+        let zc = R[2] * dx + R[5] * dy + R[8] * dz
+        if zc >= -1e-6 { return nil }
+        let fw = s.w, fh = s.h
+        let tx = fw >= fh ? tanL : tanL * Double(fw) / Double(fh)
+        let ty = fw >= fh ? tanL * Double(fh) / Double(fw) : tanL
+        let nx = R[0] * dx + R[3] * dy + R[6] * dz
+        let ny = R[1] * dx + R[4] * dy + R[7] * dz
+        let ix = Float(Double(nx) / Double(-zc) / tx), iy = Float(Double(ny) / Double(-zc) / ty)
+        if ix <= -1 || ix >= 1 || iy <= -1 || iy >= 1 { return nil }
+        let px = (ix + 1) * Float(fw - 1) * 0.5, py = (1 - iy) * Float(fh - 1) * 0.5
+        var x0 = Int(px), y0 = Int(py)
+        if x0 >= fw - 1 { x0 = fw - 2 }
+        if y0 >= fh - 1 { y0 = fh - 2 }
+        if x0 < 0 { x0 = 0 }
+        if y0 < 0 { y0 = 0 }
+        let fx = px - Float(x0), fy = py - Float(y0)
+        let i = (y0 * fw + x0) * 4, j = i + fw * 4
+        let a = (1 - fx) * (1 - fy), b = fx * (1 - fy), c2 = (1 - fx) * fy, e = fx * fy
+        let r = Float(s.rgba[i]) * a + Float(s.rgba[i + 4]) * b + Float(s.rgba[j]) * c2 + Float(s.rgba[j + 4]) * e
+        let g = Float(s.rgba[i + 1]) * a + Float(s.rgba[i + 5]) * b + Float(s.rgba[j + 1]) * c2 + Float(s.rgba[j + 5]) * e
+        let bl = Float(s.rgba[i + 2]) * a + Float(s.rgba[i + 6]) * b + Float(s.rgba[j + 2]) * c2 + Float(s.rgba[j + 6]) * e
+        return (r, g, bl)
+    }
+}
+
 enum PanoStitcher {
     private static let LW = 512, LH = 256            // 求曝光增益用的低分辨率输出
 

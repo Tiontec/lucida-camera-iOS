@@ -67,10 +67,11 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private var liveTasks: [LiveTask] = []
     private var liveSeq = 0
     private let liveStack = UIStackView()
-    /// 灵动岛：屏幕顶部中间，拍实况时显示进度（选「无」时不显示）
+    /// 灵动岛：屏幕顶部中间，拍实况时显示进度（设置关掉时不显示）
     private let islandView = UIView()
     private let islandLabel = UILabel()
     private var islandWidthC: NSLayoutConstraint?
+    private var islandHeightC: NSLayoutConstraint?
     private var liveTick: Timer?
     private var liveHideToken = 0
     private let focusBox = FocusIndicator()
@@ -247,13 +248,16 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         islandView.translatesAutoresizingMaskIntoConstraints = false
         islandLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         islandLabel.textColor = .white; islandLabel.textAlignment = .center
+        islandLabel.numberOfLines = 0                             // 特别长时兜底换成两行
         islandLabel.translatesAutoresizingMaskIntoConstraints = false
         islandView.addSubview(islandLabel)
         view.addSubview(islandView)
-        let iw = islandView.widthAnchor.constraint(equalToConstant: 126)
+        let iw = islandView.widthAnchor.constraint(equalToConstant: dualIslandStandardWidth)
         islandWidthC = iw
+        let ih = islandView.heightAnchor.constraint(equalToConstant: 37)
+        islandHeightC = ih
         NSLayoutConstraint.activate([
-            islandView.heightAnchor.constraint(equalToConstant: 37), iw,
+            islandView.heightAnchor.constraint(greaterThanOrEqualToConstant: 37), ih, iw,
             islandLabel.centerXAnchor.constraint(equalTo: islandView.centerXAnchor),
             islandLabel.centerYAnchor.constraint(equalTo: islandView.centerYAnchor),
             islandLabel.leadingAnchor.constraint(greaterThanOrEqualTo: islandView.leadingAnchor, constant: 10),
@@ -1269,24 +1273,33 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         }
     }
 
-    /// 灵动岛：按最新一张实况的状态显示文字；选「无」或没有实况在进行时隐藏
+    /// 灵动岛：按最新一张实况的状态显示文字；设置关掉或没有实况在进行时隐藏。
+    /// 宽度自适应：文字有多宽，岛就撑多宽（72 ~ 268pt），超过最大宽度再换行加高，内容永远完整显示。
     private func updateIsland() {
-        let style = dualIslandStyle
-        guard style != .none, liveTimerOn, let t = liveTasks.last(where: { $0.phase < 2 }) else {
+        guard dualIslandOn, liveTimerOn, let t = liveTasks.last(where: { $0.phase < 2 }) else {
             islandView.isHidden = true
             timerTop.constant = 10            // 灵动岛不在了，计时胶囊回到原位
             return
         }
-        islandWidthC?.constant = dualIslandWidth(style)
+        let text: String
+        if t.phase == 0 {
+            let e = min(t.total, min(1.5, t.total / 2) + Date().timeIntervalSince(t.t0))
+            text = e >= t.total ? "◐ 实况 #\(t.n) 收尾中…" : String(format: "● 实况 #%d  %.1f / %.0f 秒", t.n, e, t.total)
+        } else {
+            text = "◐ 实况 #\(t.n) 合成保存中…"
+        }
+        if islandLabel.text != text { islandLabel.text = text }
+        // 按文字实际大小算岛需要的宽高：宽 = 文字宽 + 左右各 12pt 内边距（比左右约束的 10pt 稍紧，免得频繁换行）
+        let pad: CGFloat = 12
+        let fit = islandLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        let w = max(dualIslandMinWidth, min(dualIslandMaxWidth, ceil(fit.width) + pad * 2))
+        let h = max(37, ceil(fit.height) + 14)
+        if let cw = islandWidthC?.constant, abs(cw - w) > 0.5 { islandWidthC?.constant = w }
+        if let ch = islandHeightC?.constant, abs(ch - h) > 0.5 { islandHeightC?.constant = h }
+        islandView.layer.cornerRadius = min(18.5, h / 2)      // 变高时圆角跟着变，保持胶囊形状
         islandView.isHidden = false
         view.bringSubviewToFront(islandView)        // 取景区不能盖住它
         timerTop.constant = 53           // 灵动岛在顶部中间，计时胶囊让出一行
-        if t.phase == 0 {
-            let e = min(t.total, min(1.5, t.total / 2) + Date().timeIntervalSince(t.t0))
-            islandLabel.text = e >= t.total ? "◐ 实况 #\(t.n) 收尾中…" : String(format: "● 实况 #%d  %.1f / %.0f 秒", t.n, e, t.total)
-        } else {
-            islandLabel.text = "◐ 实况 #\(t.n) 合成保存中…"
-        }
     }
 
     private func refreshLiveRows() {
