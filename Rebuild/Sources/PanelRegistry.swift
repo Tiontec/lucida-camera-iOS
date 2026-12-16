@@ -3,7 +3,7 @@ import UIKit
 /// 多功能面板里一个按钮的描述
 struct PanelItem {
     enum State { case enabled, soon }          // enabled = 正常可点；soon = 灰色，点击提示「未加入此功能」
-    enum Action { case none, openPalette, toggleDual, openRatio, cycleFlash, cycleTimer, openFilter, openPano }
+    enum Action { case none, openPalette, toggleDual, openRatio, cycleFlash, cycleTimer, openFilter, openPano, openPro }
     let id: String
     let title: String
     let symbols: [String]                       // SF Symbol 名，前面的优先，系统没有就用后面的（iOS 15 兼容）
@@ -27,7 +27,7 @@ enum PanelRegistry {
         PanelItem(id: "space", title: "空间重构", symbols: ["cube", "shippingbox"], state: .soon, action: .none),
         PanelItem(id: "skin", title: "皮肤", symbols: ["fish", "paintbrush"], state: .soon, action: .none),
         PanelItem(id: "aiext", title: "AI 扩图", symbols: ["wand.and.stars", "sparkles"], state: .soon, action: .none),
-        PanelItem(id: "pro", title: "专业模式", symbols: ["dial.medium", "camera.aperture"], state: .soon, action: .none),
+        PanelItem(id: "pro", title: "专业模式", symbols: ["dial.medium", "camera.aperture"], state: .enabled, action: .openPro),
         PanelItem(id: "cine", title: "电影模式", symbols: ["film"], state: .soon, action: .none),
     ]
 

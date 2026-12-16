@@ -111,6 +111,17 @@ final class DualBackdrop: UIVisualEffectView {
         refractReady = img != nil
     }
 
+    /// 外部直接指定折射画面（设置页标题罩「实时显示下方内容」用）：
+    /// 绕过 GlassRefractHub 的大控件限制（>90pt 只给模糊），画面由调用方自己保证新鲜。
+    func showRefractionCustom(_ img: CGImage?) {
+        guard mode == .refract else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        refractLayer.contents = img
+        refractLayer.isHidden = img == nil
+        CATransaction.commit()
+        refractReady = img != nil
+    }
+
     var cornerRadiusNow: CGFloat { capsule ? min(bounds.width, bounds.height) / 2 : radius }
 
     override func layoutSubviews() {

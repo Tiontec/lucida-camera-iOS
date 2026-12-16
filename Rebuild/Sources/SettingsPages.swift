@@ -38,6 +38,8 @@ final class SettingsPageViewController: UIViewController {
     private let scroll = UIScrollView()
     let stack = UIStackView()
     private let titleLabel = UILabel()
+    /// 标题外面的液态玻璃长条罩：实时折射 / 显示下方内容（滚动时跟着变）
+    private let titleGlass = DualBackdrop(radius: 19)
     private let backBtn = DualCircleButton(symbol: "chevron.left", size: 40)
     private let toast = DualToastView()
     private var toastGen = 0
@@ -80,8 +82,11 @@ final class SettingsPageViewController: UIViewController {
         backBtn.accessibilityLabel = isHome ? "关闭" : "返回"
         titleLabel.text = pageTitle; titleLabel.textColor = PanelPalette.text
         titleLabel.font = .systemFont(ofSize: 18, weight: .semibold)
+        // 顶栏：返回按钮 + 标题各自一件液态玻璃长条罩（把按钮 / 「更多设置」罩住，实时显示下方内容）。
+        // 不再画任何横线 / 横杠：以前标题下面那条贯穿全宽的灰线就是用户说的「黑色横杠」，已去掉。
         let bar = UIView()
-        for v in [backBtn, titleLabel] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview(v) }
+        for v in [backBtn, titleGlass, titleLabel] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview(v) }
+        titleGlass.addSubview(titleLabel)
         bar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(bar)
 
@@ -100,7 +105,12 @@ final class SettingsPageViewController: UIViewController {
             bar.leadingAnchor.constraint(equalTo: view.leadingAnchor), bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             bar.heightAnchor.constraint(equalToConstant: 60),
             backBtn.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16), backBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-            titleLabel.centerXAnchor.constraint(equalTo: bar.centerXAnchor), titleLabel.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            titleGlass.centerXAnchor.constraint(equalTo: bar.centerXAnchor), titleGlass.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            titleGlass.heightAnchor.constraint(equalToConstant: 38),
+            titleGlass.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor, constant: -16),
+            titleGlass.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 16),
+            titleLabel.topAnchor.constraint(equalTo: titleGlass.topAnchor), titleLabel.bottomAnchor.constraint(equalTo: titleGlass.bottomAnchor),
+            titleLabel.centerYAnchor.constraint(equalTo: titleGlass.centerYAnchor),
             scroll.topAnchor.constraint(equalTo: bar.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -113,11 +123,18 @@ final class SettingsPageViewController: UIViewController {
             toast.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24)])
     }
 
-    deinit { if let o = logObserver { NotificationCenter.default.removeObserver(o) } }
+    deinit {
+        if let o = logObserver { NotificationCenter.default.removeObserver(o) }
+        titleGlassShock?.cancel()
+    }
+
+    /// 滚动时让标题玻璃罩跟着显示下方内容（实时效果）
+    func scrollViewDidScroll(_ s: UIScrollView) { refreshTitleGlass() }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         rebuild()      // 从子页回来时，右侧的当前值要刷新
+        refreshTitleGlass()   // 标题玻璃罩的画面要跟上（刚显示 / 刚回来）
         // 故障报告页：关掉左滑返回。左滑会绕过波浪、直接滑走页面，返回只走按钮（波浪）
         if case .page(let a) = kind, a == "log" || a == "about" { navigationController?.interactivePopGestureRecognizer?.isEnabled = false }
     }
@@ -144,6 +161,7 @@ final class SettingsPageViewController: UIViewController {
         view.backgroundColor = PanelPalette.pageBg                 // 面板样式可能刚换（纯色 / 玻璃）
         titleLabel.textColor = PanelPalette.text
         backBtn.setGlass(st.glass)
+        titleGlass.apply(glass: st.glass, flat: UIColor(white: 0, alpha: 0.35))     // 标题长条罩：玻璃开 = 实时折射下方内容
         toast.setGlass(st.glass)
         stack.arrangedSubviews.forEach { stack.removeArrangedSubview($0); $0.removeFromSuperview() }
         switch kind {
@@ -152,25 +170,64 @@ final class SettingsPageViewController: UIViewController {
         case .radio(let id): if let it = SettingsRegistry.item(id) { buildRadioPage(it) }
         case .page(let dest): buildM3(dest)
         }
+        refreshTitleGlass()        // 页面内容重画了：标题玻璃罩下面的画面也变了
+    }
+
+    // MARK: - 标题液态玻璃罩：实时显示下方内容
+
+    /// 把标题罩正下方的一块页面内容截下来，画进玻璃罩（滚动时内容跟着动 = 「实时显示下方内容」）。
+    /// 相机页的玻璃折射用的是取景画面（GlassRefractHub），设置页里没有取景画面，所以用「定时截自己」的方案：
+    /// 滚动结束后截一次（去抖），玻璃后面滚过什么，罩子里就显示什么。
+    private var titleGlassShock: DispatchWorkItem?
+    private func refreshTitleGlass() {
+        titleGlassShock?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.paintTitleGlass() }
+        titleGlassShock = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: w)
+    }
+
+    private func paintTitleGlass() {
+        guard st.glass, dualGlassStyle == .liquid, titleGlass.window != nil, !titleGlass.isHidden else { return }
+        // 只在自绘折射模式补画面；iOS 26 原生 UIGlassEffect 自己带实时效果，不用截
+        guard titleGlass.mode == .refract else { return }
+        let rectInPage = titleGlass.convert(titleGlass.bounds, to: scroll)
+        guard rectInPage.width > 4, rectInPage.height > 4 else { return }
+        let renderer = UIGraphicsImageRenderer(size: rectInPage.size)
+        let img = renderer.image { _ in
+            _ = scroll.drawHierarchy(in: CGRect(x: -rectInPage.minX, y: -rectInPage.minY, width: rectInPage.size.width, height: rectInPage.size.height), afterScreenUpdates: false)
+        }
+        titleGlass.showRefractionCustom(img.cgImage)
     }
 
     private func buildHome() {
-        for c in SettingsRegistry.collections where !SettingsRegistry.hiddenOnHome.contains(c.id) {     // 「波浪动画」只能从「界面与外观」点进去
-            stack.addArrangedSubview(SettingsText.heading(c.title))
-            if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(8, after: last) }
-            switch c.kind {
-            case .inline:
-                addGroups(of: c)
-            case .page:
-                let card = SettingsCard(glass: st.glass)
-                let chev = chevron()
-                let row = SettingsRowView(title: c.summary, accessory: chev)
-                let id = c.id
-                row.onTap = { [weak self] in self?.ctx.push(.collection(id)) }
-                card.addRow(row)
-                stack.addArrangedSubview(card)
-                spaceAfterLast(22)
+        for s in SettingsRegistry.sections {
+            // 章节标题 + 标题下的分割线，一章一块
+            let t = SettingsText.heading(s.title)
+            stack.addArrangedSubview(t)
+            stack.setCustomSpacing(6, after: t)
+            let line = UIView()
+            line.backgroundColor = PanelPalette.hover
+            line.translatesAutoresizingMaskIntoConstraints = false
+            line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            stack.addArrangedSubview(line)
+            stack.setCustomSpacing(10, after: line)
+            for id in s.ids {
+                guard let c = SettingsRegistry.collection(id) else { continue }
+                switch c.kind {
+                case .inline:
+                    addGroups(of: c)
+                case .page:
+                    let card = SettingsCard(glass: st.glass)
+                    let chev = chevron()
+                    let row = SettingsRowView(title: c.title, sub: "", value: c.summary, accessory: chev)
+                    let cid = c.id
+                    row.onTap = { [weak self] in self?.ctx.push(.collection(cid)) }
+                    card.addRow(row)
+                    stack.addArrangedSubview(card)
+                    spaceAfterLast(10)
+                }
             }
+            spaceAfterLast(24)      // 章与章之间空开
         }
     }
 

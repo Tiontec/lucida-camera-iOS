@@ -231,10 +231,6 @@ final class LiveEncoder {
         try? FileManager.default.removeItem(at: url)
         do {
             let w = try AVAssetWriter(outputURL: url, fileType: .mov)
-            let vi = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: fmt)
-            vi.expectsMediaDataInRealTime = false
-            guard w.canAdd(vi) else { return "无法创建实况视频" }
-            w.add(vi)
             // 实况标识 + still-image-time 定时元数据轨（系统靠这两样认定「这是实况」）
             var metaIn: AVAssetWriterInput?
             var metaAdaptor: AVAssetWriterInputMetadataAdaptor?
@@ -256,6 +252,10 @@ final class LiveEncoder {
                 let mi = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: mfd)
                 if w.canAdd(mi) { w.add(mi); metaIn = mi; metaAdaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: mi) }
             }
+            let vi = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: fmt)
+            vi.expectsMediaDataInRealTime = false
+            guard w.canAdd(vi) else { return "无法创建实况视频" }
+            w.add(vi)
             // 声音：PCM → AAC（有就加；加不上也不影响视频）
             var ai: AVAssetWriterInput?
             if let a0 = audio.first, let afmt = CMSampleBufferGetFormatDescription(a0),
