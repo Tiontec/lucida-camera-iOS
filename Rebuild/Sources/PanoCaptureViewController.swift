@@ -16,9 +16,9 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     /// 拼接并保存成功：(新全景, 提示)。在本页关闭之后调用
     var onFinished: ((PanoMeta, String?) -> Void)?
 
-    private static let steps = 12                          // 水平一圈拍几张（每 30° 一张）
-    private static let zenithTarget = 12                   // 目标编号：0..<12 水平，12 = 天顶，13 = 天底
-    private static let nadirTarget = 13
+    private static let steps = 12                          // 默认水平张数（实际张数见 buildTargets：长焦更多）
+    private static let zenithTarget = 3                    // 已不用（目标改为列表），保留避免旧引用
+    private static let nadirTarget = 4
     private static let alignDeg = 4.0, speedDegS = 10.0, steadyMs = 450.0
     private static let keepLong = 1280                      // 保存 / 拼接用的照片长边像素
 
@@ -49,10 +49,13 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     private var speed = 0.0                                 // 度 / 秒
 
     // 状态
-    private var capturedH = [Bool](repeating: false, count: PanoCaptureViewController.steps)
-    private var capturedZenith = false, capturedNadir = false
+    private struct PanoTarget { let offset: Double; let elev: Double; let kind: Int }   // kind: 0 水平 1 仰 45° 2 俯 45° 3 天顶 4 天底
+    private var targets: [PanoTarget] = []
+    private var captured: [Bool] = []
+    private var nHoriz = 12, nRing = 7                // 水平张数 / 每圈 ±45° 张数（随镜头视角变化）
+
     private var shots: [ShotData] = []
-    private var shotsH = 0                                  // 水平一圈已拍几张
+
     private var lon0 = 0.0
     private var started = false, capturing = false, stitching = false, finishing = false
     private var steadySince = Date()
@@ -213,7 +216,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
                 self.session.addInput(inp)
                 self.input = inp; self.device = dev
                 let fov = Double(dev.activeFormat.videoFieldOfView)
-                if fov > 30 && fov < 140 { self.fovLong = fov; self.fovKnown = true }
+                if fov > 5 && fov < 140 { self.fovLong = fov; self.fovKnown = true }
                 ok = true
             }
             self.session.commitConfiguration()
@@ -247,13 +250,13 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
 
     private func refreshUi() {
         updateLensUi()
-        let n = shotsH
-        countLabel.text = started ? "\(n)/\(PanoCaptureViewController.steps)" : ""
+        let total = captured.count, done = captured.filter { $0 }.count
+        countLabel.text = started ? "\(done)/\(total)" : ""
         // 撤销：水平 / 天顶 / 天底任一拍过就能撤（shots 非空即可，撤销逻辑会自己回到对应阶段）
         let canUndo = !shots.isEmpty && !capturing && !stitching
         undoBtn.alpha = canUndo ? 1 : 0.35
         undoBtn.isEnabled = canUndo
-        let canDone = shotsH >= 3 && !capturing && !stitching
+        let canDone = shots.count >= 3 && !capturing && !stitching
         doneBtn.alpha = canDone ? 1 : 0.35
         doneBtn.isEnabled = canDone
         shutterDot.alpha = started ? 0.4 : 1
@@ -269,8 +272,8 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     }
 
     private func pushOverlay() {
-        overlay.R = curR; overlay.lon0 = lon0; overlay.captured = capturedH; overlay.started = started && haveR
-        overlay.steps = PanoCaptureViewController.steps
+        overlay.R = curR; overlay.lon0 = lon0; overlay.captured = captured; overlay.started = started && haveR
+        overlay.steps = nHoriz
         let tanL = tan(fovLong * Double.pi / 360)
         overlay.tanX = tanL * 0.75; overlay.tanY = tanL     // 竖直画面：短边 / 长边 = 3/4（照片是 4:3）
         overlay.setNeedsDisplay()
@@ -301,7 +304,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
         session.commitConfiguration()
         let fov = Double(dev.activeFormat.videoFieldOfView)
-        if fov > 30 && fov < 140 { fovLong = fov; fovKnown = true }
+        if fov > 5 && fov < 140 { fovLong = fov; fovKnown = true }
         let pl = AVCaptureVideoPreviewLayer(session: session)
         pl.videoGravity = .resizeAspect
         stage.layer.insertSublayer(pl, at: 0)
@@ -380,48 +383,63 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
 
     // MARK: - 对准与自动拍（水平 → 天顶 → 天底 三段）
 
+    /// 生成目标列表：水平一圈（张数随视角变化，长焦更多）+ 仰 45° 一圈 + 天顶 + 俯 45° 一圈 + 天底。
+    /// 相邻两张约 40% 重叠：张数 = 360° / (视角 × 0.6)，水平至少 12 张（与之前一致），±45° 圈按 cos45 缩短。
+    private func buildTargets() {
+        let fov = max(20, min(140, fovLong))
+        let cover = fov * 0.6
+        nHoriz = max(12, min(40, Int(ceil(360 / cover))))
+        nRing = max(6, min(20, Int(ceil(360 * cos(Double.pi / 4) / cover))))
+        var t: [PanoTarget] = []
+        for k in 0..<nHoriz { t.append(PanoTarget(offset: 2 * Double.pi * Double(k) / Double(nHoriz), elev: 0, kind: 0)) }
+        for k in 0..<nRing { t.append(PanoTarget(offset: 2 * Double.pi * Double(k) / Double(nRing), elev: Double.pi / 4, kind: 1)) }
+        t.append(PanoTarget(offset: 0, elev: Double.pi / 2, kind: 3))
+        for k in 0..<nRing { t.append(PanoTarget(offset: 2 * Double.pi * Double(k) / Double(nRing), elev: -Double.pi / 4, kind: 2)) }
+        t.append(PanoTarget(offset: 0, elev: -Double.pi / 2, kind: 4))
+        targets = t
+        captured = [Bool](repeating: false, count: t.count)
+    }
+
+    static func roleName(_ kind: Int) -> String {
+        switch kind { case 0: return "h"; case 1: return "up45"; case 2: return "down45"; case 3: return "zenith"; default: return "nadir" }
+    }
+
+    private func targetDir(_ t: PanoTarget) -> [Double] {
+        let lam = lon0 + t.offset
+        return [cos(t.elev) * sin(lam), sin(t.elev), -cos(t.elev) * cos(lam)]
+    }
+
+    private func centerName(_ kind: Int) -> String {
+        switch kind { case 1: return "仰 45°"; case 2: return "俯 45°"; case 3: return "天顶"; default: return "天底" }
+    }
+
     private func checkAlign(_ f: [Float]) {
-        if shotsH < PanoCaptureViewController.steps {
-            // 水平一圈：找离当前朝向最近的、还没拍的目标
-            var best = -1
-            var bestAng = 1e9
-            for k in 0..<PanoCaptureViewController.steps where !capturedH[k] {
-                let lam = lon0 + Double(k) * 2 * Double.pi / Double(PanoCaptureViewController.steps)
-                let dot = Double(f[0]) * sin(lam) + Double(f[2]) * -cos(lam)
-                let ang = acos(max(-1, min(1, dot))) * 180 / Double.pi
-                if ang < bestAng { bestAng = ang; best = k }
-            }
-            alignTick(target: best, ang: best < 0 ? 1e9 : bestAng, f: f)
-            updateHudHorizon(f, best)
-        } else if !capturedZenith {
-            // 天顶：镜头朝正上（forward ≈ (0,1,0)）
-            let ang = acos(max(-1, min(1, Double(f[1])))) * 180 / Double.pi
-            alignTick(target: PanoCaptureViewController.zenithTarget, ang: ang, f: f)
-            updateHudUpDown(f, up: true, ang: ang)
-        } else if !capturedNadir {
-            // 天底：镜头朝正下（forward ≈ (0,−1,0)）
-            let ang = acos(max(-1, min(1, Double(-f[1])))) * 180 / Double.pi
-            alignTick(target: PanoCaptureViewController.nadirTarget, ang: ang, f: f)
-            updateHudUpDown(f, up: false, ang: ang)
-        } else {
-            finishIfAllCaptured()
+        if targets.isEmpty { return }
+        var best = -1
+        var bestAng = 1e9
+        for (i, t) in targets.enumerated() where !captured[i] {
+            let d = targetDir(t)
+            let dot = Double(f[0]) * d[0] + Double(f[1]) * d[1] + Double(f[2]) * d[2]
+            let ang = acos(max(-1, min(1, dot))) * 180 / Double.pi
+            if ang < bestAng { bestAng = ang; best = i }
         }
+        guard best >= 0 else { finishIfAllCaptured(); return }
+        alignTick(target: best, ang: bestAng)
+        if targets[best].kind == 0 { updateHudHorizon(f, best) } else { updateHudCenter(targets[best].kind, ang: bestAng) }
     }
 
     /// 对准（ang 小于阈值）且转得够慢，稳定 steadyMs 毫秒就自动拍
-    private func alignTick(target: Int, ang: Double, f: [Float]) {
-        if target >= 0 && ang < PanoCaptureViewController.alignDeg && speed < PanoCaptureViewController.speedDegS {
+    private func alignTick(target: Int, ang: Double) {
+        let isH = targets[target].kind == 0
+        if ang < PanoCaptureViewController.alignDeg && speed < PanoCaptureViewController.speedDegS {
             if steadyTarget != target { steadyTarget = target; steadySince = Date() }
             let elapsed = Date().timeIntervalSince(steadySince) * 1000
             let prog = CGFloat(min(1, elapsed / PanoCaptureViewController.steadyMs))
-            if target < PanoCaptureViewController.steps {
-                overlay.progTarget = target; overlay.prog = prog
-            } else {
-                overlay.centerTarget = target; overlay.prog = prog
-            }
+            if isH { overlay.progTarget = target } else { overlay.centerTarget = target; overlay.centerLabel = centerName(targets[target].kind) }
+            overlay.prog = prog
             if elapsed >= PanoCaptureViewController.steadyMs {
                 steadyTarget = -1
-                if target < PanoCaptureViewController.steps { overlay.progTarget = -1; overlay.prog = 0 } else { overlay.centerTarget = -1; overlay.prog = 0 }
+                overlay.progTarget = -1; overlay.centerTarget = -1; overlay.prog = 0
                 capture(target)
             }
         } else {
@@ -430,29 +448,34 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         }
     }
 
+
     private func updateHudHorizon(_ f: [Float], _ best: Int) {
-        if best < 0 { hud.text = "  这一圈已经拍满，接下来拍天顶  "; return }
-        let lam = lon0 + Double(best) * 2 * Double.pi / Double(PanoCaptureViewController.steps)
-        let cur = atan2(Double(f[0]), Double(-f[2]))
-        var d = (lam - cur) * 180 / Double.pi
-        while d > 180 { d -= 360 }
-        while d < -180 { d += 360 }
-        let dir = abs(d) < PanoCaptureViewController.alignDeg ? "保持稳定…" : (d > 0 ? "向右转 \(Int(abs(d).rounded()))°" : "向左转 \(Int(abs(d).rounded()))°")
-        let p = pitchDeg()
-        let tilt = abs(p) > 8 ? "\n手机请保持竖直、镜头朝水平方向（俯仰 \(Int(p.rounded()))°）" : ""
-        hud.text = "  已拍 \(shotsH)/\(PanoCaptureViewController.steps) · \(dir)\(tilt)  "
+        if best < 0 { return }
+        let lam = lon0 + targets[best].offset
+        // 水平面内：f 到目标的转向。y 轴朝上的右手系里，cross(f, d).y < 0 表示目标在右边。
+        let dx = sin(lam), dz = -cos(lam)
+        let crossY = Double(f[2]) * dx - Double(f[0]) * dz
+        let dir = crossY < 0 ? "向右转" : "向左转"
+        let tilt = Double(f[1]) > 0.35 ? "，镜头略微朝下" : (Double(f[1]) < -0.35 ? "，镜头略微朝上" : "")
+        hud.text = "  已拍 \(hCount)/\(nHoriz) · \(dir)\(tilt)  "
     }
 
-    private func updateHudUpDown(_ f: [Float], up: Bool, ang: Double) {
-        let steady = ang < PanoCaptureViewController.alignDeg && speed < PanoCaptureViewController.speedDegS
-        let step = up ? "拍天顶：手机向后仰，镜头朝正上（屏幕朝下）" : "拍天底：手机向前俯，镜头朝正下（屏幕朝上）"
-        let tip = steady ? "保持稳定…" : String(format: "还差 %d° 对准正%@（点「完成」可跳过）", Int(ang.rounded()), up ? "上" : "下")
-        let done = "水平 \(shotsH)/\(PanoCaptureViewController.steps)" + (capturedZenith ? " · 天顶已拍" : "")
-        hud.text = "  \(done) · \(step)\n\(tip)  "
+    private var hCount: Int { (0..<nHoriz).reduce(0) { $0 + (captured.indices.contains($1) && captured[$1] ? 1 : 0) } }
+
+    private func updateHudCenter(_ kind: Int, ang: Double) {
+        let instr: String
+        switch kind {
+        case 1: instr = "手机向后仰，镜头朝上（屏幕朝下）"
+        case 2: instr = "手机向前俯，镜头朝下（屏幕朝上）"
+        case 3: instr = "镜头朝正上（屏幕朝下）"
+        default: instr = "镜头朝正下（屏幕朝上）"
+        }
+        let state = ang < PanoCaptureViewController.alignDeg ? "对准了，稳住别动" : "还差 \(Int(ang))°"
+        hud.text = "  \(centerName(kind))：\(instr) · \(state)  "
     }
 
     private func finishIfAllCaptured() {
-        if shotsH >= PanoCaptureViewController.steps && capturedZenith && capturedNadir { doneTapped() }
+        if !captured.isEmpty && captured.allSatisfy({ $0 }) { doneTapped() }
     }
 
     // MARK: - 拍摄
@@ -461,6 +484,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         if started || capturing || stitching || !cameraReady || !haveR || ref2dev == nil { return }
         started = true
         lon0 = atan2(Double(-curR[2]), Double(curR[8]))              // 第一张的朝向：f = (−R2, −R5, −R8)，lon = atan2(fx, −fz)
+        buildTargets()
         setLocks(true)
         refreshUi()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.capture(0) }   // 等锁定生效再拍
@@ -487,18 +511,11 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
                 self.capturing = false
                 guard let s = out else { self.hud.text = "  这一张没拍成，请再对准一次  "; self.refreshUi(); return }
                 self.shots.append(s)
-                if s.target < PanoCaptureViewController.steps {
-                    self.capturedH[s.target] = true
-                    self.shotsH += 1
-                } else if s.target == PanoCaptureViewController.zenithTarget {
-                    self.capturedZenith = true
-                } else {
-                    self.capturedNadir = true
-                }
+                if s.target < self.captured.count { self.captured[s.target] = true }
                 self.overlay.progTarget = -1; self.overlay.centerTarget = -1; self.overlay.prog = 0
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 self.refreshUi()
-                if self.shotsH >= PanoCaptureViewController.steps && self.capturedZenith && self.capturedNadir { self.doneTapped() }
+                self.finishIfAllCaptured()
             }
         }
     }
@@ -514,9 +531,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     @objc private func undoTapped() {
         if capturing || stitching || shots.isEmpty { return }
         let s = shots.removeLast()
-        if s.target < PanoCaptureViewController.steps { capturedH[s.target] = false; shotsH -= 1 }
-        else if s.target == PanoCaptureViewController.zenithTarget { capturedZenith = false }
-        else { capturedNadir = false }
+        if s.target < captured.count { captured[s.target] = false }
         if shots.isEmpty { started = false; setLocks(false) }
         refreshUi()
     }
@@ -532,7 +547,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
 
     @objc private func doneTapped() {
         if finishing || capturing || stitching { return }
-        if shotsH < 3 { hud.text = "  至少拍 3 张才能拼接  "; return }
+        if shots.count < 3 { hud.text = "  至少拍 3 张才能拼接  "; return }
         finishing = true
         startStitch()
     }
@@ -547,15 +562,16 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         progressAlert = a
         present(a, animated: true)
         let list = shots, fov = fovLong, fovOk = fovKnown, lon = lon0
+        let kinds = targets.map { $0.kind }
         let outW = ProcessInfo.processInfo.physicalMemory >= 3_500_000_000 ? 6144 : 4096
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.runStitch(list, fov, fovOk, lon, outW) }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.runStitch(list, kinds, fov, fovOk, lon, outW) }
     }
 
     private func setProgress(_ f: Float, _ m: String) {
         DispatchQueue.main.async { [weak self] in self?.progressAlert?.message = m + "  \(Int((f * 100).rounded()))%" }
     }
 
-    private func runStitch(_ list: [ShotData], _ fov: Double, _ fovOk: Bool, _ lon: Double, _ outW: Int) {
+    private func runStitch(_ list: [ShotData], _ kinds: [Int], _ fov: Double, _ fovOk: Bool, _ lon: Double, _ outW: Int) {
         var meta: PanoMeta? = nil, err: String? = nil
         do {
             var input: [PanoShot] = []
@@ -564,9 +580,8 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
                 guard let cg = PanoStore.decode(sd.jpg, maxW: PanoCaptureViewController.keepLong) else { throw PanoError.message("第 \(i + 1) 张照片读取失败") }
                 guard let px = PanoStore.rgbaBytes(cg) else { throw PanoError.message("第 \(i + 1) 张照片转换失败") }
                 let shot = PanoShot(w: cg.width, h: cg.height, rgba: px, R: PanoStitcher.rotateYaw(sd.R, -lon))
-                if sd.target < PanoCaptureViewController.steps { input.append(shot) }
-                else if sd.target == PanoCaptureViewController.zenithTarget { zenith = shot }
-                else { nadir = shot }
+                let kind = sd.target < kinds.count ? kinds[sd.target] : 0
+                if kind == 3 { zenith = shot } else if kind == 4 { nadir = shot } else { input.append(shot) }
             }
             let res = try PanoStitcher.stitchSpherical(input, fovLongDeg: fov, zenith: zenith, nadir: nadir, outW: outW) { [weak self] f, m in
                 self?.setProgress(f * 0.9, m)
@@ -579,14 +594,14 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             p.pano = pano; p.thumb = try PanoStore.makeThumb(pano); p.created = Int64(Date().timeIntervalSince1970 * 1000); p.coverage = res.coverage
             // 保存拼接信息和原始照片（长边 1280），以后能重新拼接 / 排查问题
             let st: [String: Any] = ["method": "gyro", "platform": "ios", "fovLong": (fov * 100).rounded() / 100, "fovKnown": fovOk,
-                                     "outW": res.w, "steps": PanoCaptureViewController.steps,
+                                     "outW": res.w, "steps": nHoriz, "rings": nRing, "targets": targets.count,
                                      "zenith": zenith != nil, "nadir": nadir != nil, "lens": lens,
                                      "gains": res.gains.map { (Double($0) * 1000).rounded() / 1000 }]
             var orig: [[String: Any]] = []
             for (i, sd) in list.enumerated() {
                 let fn = String(format: "originals/%03d.jpg", i + 1)
                 let R2 = PanoStitcher.rotateYaw(sd.R, -lon)
-                let role = sd.target < PanoCaptureViewController.steps ? "h" : (sd.target == PanoCaptureViewController.zenithTarget ? "zenith" : "nadir")
+                let role = sd.target < kinds.count ? PanoCaptureViewController.roleName(kinds[sd.target]) : "h"
                 orig.append(["file": fn, "width": sd.w, "height": sd.h, "fov": (fov * 100).rounded() / 100, "role": role,
                              "R": R2.map { (Double($0) * 1e6).rounded() / 1e6 }])
                 p.extras.append((fn, sd.jpg))
@@ -607,7 +622,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
                 if let m = m {
                     var warn: String? = nil
                     if !fovOk { warn = "没有读到这台设备的相机参数，拼接用的是默认视角 67°，接缝处可能有错位。" }
-                    else if !(self.capturedZenith && self.capturedNadir) { warn = "天顶 / 天底没有拍全，那两块是用周围颜色补的。" }
+                    else if !self.captured.allSatisfy({ $0 }) { warn = "部分方向没有拍全（见上方覆盖缺口说明），那些地方是用周围颜色补的。" }
                     let cb = self.onFinished
                     self.dismiss(animated: true) { cb?(m, warn) }
                 } else {
@@ -638,7 +653,8 @@ private final class PanoShootOverlay: UIView {
     var steps = 12
     var tanX = 0.5, tanY = 0.67
     var progTarget = -1          // 水平目标（正在对准的那一个）
-    var centerTarget = -1        // 12 = 天顶 / 13 = 天底：正在对准的上下目标
+    var centerTarget = -1        // 正在对准的上下目标（索引）
+    var centerLabel = ""
     var prog: CGFloat = 0
 
     override func draw(_ rect: CGRect) {
@@ -681,7 +697,7 @@ private final class PanoShootOverlay: UIView {
             c.setStrokeColor(yellow.cgColor); c.setLineWidth(3)
             c.strokeEllipse(in: CGRect(x: X - r, y: Y - r, width: r * 2, height: r * 2))
             if prog > 0 { progressRing(c, x: X, y: Y, r: r, color: yellow) }
-            let name = centerTarget == 12 ? "天顶" : "天底"
+            let name = centerLabel
             let at = NSAttributedString(string: name, attributes: [
                 .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
                 .foregroundColor: UIColor(white: 1, alpha: 0.9)])
