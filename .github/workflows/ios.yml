@@ -2,7 +2,7 @@ name: 澄影重构版 iOS 自动打包
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, 'build/ios-4.0.7-ipa-fix']
     paths-ignore: ['**.md']
   pull_request:
   workflow_dispatch:
@@ -86,7 +86,7 @@ jobs:
             -configuration Release -sdk iphoneos \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build | tee build.log | tail -n 60
+            build 2>&1 | tee build.log | tail -n 100
 
       - name: 打包为 IPA
         run: |
