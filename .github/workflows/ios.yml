@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'GitHub macOS 运行器，可选 macos-26 或 macos-15'
+        description: 'GitHub macOS 运行器，默认 macos-26-intel，也可选 macos-26 或 macos-15'
         required: false
-        default: 'macos-26'
+        default: 'macos-26-intel'
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -62,7 +62,7 @@ jobs:
   unsigned-ipa:
     needs: source
     name: 未签名 IPA（可用 AltStore / Sideloadly / TrollStore 自行签名安装）
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -117,7 +117,7 @@ jobs:
 
   signed-ipa:
     name: 已签名 IPA（填好 Secrets 才会运行）
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 45
     env:
       HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_PROFILE_BASE64 != '' }}
