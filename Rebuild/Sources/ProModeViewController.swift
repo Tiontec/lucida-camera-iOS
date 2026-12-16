@@ -388,18 +388,21 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                     d.setExposureTargetBias(ev, completionHandler: nil)
                 case .s:
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
-                        let dur = min(max(CMTime(seconds: sh, preferredTimescale: 6000), d.minExposureDuration), d.maxExposureDuration)
+                        let want = CMTime(seconds: sh, preferredTimescale: 6000)
+                        let dur = (want > d.maxExposureDuration) ? d.maxExposureDuration : ((want < d.minExposureDuration) ? d.minExposureDuration : want)
                         d.setExposureModeCustom(duration: dur, iso: AVCaptureDevice.currentISO, completionHandler: nil)
                     }
                 case .m:
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
-                        let dur = min(max(CMTime(seconds: sh, preferredTimescale: 6000), d.minExposureDuration), d.maxExposureDuration)
+                        let want = CMTime(seconds: sh, preferredTimescale: 6000)
+                        let dur = (want > d.maxExposureDuration) ? d.maxExposureDuration : ((want < d.minExposureDuration) ? d.minExposureDuration : want)
                         d.setExposureModeCustom(duration: dur, iso: isov, completionHandler: nil)
                     }
                     if d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked) { d.setFocusModeLocked(lensPosition: focus, completionHandler: nil) }
                     if d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked) {
                         let g = ProModeViewController.wbGains(forKelvin: k)
-                        d.setWhiteBalanceModeLocked(with: .init(redGain: g.0, greenGain: g.1, blueGain: g.2), completionHandler: nil)
+                        let gains = AVCaptureDevice.WhiteBalanceGains(redGain: g.0, greenGain: g.1, blueGain: g.2)
+                        d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
                     }
                 }
                 d.unlockForConfiguration()
@@ -424,7 +427,10 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             let bb = max(1, g.2 * (1 + t * 0.18))
             do {
                 try d.lockForConfiguration()
-                d.setWhiteBalanceModeLocked(with: .init(redGain: min(d.maxWhiteBalanceGain, g.0), greenGain: min(d.maxWhiteBalanceGain, gg), blueGain: min(d.maxWhiteBalanceGain, bb)), completionHandler: nil)
+                let gains = AVCaptureDevice.WhiteBalanceGains(redGain: min(d.maxWhiteBalanceGain, g.0),
+                                                              greenGain: min(d.maxWhiteBalanceGain, gg),
+                                                              blueGain: min(d.maxWhiteBalanceGain, bb))
+                d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
                 d.unlockForConfiguration()
             } catch {}
         }
@@ -441,7 +447,8 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                     d.setExposureTargetBias(ev, completionHandler: nil)
                 case .s, .m:
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
-                        let dur = min(max(CMTime(seconds: sh, preferredTimescale: 6000), d.minExposureDuration), d.maxExposureDuration)
+                        let want = CMTime(seconds: sh, preferredTimescale: 6000)
+                        let dur = (want > d.maxExposureDuration) ? d.maxExposureDuration : ((want < d.minExposureDuration) ? d.minExposureDuration : want)
                         d.setExposureModeCustom(duration: dur, iso: m == .m ? isov : AVCaptureDevice.currentISO, completionHandler: nil)
                     }
                 }

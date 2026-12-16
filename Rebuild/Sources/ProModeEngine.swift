@@ -27,9 +27,10 @@ extension DualCamEngine {
             return ProCapabilities(wbSupported: false, isoRange: nil, durationRange: nil, biasRange: (-2, 2),
                                    lensPosSupported: false, lensPosRange: nil, wbRange: nil, hasLockableAE: false, hasLockableAF: false)
         }
-        let iso: (Float, Float)? = d.isoRange.map { (Float($0.lowerBound), Float($0.upperBound)) }
-        let dur: (CMTime, CMTime)? = (d.maxExposureDuration.seconds > d.minExposureDuration.seconds) ? (d.minExposureDuration, d.maxExposureDuration) : nil
-        let wb: (Float, Float)? = d.maxWhiteBalanceGain > 1.01 ? (Float(d.minWhiteBalanceGain), Float(d.maxWhiteBalanceGain)) : nil
+        let fmt = d.activeFormat
+        let iso: (Float, Float)? = (fmt.minISO < fmt.maxISO) ? (fmt.minISO, fmt.maxISO) : nil
+        let dur: (CMTime, CMTime)? = (fmt.maxExposureDuration.seconds > fmt.minExposureDuration.seconds) ? (fmt.minExposureDuration, fmt.maxExposureDuration) : nil
+        let wb: (Float, Float)? = d.maxWhiteBalanceGain > 1.01 ? (1, Float(d.maxWhiteBalanceGain)) : nil
         // 色温换算：gain = 4800/K 附近的近似（iOS 白平衡 gain ≈ RGB 增益，色温用 activeFormat 的 fieldOfView 无关）。
         // 直接给开尔文范围：设备不暴露，用业界常见 2000K~8000K，界面按 gain 夹取。
         let lens = d.isLockingFocusWithCustomLensPositionSupported || d.focusMode == AVCaptureDevice.FocusMode.locked || d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked)
@@ -88,8 +89,8 @@ extension DualCamEngine {
         sessionQueue.async { () -> Void in
             guard let d = self.proDevice(back) else { return }
             guard d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) else { return }
-            let d2 = min(max(duration, d.minExposureDuration), d.maxExposureDuration)
-            let i2 = min(max(iso, d.minISO), d.maxISO)
+            let d2 = (duration > d.maxExposureDuration) ? d.maxExposureDuration : ((duration < d.minExposureDuration) ? d.minExposureDuration : duration)
+            let i2 = (iso < d.minISO) ? d.minISO : ((iso > d.maxISO) ? d.maxISO : iso)
             do {
                 try d.lockForConfiguration()
                 d.setExposureModeCustom(duration: d2, iso: i2, completionHandler: nil)
