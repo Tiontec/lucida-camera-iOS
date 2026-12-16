@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'GitHub 运行器（11.1.2 起不再需要 iOS 26 SDK，默认用更稳定常见的 macos-15 就行）'
+        description: 'GitHub macOS 运行器，可选 macos-26 或 macos-15'
         required: false
-        default: 'macos-15'
+        default: 'macos-26'
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -20,10 +20,12 @@ permissions:
   contents: read
 
 jobs:
-  unsigned-ipa:
-    name: 未签名 IPA（可用 AltStore / Sideloadly / TrollStore 自行签名安装）
-    runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 40
+  source:
+    name: 工程源码与更新说明
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      base: ${{ steps.package.outputs.base }}
     steps:
       - uses: actions/checkout@v4
 
@@ -57,6 +59,14 @@ jobs:
           archive: false
           if-no-files-found: error
 
+  unsigned-ipa:
+    needs: source
+    name: 未签名 IPA（可用 AltStore / Sideloadly / TrollStore 自行签名安装）
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
       - name: 选择最新稳定版 Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
@@ -86,7 +96,7 @@ jobs:
           cp -R "$APP" Payload/
           # 苹果官方 ditto 打包（App Store 导出 IPA 同款），兼容性最好；
           # 打包后自检：必须能找到 Payload/LucidaRebuild.app/Info.plist，否则直接失败
-          ipa="${{ steps.package.outputs.base }}-unsigned.ipa"
+          ipa="${{ needs.source.outputs.base }}-unsigned.ipa"
           ditto -c -k --keepParent Payload "$ipa"
           unzip -tq "$ipa"
           unzip -p "$ipa" Payload/LucidaRebuild.app/Info.plist | plutil -lint -
@@ -95,7 +105,7 @@ jobs:
       - name: 上传未签名 IPA
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ steps.package.outputs.base }}-unsigned.ipa
+          path: ${{ needs.source.outputs.base }}-unsigned.ipa
           archive: false
           if-no-files-found: error
 
@@ -107,7 +117,7 @@ jobs:
 
   signed-ipa:
     name: 已签名 IPA（填好 Secrets 才会运行）
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 45
     env:
       HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_PROFILE_BASE64 != '' }}
