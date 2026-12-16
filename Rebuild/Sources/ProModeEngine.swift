@@ -55,7 +55,7 @@ extension DualCamEngine {
 
     /// 设置手动白平衡。tint = 色调（-1 冷偏绿 ~ +1 暖偏品红），叠加在色温上微调 G/B。
     func proSetWhiteBalance(back: Bool, kelvin: Double, tint: Float) {
-        sessionQueue.async { () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: {
             guard let d = self.proDevice(back), d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked) else { return }
             let (r, g, b) = self.wbGains(forKelvin: kelvin)
             // tint：+ = 偏品红（B+ G-），- = 偏绿（G+ B-）
@@ -69,24 +69,24 @@ extension DualCamEngine {
                 d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
                 d.unlockForConfiguration()
             } catch {}
-        }
+        }))
     }
 
     /// 白平衡回到自动
     func proResetWhiteBalance(back: Bool) {
-        sessionQueue.async { () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: {
             guard let d = self.proDevice(back) else { return }
             try? d.lockForConfiguration()
             if d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
             d.unlockForConfiguration()
-        }
+        }))
     }
 
     // MARK: - 手动曝光（ISO + 快门 + EV 补偿）
 
     /// 设置手动曝光：duration（快门）+ iso 同时给（setExposureModeCustom 要求两个都给）。mode = .locked。
     func proSetManualExposure(back: Bool, duration: CMTime, iso: Float) {
-        sessionQueue.async { () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: {
             guard let d = self.proDevice(back) else { return }
             guard d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) else { return }
             let d2 = (duration > d.maxExposureDuration) ? d.maxExposureDuration : ((duration < d.minExposureDuration) ? d.minExposureDuration : duration)
@@ -96,7 +96,7 @@ extension DualCamEngine {
                 d.setExposureModeCustom(duration: d2, iso: i2, completionHandler: nil)
                 d.unlockForConfiguration()
             } catch {}
-        }
+        }))
     }
 
     /// EV 补偿（自动曝光时的曝光偏移；手动模式没有「补偿」概念，界面在自动档用它）
@@ -104,18 +104,18 @@ extension DualCamEngine {
 
     /// 曝光回到自动
     func proResetExposure(back: Bool) {
-        sessionQueue.async { () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: {
             guard let d = self.proDevice(back) else { return }
             try? d.lockForConfiguration()
             if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
             d.unlockForConfiguration()
-        }
+        }))
     }
 
     // MARK: - 手动对焦（镜头位置 0~1，0 = 近，1 = 远）
 
     func proSetFocusLensPosition(back: Bool, _ v: Float) {
-        sessionQueue.async { () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: {
             guard let d = self.proDevice(back) else { return }
             guard d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked) else { return }
             do {
@@ -123,7 +123,7 @@ extension DualCamEngine {
                 d.setFocusModeLocked(lensPosition: max(0, min(1, v)), completionHandler: nil)
                 d.unlockForConfiguration()
             } catch {}
-        }
+        }))
     }
 
     func proResetFocus(back: Bool) { resetFocus(back: back) }

@@ -125,7 +125,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     // MARK: - 相机搭建
 
     private func setupCamera() {
-        sessionQueue.async { [weak self] () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: { [weak self] in
             guard let self = self else { return }
             guard let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
                   let input = try? AVCaptureDeviceInput(device: dev) else {
@@ -153,7 +153,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 self.syncCapabilities()
                 self.updateInfo()
             }
-        }
+        }))
     }
 
     // MARK: - 界面
@@ -375,7 +375,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private func applyMode() {
         guard ready, let d = device else { return }
         let m = mode, ev = evBias, sh = shutter, isov = iso, focus = focusPos, k = kelvin
-        sessionQueue.async { () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: {
             do {
                 try d.lockForConfiguration()
                 switch m {
@@ -407,7 +407,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 }
                 d.unlockForConfiguration()
             } catch {}
-        }
+        }))
     }
 
     private static func wbGains(forKelvin k: Double) -> (Float, Float, Float) {
@@ -420,7 +420,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private func applyWB() {
         guard let d = device else { return }
         let k = kelvin, t = tint
-        sessionQueue.async { () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: {
             guard d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked) else { return }
             let g = ProModeViewController.wbGains(forKelvin: k)
             let gg = max(1, g.1 * (1 - t * 0.18))
@@ -433,13 +433,13 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
                 d.unlockForConfiguration()
             } catch {}
-        }
+        }))
     }
 
     private func applyExposure() {
         guard let d = device else { return }
         let m = mode, ev = evBias, sh = shutter, isov = iso
-        sessionQueue.async { () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: {
             do {
                 try d.lockForConfiguration()
                 switch m {
@@ -454,35 +454,35 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 }
                 d.unlockForConfiguration()
             } catch {}
-        }
+        }))
     }
 
     private func applyFocus() {
         guard let d = device else { return }
         let f = focusPos
-        sessionQueue.async { () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: {
             guard d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked) else { return }
             do {
                 try d.lockForConfiguration()
                 d.setFocusModeLocked(lensPosition: max(0, min(1, f)), completionHandler: nil)
                 d.unlockForConfiguration()
             } catch {}
-        }
+        }))
     }
 
     private func setMeter(_ i: Int) {
         guard let d = device else { return }
-        sessionQueue.async { () -> Void in
+        sessionQueue.async(execute: DispatchWorkItem(block: {
             do {
                 try d.lockForConfiguration()
                 switch i {
-                case 1: d.exposureMode = .continuousAutoExposure        // 矩阵：系统评价
-                case 2: d.exposureMode = .autoExpose                    // 点测：配合点按测光点（这里给居中）
-                default: d.exposureMode = .continuousAutoExposure
+                case 1: d.exposureMode = AVCaptureDevice.ExposureMode.continuousAutoExposure        // 矩阵：系统评价
+                case 2: d.exposureMode = AVCaptureDevice.ExposureMode.autoExpose                    // 点测：配合点按测光点（这里给居中）
+                default: d.exposureMode = AVCaptureDevice.ExposureMode.continuousAutoExposure
                 }
                 d.unlockForConfiguration()
             } catch {}
-        }
+        }))
     }
 
     private func setInterval(_ on: Bool) {
@@ -497,7 +497,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     private func setSlowMo(_ on: Bool) {
         slowMo = on
-        sessionQueue.async { [weak self] in
+        sessionQueue.async(execute: DispatchWorkItem(block: { [weak self] in
             guard let self = self, let dev = self.device else { return }
             do {
                 try dev.lockForConfiguration()
@@ -511,7 +511,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 }
                 dev.unlockForConfiguration()
             } catch {}
-        }
+        }))
     }
 
     private func syncCapabilities() {
