@@ -29,17 +29,39 @@ jobs:
           result="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .conclusion)"
           test "$git_sha" = "$TARGET_SHA"
           test "$result" = success
-          gh run download "$RUN_ID" --repo "$GH_REPO" --dir downloads \
-            --name LucidaRebuild-ios-4.0.7-unsigned.ipa \
-            --name LucidaRebuild-ios-4.0.7.zip \
-            --name LucidaRebuild-ios-4.0.7-CHANGES.md
-          mkdir assets
-          for name in LucidaRebuild-ios-4.0.7-unsigned.ipa LucidaRebuild-ios-4.0.7.zip LucidaRebuild-ios-4.0.7-CHANGES.md; do
-            test -s "downloads/$name/$name"
-            cp "downloads/$name/$name" "assets/$name"
-          done
-          unzip -tq assets/LucidaRebuild-ios-4.0.7-unsigned.ipa
-          unzip -tq assets/LucidaRebuild-ios-4.0.7.zip
+          mkdir incoming assets
+          gh api "repos/$GH_REPO/actions/artifacts/17027996646/zip" > incoming/ipa
+          gh api "repos/$GH_REPO/actions/artifacts/17028191621/zip" > incoming/source
+          gh api "repos/$GH_REPO/actions/artifacts/17028098188/zip" > incoming/notes
+          python3 - <<'PY'
+          import io
+          import zipfile
+          from pathlib import Path
+          expected = {
+              'ipa': 'LucidaRebuild-ios-4.0.7-unsigned.ipa',
+              'source': 'LucidaRebuild-ios-4.0.7.zip',
+              'notes': 'LucidaRebuild-ios-4.0.7-CHANGES.md',
+          }
+          for key, name in expected.items():
+              payload = Path('incoming', key).read_bytes()
+              if zipfile.is_zipfile(io.BytesIO(payload)):
+                  with zipfile.ZipFile(io.BytesIO(payload)) as z:
+                      matches = [entry for entry in z.namelist() if Path(entry).name == name and not entry.endswith('/')]
+                      if len(matches) == 1:
+                          payload = z.read(matches[0])
+              if key == 'notes':
+                  assert payload.decode('utf-8-sig').startswith('# 4.0.7 更新说明')
+              else:
+                  with zipfile.ZipFile(io.BytesIO(payload)) as z:
+                      assert z.testzip() is None
+                      names = z.namelist()
+                      if key == 'ipa':
+                          assert any(n.startswith('Payload/') and n.endswith('.app/Info.plist') for n in names)
+                      else:
+                          assert any(n.endswith('/project.yml') or n == 'project.yml' for n in names)
+              Path('assets', name).write_bytes(payload)
+              print(f'Validated {name}: {len(payload)} bytes')
+          PY
       - name: 更新发布说明并发布到 Releases
         shell: bash
         run: |
