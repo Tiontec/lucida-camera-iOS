@@ -1,0 +1,65 @@
+name: 发布 iOS 4.0.7
+on:
+  push:
+    branches: ['publish/ios-v4.0.7']
+    paths: ['.github/workflows/publish-ios-v4.0.7.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: lucida-ios-release-v4.0.7
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Tiontec/lucida-camera-iOS
+      RUN_ID: '49858564645'
+      TARGET_SHA: d7f32eb846d9784b3935a0ab6ba27630c4502231
+      RELEASE_TAG: v4.0.7
+    steps:
+      - name: 核实成功构建并下载对应的三个产物
+        shell: bash
+        run: |
+          set -euo pipefail
+          git_sha="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .head_sha)"
+          result="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .conclusion)"
+          test "$git_sha" = "$TARGET_SHA"
+          test "$result" = success
+          gh run download "$RUN_ID" --repo "$GH_REPO" --dir downloads \
+            --name LucidaRebuild-ios-4.0.7-unsigned.ipa \
+            --name LucidaRebuild-ios-4.0.7.zip \
+            --name LucidaRebuild-ios-4.0.7-CHANGES.md
+          mkdir assets
+          for name in LucidaRebuild-ios-4.0.7-unsigned.ipa LucidaRebuild-ios-4.0.7.zip LucidaRebuild-ios-4.0.7-CHANGES.md; do
+            test -s "downloads/$name/$name"
+            cp "downloads/$name/$name" "assets/$name"
+          done
+          unzip -tq assets/LucidaRebuild-ios-4.0.7-unsigned.ipa
+          unzip -tq assets/LucidaRebuild-ios-4.0.7.zip
+      - name: 更新发布说明并发布到 Releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("assets/LucidaRebuild-ios-4.0.7-CHANGES.md")
+          s = p.read_text()
+          assert s.startswith("# 4.0.7 更新说明")
+          s = s.replace("本次 GitHub Actions 运行的 Artifacts 区提供三个独立文件。登录 GitHub 后按需下载。", "在本发行版下方的 **Assets（资产）** 下载。该 IPA 是未签名测试包，不是可直接安装的 App Store 版本。")
+          s = s.replace("iOS 编译和打包结果以本次 GitHub Actions 运行状态为准。", "已在 [GitHub Actions](https://github.com/Tiontec/lucida-camera-iOS/actions/runs/49858564645) 通过 Xcode 的真机 Release 编译并生成未签名 IPA。修复了全景解码内存预算计算在 Swift 编译器里的类型检查失败，算法不变。")
+          p.write_text(s)
+          PY
+          notes='assets/LucidaRebuild-ios-4.0.7-CHANGES.md'
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo 'v4.0.7 already exists; refusing to replace it automatically.'
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" --repo "$GH_REPO" --target "$TARGET_SHA" --draft \
+            --title '澄影重构版 iOS 4.0.7' --notes-file "$notes" \
+            assets/LucidaRebuild-ios-4.0.7-unsigned.ipa assets/LucidaRebuild-ios-4.0.7.zip "$notes"
+          gh release edit "$RELEASE_TAG" --repo "$GH_REPO" --draft=false --latest
+          gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft,url,assets --jq '{isDraft,url,assets:[.assets[].name]}'
