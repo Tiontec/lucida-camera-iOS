@@ -19,8 +19,11 @@ extension DualCamEngine {
         let hasLockableAF: Bool
     }
 
+    /// 扩展里拿当前取景设备（DualCamEngine.dev 是 private；这里用公开的 backDevice / frontDevice）
+    fileprivate func proDevice(_ back: Bool) -> AVCaptureDevice? { back ? backDevice : frontDevice }
+
     func proCapabilities(back: Bool) -> ProCapabilities {
-        guard let d = dev(back) else {
+        guard let d = proDevice(back) else {
             return ProCapabilities(wbSupported: false, isoRange: nil, durationRange: nil, biasRange: (-2, 2),
                                    lensPosSupported: false, lensPosRange: nil, wbRange: nil, hasLockableAE: false, hasLockableAF: false)
         }
@@ -29,18 +32,18 @@ extension DualCamEngine {
         let wb: (Float, Float)? = d.maxWhiteBalanceGain > 1.01 ? (Float(d.minWhiteBalanceGain), Float(d.maxWhiteBalanceGain)) : nil
         // 色温换算：gain = 4800/K 附近的近似（iOS 白平衡 gain ≈ RGB 增益，色温用 activeFormat 的 fieldOfView 无关）。
         // 直接给开尔文范围：设备不暴露，用业界常见 2000K~8000K，界面按 gain 夹取。
-        let lens = d.isLockingFocusWithCustomLensPositionSupported || d.focusMode == .locked || d.isFocusModeSupported(.locked)
+        let lens = d.isLockingFocusWithCustomLensPositionSupported || d.focusMode == AVCaptureDevice.FocusMode.locked || d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked)
         let lp: (Float, Float)? = lens ? (Float(d.minAvailableVideoZoomFactor), 1) : nil   // lensPosition 是 0~1，范围恒定
-        return ProCapabilities(wbSupported: wb != nil && d.isWhiteBalanceModeSupported(.locked),
+        return ProCapabilities(wbSupported: wb != nil && d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked),
                                isoRange: iso, durationRange: dur, biasRange: biasRange(back: back),
-                               lensPosSupported: d.isFocusModeSupported(.locked), lensPosRange: lp, wbRange: wb,
-                               hasLockableAE: d.isExposureModeSupported(.locked), hasLockableAF: d.isFocusModeSupported(.locked))
+                               lensPosSupported: d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked), lensPosRange: lp, wbRange: wb,
+                               hasLockableAE: d.isExposureModeSupported(AVCaptureDevice.ExposureMode.locked), hasLockableAF: d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked))
     }
 
     // MARK: - 手动白平衡（色温 → RGB 增益）
 
     /// 色温（开尔文，2000~8000）→ RGB 增益。近似曲线：6500K = (1,1,1)；往下偏暖（红增蓝减），往上偏冷。
-    private static func wbGains(forKelvin k: Double) -> (Float, Float, Float) {
+    fileprivate func wbGains(forKelvin k: Double) -> (Float, Float, Float) {
         let t = max(2000, min(8000, k))
         // 相对 6500K 归一：r = 6500/t 的 0.62 次幂近似，b 反向
         let r = pow(6500 / t, 0.62)
@@ -51,9 +54,9 @@ extension DualCamEngine {
 
     /// 设置手动白平衡。tint = 色调（-1 冷偏绿 ~ +1 暖偏品红），叠加在色温上微调 G/B。
     func proSetWhiteBalance(back: Bool, kelvin: Double, tint: Float) {
-        sessionQueue.async {
-            guard let d = self.dev(back), d.isWhiteBalanceModeSupported(.locked) else { return }
-            let (r, g, b) = Self.wbGains(forKelvin: kelvin)
+        sessionQueue.async { () -> Void in
+            guard let d = self.proDevice(back), d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked) else { return }
+            let (r, g, b) = self.wbGains(forKelvin: kelvin)
             // tint：+ = 偏品红（B+ G-），- = 偏绿（G+ B-）
             let gg = max(1, g * (1 - tint * 0.18))
             let bb = max(1, b * (1 + tint * 0.18))
@@ -70,10 +73,10 @@ extension DualCamEngine {
 
     /// 白平衡回到自动
     func proResetWhiteBalance(back: Bool) {
-        sessionQueue.async {
-            guard let d = self.dev(back) else { return }
+        sessionQueue.async { () -> Void in
+            guard let d = self.proDevice(back) else { return }
             try? d.lockForConfiguration()
-            if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
+            if d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
             d.unlockForConfiguration()
         }
     }
@@ -82,9 +85,9 @@ extension DualCamEngine {
 
     /// 设置手动曝光：duration（快门）+ iso 同时给（setExposureModeCustom 要求两个都给）。mode = .locked。
     func proSetManualExposure(back: Bool, duration: CMTime, iso: Float) {
-        sessionQueue.async {
-            guard let d = self.dev(back) else { return }
-            guard d.isExposureModeSupported(.custom) else { return }
+        sessionQueue.async { () -> Void in
+            guard let d = self.proDevice(back) else { return }
+            guard d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) else { return }
             let d2 = min(max(duration, d.minExposureDuration), d.maxExposureDuration)
             let i2 = min(max(iso, d.minISO), d.maxISO)
             do {
@@ -100,10 +103,10 @@ extension DualCamEngine {
 
     /// 曝光回到自动
     func proResetExposure(back: Bool) {
-        sessionQueue.async {
-            guard let d = self.dev(back) else { return }
+        sessionQueue.async { () -> Void in
+            guard let d = self.proDevice(back) else { return }
             try? d.lockForConfiguration()
-            if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+            if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
             d.unlockForConfiguration()
         }
     }
@@ -111,9 +114,9 @@ extension DualCamEngine {
     // MARK: - 手动对焦（镜头位置 0~1，0 = 近，1 = 远）
 
     func proSetFocusLensPosition(back: Bool, _ v: Float) {
-        sessionQueue.async {
-            guard let d = self.dev(back) else { return }
-            guard d.isFocusModeSupported(.locked) else { return }
+        sessionQueue.async { () -> Void in
+            guard let d = self.proDevice(back) else { return }
+            guard d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked) else { return }
             do {
                 try d.lockForConfiguration()
                 d.setFocusModeLocked(lensPosition: max(0, min(1, v)), completionHandler: nil)
@@ -127,7 +130,7 @@ extension DualCamEngine {
     // MARK: - 当前值读取（界面滑条初始化 / 显示用）
 
     func proCurrentWBKelvin(back: Bool) -> Double? {
-        guard let d = dev(back), d.whiteBalanceMode == .locked else { return nil }
+        guard let d = proDevice(back), d.whiteBalanceMode == AVCaptureDevice.WhiteBalanceMode.locked else { return nil }
         let g = d.deviceWhiteBalanceGains
         guard g.blueGain > 0 else { return nil }
         // 反推色温：k = 6500 · (b/r)^(1/0.62·2) 的简化——用 b 增益反推
@@ -135,6 +138,6 @@ extension DualCamEngine {
         return max(2000, min(8000, 6500 * pow(max(0.01, ratio), 1 / 0.62)))
     }
 
-    func proCurrentISO(back: Bool) -> Float? { dev(back).map { Float($0.iso) } }
-    func proCurrentDuration(back: Bool) -> CMTime? { dev(back).map { $0.exposureDuration } }
+    func proCurrentISO(back: Bool) -> Float? { proDevice(back).map { Float($0.iso) } }
+    func proCurrentDuration(back: Bool) -> CMTime? { proDevice(back).map { $0.exposureDuration } }
 }

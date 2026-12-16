@@ -125,7 +125,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     // MARK: - 相机搭建
 
     private func setupCamera() {
-        sessionQueue.async { [weak self] in
+        sessionQueue.async { [weak self] () -> Void in
             guard let self = self else { return }
             guard let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
                   let input = try? AVCaptureDeviceInput(device: dev) else {
@@ -203,6 +203,10 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         shutterRing.layer.borderColor = UIColor.white.cgColor; shutterRing.layer.borderWidth = 4
         shutterRing.layer.cornerRadius = 37; shutterRing.isUserInteractionEnabled = false
         shutterBtn.addTarget(self, action: #selector(shutterTapped), for: .touchUpInside)
+        // 长按快门 = 录像（专业模式的录像入口；P/A/S/M 里任何档都能录）
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(shutterLongPress(_:)))
+        lp.minimumPressDuration = 0.5
+        shutterBtn.addGestureRecognizer(lp)
         for v in [shutterRing, shutterBtn] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
 
         buildPanel()
@@ -371,30 +375,30 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private func applyMode() {
         guard ready, let d = device else { return }
         let m = mode, ev = evBias, sh = shutter, isov = iso, focus = focusPos, k = kelvin
-        sessionQueue.async {
+        sessionQueue.async { () -> Void in
             do {
                 try d.lockForConfiguration()
                 switch m {
                 case .p:
-                    if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
-                    if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
-                    if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
+                    if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+                    if d.isFocusModeSupported(AVCaptureDevice.FocusMode.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+                    if d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
                 case .a:
-                    if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+                    if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
                     d.setExposureTargetBias(ev, completionHandler: nil)
                 case .s:
-                    if d.isExposureModeSupported(.custom) {
+                    if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
                         let dur = min(max(CMTime(seconds: sh, preferredTimescale: 6000), d.minExposureDuration), d.maxExposureDuration)
                         d.setExposureModeCustom(duration: dur, iso: AVCaptureDevice.currentISO, completionHandler: nil)
                     }
                 case .m:
-                    if d.isExposureModeSupported(.custom) {
+                    if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
                         let dur = min(max(CMTime(seconds: sh, preferredTimescale: 6000), d.minExposureDuration), d.maxExposureDuration)
                         d.setExposureModeCustom(duration: dur, iso: isov, completionHandler: nil)
                     }
-                    if d.isFocusModeSupported(.locked) { d.setFocusModeLocked(lensPosition: focus, completionHandler: nil) }
-                    if d.isWhiteBalanceModeSupported(.locked) {
-                        let g = Self.wbGains(forKelvin: k)
+                    if d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked) { d.setFocusModeLocked(lensPosition: focus, completionHandler: nil) }
+                    if d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked) {
+                        let g = ProModeViewController.wbGains(forKelvin: k)
                         d.setWhiteBalanceModeLocked(with: .init(redGain: g.0, greenGain: g.1, blueGain: g.2), completionHandler: nil)
                     }
                 }
@@ -413,9 +417,9 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private func applyWB() {
         guard let d = device else { return }
         let k = kelvin, t = tint
-        sessionQueue.async {
-            guard d.isWhiteBalanceModeSupported(.locked) else { return }
-            let g = Self.wbGains(forKelvin: k)
+        sessionQueue.async { () -> Void in
+            guard d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked) else { return }
+            let g = ProModeViewController.wbGains(forKelvin: k)
             let gg = max(1, g.1 * (1 - t * 0.18))
             let bb = max(1, g.2 * (1 + t * 0.18))
             do {
@@ -429,14 +433,14 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private func applyExposure() {
         guard let d = device else { return }
         let m = mode, ev = evBias, sh = shutter, isov = iso
-        sessionQueue.async {
+        sessionQueue.async { () -> Void in
             do {
                 try d.lockForConfiguration()
                 switch m {
                 case .p, .a:
                     d.setExposureTargetBias(ev, completionHandler: nil)
                 case .s, .m:
-                    if d.isExposureModeSupported(.custom) {
+                    if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
                         let dur = min(max(CMTime(seconds: sh, preferredTimescale: 6000), d.minExposureDuration), d.maxExposureDuration)
                         d.setExposureModeCustom(duration: dur, iso: m == .m ? isov : AVCaptureDevice.currentISO, completionHandler: nil)
                     }
@@ -449,8 +453,8 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private func applyFocus() {
         guard let d = device else { return }
         let f = focusPos
-        sessionQueue.async {
-            guard d.isFocusModeSupported(.locked) else { return }
+        sessionQueue.async { () -> Void in
+            guard d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked) else { return }
             do {
                 try d.lockForConfiguration()
                 d.setFocusModeLocked(lensPosition: max(0, min(1, f)), completionHandler: nil)
@@ -461,7 +465,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     private func setMeter(_ i: Int) {
         guard let d = device else { return }
-        sessionQueue.async {
+        sessionQueue.async { () -> Void in
             do {
                 try d.lockForConfiguration()
                 switch i {
@@ -505,9 +509,9 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     private func syncCapabilities() {
         guard let d = device else { return }
-        let wbOK = d.isWhiteBalanceModeSupported(.locked)
-        let customOK = d.isExposureModeSupported(.custom)
-        let focusOK = d.isFocusModeSupported(.locked)
+        let wbOK = d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked)
+        let customOK = d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom)
+        let focusOK = d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked)
         var note = ""
         if !wbOK { note += "此设备不支持手动白平衡 " }
         if !customOK { note += "不支持手动曝光 " }
@@ -520,7 +524,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         let isoT = String(format: "ISO %d", Int(d.iso))
         let sh = d.exposureDuration.seconds
         let shT = sh > 0 && sh < 1 ? String(format: "1/%.0fs", 1 / sh) : String(format: "%.1fs", sh)
-        let wbT = d.whiteBalanceMode == .locked ? String(format: "%.0fK", kelvin) : "AWB"
+        let wbT = d.whiteBalanceMode == AVCaptureDevice.WhiteBalanceMode.locked ? String(format: "%.0fK", kelvin) : "AWB"
         infoLabel.text = "\(isoT)  \(shT)  \(wbT)"
     }
 
@@ -534,7 +538,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         case 1: settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
         case 2:
             if let t = photoOutput.availableRawPhotoPixelFormatTypes.first {
-                settings = AVCapturePhotoSettings(rawPixelFormatType: t, processedFileType: .jpg)
+                settings = AVCapturePhotoSettings(rawPixelFormatType: t, processedFormat: [AVVideoCodecKey: AVVideoCodecType.jpeg])
             } else {
                 settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
                 infoLabel.text = "此设备不支持 RAW，已用 JPEG"
@@ -556,6 +560,50 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         }
     }
 
+    // MARK: - 录像（AVCaptureMovieFileOutput；慢动作帧率跟 activeFormat 走）
+
+    /// 长按快门：开始录像；松手停止（手指没松之前一直录）
+    @objc private func shutterLongPress(_ g: UILongPressGestureRecognizer) {
+        switch g.state {
+        case .began:
+            guard ready, !recording else { return }
+            infoLabel.text = "● 录像中…（松手结束）"
+            recordTapped()
+        case .ended, .cancelled, .failed:
+            guard recording else { return }
+            sessionQueue.async { [weak self] in
+                guard let self = self, self.movieOutput.isRecording else { return }
+                self.movieOutput.stopRecording()
+            }
+        default: break
+        }
+    }
+
+    private func recordTapped() {
+        guard ready, !recording else { return }
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            if !self.session.outputs.contains(where: { $0 === self.movieOutput }) {
+                self.session.beginConfiguration()
+                if self.session.canAddOutput(self.movieOutput) { self.session.addOutput(self.movieOutput) }
+                self.session.commitConfiguration()
+            }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("pro-\(UUID().uuidString).mov")
+            self.movieOutput.startRecording(to: url, recordingDelegate: self)
+            DispatchQueue.main.async { self.recording = true }
+        }
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: (any Error)?) {
+        let u = outputFileURL
+        DispatchQueue.main.async {
+            PhotoSaver.save(file: u, isVideo: true) { _, _ in
+                try? FileManager.default.removeItem(at: u)
+            }
+            self.recording = false
+        }
+    }
+
     // MARK: - 帧分析
 
     private func analyzeFrame(_ pb: CVPixelBuffer) {
@@ -563,14 +611,14 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         CVPixelBufferLockBaseAddress(pb, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pb) else { return }
-        let stride = CVPixelBufferGetBytesPerRow(pb)
+        let rowBytes = CVPixelBufferGetBytesPerRow(pb)
         let step = max(1, W / 96)
         var hist = [Float](repeating: 0, count: 64)
         var rh = hist, gh = hist, bh = hist
         var overCount = 0, totalCount = 0
-        for y in stride(from: 0, to: H, by: step) {
-            let row = base.advanced(by: y * stride).assumingMemoryBound(to: UInt8.self)
-            for x in stride(from: 0, to: W, by: step) {
+        for y in Swift.stride(from: 0, to: H, by: step) {
+            let row = base.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt8.self)
+            for x in Swift.stride(from: 0, to: W, by: step) {
                 let b = row[x * 4], g = row[x * 4 + 1], r = row[x * 4 + 2]
                 let luma = Float(max(r, max(g, b)))
                 hist[min(63, Int(luma / 4))] += 1
