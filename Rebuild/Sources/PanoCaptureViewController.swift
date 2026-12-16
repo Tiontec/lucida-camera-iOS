@@ -664,7 +664,11 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             var input: [PanoShot] = []
             var zenith: PanoShot? = nil, nadir: PanoShot? = nil
             // 长焦可能有数百张。只限制拼接时的 RGBA 工作图，.sphere 内仍保留原始 JPEG。
-            let decodeLong = min(PanoCaptureViewController.keepLong, Int(sqrt(192.0 * 1024 * 1024 / (4 * Double(list.count)))))
+            let memoryBudgetBytes: Double = 201_326_592 // 192 MiB
+            let photoCount = max(list.count, 1)
+            let bytesPerPixelAcrossPhotos = 4.0 * Double(photoCount)
+            let maxDecodeSide = Int(sqrt(memoryBudgetBytes / bytesPerPixelAcrossPhotos))
+            let decodeLong = min(PanoCaptureViewController.keepLong, maxDecodeSide)
             for (i, sd) in list.enumerated() {
                 if cancelStitch { throw PanoStitchCancelled() }
                 if i % 8 == 0 { setProgress(0.1 * Float(i) / Float(list.count), "读取照片…") }
