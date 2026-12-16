@@ -5,8 +5,8 @@ import CoreMotion
 /// 360° 全景拍摄（3.11.0，水平一圈 + 天顶 + 天底 = 真正的 360°）。流程：
 ///   1) 手机竖直握稳，对准起点，点快门拍第一张（这一刻锁定曝光和白平衡，后面每张都一致）；
 ///   2) 按提示原地慢慢转一圈：屏幕上有 12 个圆圈（每 30° 一个），对准一个并保持稳定，会自动拍下一张；
-///   3) 水平拍满后提示「拍天顶」：手机向后仰、屏幕朝正上，对准画面中间的圆圈稳住约半秒自动拍；
-///   4) 再提示「拍天底」：手机向前俯、屏幕朝正下，同样自动拍；全部拍完自动拼接（随时可以点「完成」，
+///   3) 水平拍满后提示「拍天顶」：手机向后仰、镜头朝正上（屏幕朝下），对准画面中间的圆圈稳住约半秒自动拍；
+///   4) 再提示「拍天底」：手机向前俯、镜头朝正下（屏幕朝上），同样自动拍；全部拍完自动拼接（随时可以点「完成」，
 ///      没拍的天顶 / 天底用周围颜色补上）。拼好后存进 360° 全景列表并打开查看。
 /// 顶部中间可选镜头：超广角 / 主摄 / 长焦（设备没有的镜头置灰；拍摄开始后不能再换）。
 /// 每张照片的朝向来自陀螺仪（CoreMotion，xArbitraryZVertical：不用磁场）；相机视角来自 activeFormat.videoFieldOfView（长边视角）。
@@ -445,7 +445,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
 
     private func updateHudUpDown(_ f: [Float], up: Bool, ang: Double) {
         let steady = ang < PanoCaptureViewController.alignDeg && speed < PanoCaptureViewController.speedDegS
-        let step = up ? "拍天顶：手机向后仰，屏幕朝正上" : "拍天底：手机向前俯，屏幕朝正下"
+        let step = up ? "拍天顶：手机向后仰，镜头朝正上（屏幕朝下）" : "拍天底：手机向前俯，镜头朝正下（屏幕朝上）"
         let tip = steady ? "保持稳定…" : String(format: "还差 %d° 对准正%@（点「完成」可跳过）", Int(ang.rounded()), up ? "上" : "下")
         let done = "水平 \(shotsH)/\(PanoCaptureViewController.steps)" + (capturedZenith ? " · 天顶已拍" : "")
         hud.text = "  \(done) · \(step)\n\(tip)  "

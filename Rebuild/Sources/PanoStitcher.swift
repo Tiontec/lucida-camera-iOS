@@ -44,60 +44,43 @@ extension PanoStitcher {
         guard zenith != nil || nadir != nil else { return res }
         let W = res.w, H = res.h
         let tanL = tan(fovLongDeg * Double.pi / 360)
-        // 极冠半径（像素）：照片短边视角 ≈ 2·atan(tanL·h/w)，它在球面上盖住距极点那么大的角。
-        // 用照片「竖直方向覆盖角」的一半换算到输出行数，再放宽 10% 保证接上一圈重叠。
+        // 极冠半径（像素）：上下照片在短边方向只能覆盖到 atan(tanL·短/长)（圆内切半径），接缝取它的 98%，
+        // 保证接缝内侧全部在上下照片的覆盖之内（否则 pixel() 返回 nil，会在接缝处留下硬边）。
+        // 等距柱状图里行数与纬度线性对应：角度 → 行数 = 角度 / π · H。
         var r0 = H / 2
         if let z = zenith {
-            let ty = z.w >= z.h ? tanL * Double(z.h) / Double(z.w) : tanL
-            r0 = Int((atan(ty) / Double.pi) * Double(H) * 1.1)
+            let tShort = tanL * Double(min(z.w, z.h)) / Double(max(z.w, z.h))
+            r0 = Int((atan(tShort) / Double.pi) * Double(H) * 0.98)
         }
         r0 = max(2, min(H / 2, r0))
         let zenithRows = zenith != nil ? r0 : 0
         let nadirStart = H - (nadir != nil ? r0 : 0)
-        // 权重：距极点 r0 行以内是照片自己的地盘（权重向边缘线性降到 0），外面只剩水平照片的贡献
-        var acc = [Float](repeating: 0, count: W * H * 3)
-        var wsum = [Float](repeating: 0, count: W * H)
-        for y in 0..<H {
-            let inZenith = y < zenithRows
-            let inNadir = y >= nadirStart
-            if !inZenith && !inNadir { continue }
-            let shot = inZenith ? zenith! : nadir!
-            let src = (inZenith ? zenith! : nadir!).rgba
-            for x in 0..<W {
-                let p = y * W + x
-                let horiz = res.known[p] ? 1 : 0
-                if horiz == 0 {
-                    // 水平没拍到的像素：直接用上下照片的值
-                    if let c = pixel(of: inZenith ? zenith! : nadir!, lon: (Double(x) + 0.5) / Double(W) * 2 * Double.pi - Double.pi,
-                                     lat: Double.pi / 2 - (Double(y) + 0.5) / Double(H) * Double.pi, tanL: tanL) {
-                        acc[p * 3] = c.0; acc[p * 3 + 1] = c.1; acc[p * 3 + 2] = c.2
-                        wsum[p] = 1
-                    }
-                    continue
-                }
-                // 极冠内的权重：从极点 1 → 边缘 0（离极点越近越信上下照片）
-                let dy = inZenith ? Double(zenithRows - y) : Double(y - nadirStart + 1)
-                let t = Float(max(0, min(1, 1 - dy / Double(max(1, r0)))))
-                let w = t * t
-                if w <= 0 { continue }
-                guard let c = pixel(of: shot, lon: (Double(x) + 0.5) / Double(W) * 2 * Double.pi - Double.pi,
-                                    lat: Double.pi / 2 - (Double(y) + 0.5) / Double(H) * Double.pi, tanL: tanL) else { continue }
-                acc[p * 3] = w * c.0 + Float(horiz) * Float(res.rgba[p * 4])
-                acc[p * 3 + 1] = w * c.1 + Float(horiz) * Float(res.rgba[p * 4 + 1])
-                acc[p * 3 + 2] = w * c.2 + Float(horiz) * Float(res.rgba[p * 4 + 2])
-                wsum[p] = w + Float(horiz)
-            }
-        }
+        // 混合（修正：权重方向曾经反了）：接缝处 t = 0，完全用水平结果，与外面无缝衔接；
+        // 越靠近极点 t 越大，极点处 t = 1，完全用上下照片。t 用平滑曲线过渡，没有明显的线。
+        @inline(__always) func clampU8(_ v: Float) -> UInt8 { UInt8(max(0, min(255, Int(v.rounded())))) }
         for y in 0..<H {
             let inZenith = y < zenithRows, inNadir = y >= nadirStart
             guard inZenith || inNadir else { continue }
+            let shot = inZenith ? zenith! : nadir!
+            let dSeam = inZenith ? Double(zenithRows - 1 - y) : Double(y - nadirStart)
+            let lin = Float(max(0, min(1, dSeam / Double(max(1, r0 - 1)))))
+            let t = lin * lin * (3 - 2 * lin)                      // smoothstep
+            let lat = Double.pi / 2 - (Double(y) + 0.5) / Double(H) * Double.pi
             for x in 0..<W {
                 let p = y * W + x
-                if wsum[p] > 0 {
-                    let inv = 1 / wsum[p]
-                    res.rgba[p * 4] = UInt8(max(0, min(255, Int((acc[p * 3] * inv).rounded()))))
-                    res.rgba[p * 4 + 1] = UInt8(max(0, min(255, Int((acc[p * 3 + 1] * inv).rounded()))))
-                    res.rgba[p * 4 + 2] = UInt8(max(0, min(255, Int((acc[p * 3 + 2] * inv).rounded()))))
+                let lon = (Double(x) + 0.5) / Double(W) * 2 * Double.pi - Double.pi
+                guard let c = pixel(of: shot, lon: lon, lat: lat, tanL: tanL) else { continue }
+                if res.known[p] {
+                    if t <= 0 { continue }                          // 接缝上：保持水平结果不动
+                    let hr = Float(res.rgba[p * 4]), hg = Float(res.rgba[p * 4 + 1]), hb = Float(res.rgba[p * 4 + 2])
+                    res.rgba[p * 4] = clampU8(t * c.0 + (1 - t) * hr)
+                    res.rgba[p * 4 + 1] = clampU8(t * c.1 + (1 - t) * hg)
+                    res.rgba[p * 4 + 2] = clampU8(t * c.2 + (1 - t) * hb)
+                } else {
+                    // 水平没拍到的像素（补洞前的空缺）：直接用上下照片的值
+                    res.rgba[p * 4] = clampU8(c.0)
+                    res.rgba[p * 4 + 1] = clampU8(c.1)
+                    res.rgba[p * 4 + 2] = clampU8(c.2)
                 }
             }
         }

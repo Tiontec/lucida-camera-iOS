@@ -111,10 +111,10 @@ final class SettingsPageViewController: UIViewController {
             titleGlass.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 16),
             titleLabel.topAnchor.constraint(equalTo: titleGlass.topAnchor), titleLabel.bottomAnchor.constraint(equalTo: titleGlass.bottomAnchor),
             titleLabel.centerYAnchor.constraint(equalTo: titleGlass.centerYAnchor),
-            scroll.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            scroll.topAnchor.constraint(equalTo: view.topAnchor),          // 滚动区延伸到屏幕顶端：内容从标题栏下面滚过，玻璃罩才有东西可以折射
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 8),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 68),   // 初始位置：标题栏 60 + 间距 8
             stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor, constant: -40),
             stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 16),
             stack.widthAnchor.constraint(equalTo: scroll.widthAnchor, constant: -32),
@@ -129,7 +129,7 @@ final class SettingsPageViewController: UIViewController {
     }
 
     /// 滚动时让标题玻璃罩跟着显示下方内容（实时效果）
-    func scrollViewDidScroll(_ s: UIScrollView) { refreshTitleGlass() }
+    func scrollViewDidScroll(_ s: UIScrollView) { paintTitleGlass() }          // 每一帧都刷新：滚动时罩子里实时显示下方内容
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)

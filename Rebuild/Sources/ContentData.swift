@@ -8,7 +8,31 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "4.0.0", date: "2026-12-16", group: "new", items: [
+        UpdateEntry(version: "4.0.5", date: "2026-12-16", group: "new", items: [
+            UpdateItem(title: "360° 全景天顶 / 天底接缝修正", body: "上下照片的融合权重原来方向反了，接缝处用了上下照片最不可靠的部分，会在接缝上留下一道线；现在接缝处完全用水平结果，越靠近极点越信上下照片，过渡平滑。"),
+            UpdateItem(title: "极冠范围修正", body: "上下照片的覆盖半径改为按短边方向计算，避免接缝外侧出现没有上下照片覆盖的硬边。"),
+        ]),
+        UpdateEntry(version: "4.0.4", date: "2026-12-16", group: "old", items: [
+            UpdateItem(title: "360° 全景天顶 / 天底提示修正", body: "之前提示写「屏幕朝正上」，但后置镜头朝上时屏幕其实朝下，照着做会对着地面拍。现在提示改为「镜头朝正上（屏幕朝下）」「镜头朝正下（屏幕朝上）」。拍摄判定本身一直是按镜头朝向算的，没有改。"),
+        ]),
+        UpdateEntry(version: "4.0.3", date: "2026-12-16", group: "old", items: [
+            UpdateItem(title: "慢动作 120fps 重做", body: "切到 1080p 120fps 格式（以前没有考虑分辨率，也没切会话预设，常常不生效）；开启期间只录像（长按快门），拍照会提示；关闭后恢复常规格式。"),
+            UpdateItem(title: "LOG 曲线（拍照）", body: "拍的 JPEG 照片套用 LOG 色调曲线，暗部抬起、高光压下。取景画面和视频暂未套用。"),
+            UpdateItem(title: "麦克风电平", body: "信息栏显示真实的麦克风音量（dB），不再是系统默认值。"),
+            UpdateItem(title: "A 档改名为 EV", body: "iPhone 不能手动设光圈，A 档实际只调曝光补偿，标签改成 EV 以免误解。"),
+        ]),
+        UpdateEntry(version: "4.0.2", date: "2026-12-16", group: "old", items: [
+            UpdateItem(title: "设置页标题液态玻璃罩真正生效", body: "滚动设置列表时，内容从标题栏下面滚过，标题罩和返回按钮里实时显示下方的文字（之前滚动区在标题栏下面，罩子里永远是空的，也只在滚停后才刷新）。"),
+            UpdateItem(title: "顶栏横杠已确认去掉", body: "标题下方没有任何横线 / 黑条，不再挡住下方内容。"),
+        ]),
+        UpdateEntry(version: "4.0.1", date: "2026-12-16", group: "old", items: [
+            UpdateItem(title: "对焦峰值改成真正的边缘检测", body: "以前的「峰值」其实是按过曝比例泛光，和对焦无关；现在在画面上找清晰边缘，对上焦的边缘会亮起青色小格子，没对上的发虚就不亮。"),
+            UpdateItem(title: "包围曝光真正生效", body: "P / A 档下，一次快门连拍 −2 / 0 / +2 三张并分别存入相册；M / S 档或设备不支持时会提示并单张拍，不会崩。"),
+            UpdateItem(title: "RAW 文件后缀修正", body: "RAW 连拍时系统同时给出 RAW 和 JPEG，以前两张都存成 .dng，JPEG 那张后缀是错的，现在按照片本身区分。"),
+            UpdateItem(title: "说明更正", body: "4.0.0 说明里「对焦峰值」「包围曝光」的描述不准确，已在本版修正。"),
+            UpdateItem(title: "仍未做（如实）", body: "LOG 曲线只是开关（画面处理未接入）；麦克风电平只显示系统默认增益；A 档实际只调曝光补偿（iPhone 无法手动设光圈）。"),
+        ]),
+        UpdateEntry(version: "4.0.0", date: "2026-12-16", group: "old", items: [
             UpdateItem(title: "实况连拍闪退（修，并入自 3.11.5）", body: "拍照和合成视频时就把同一个「实况标识」写进去，存相册时直接交给系统——不排队、不重压缩、不重封装；兜底路线最多同时加工 2 个。30/60 帧连拍十几张也不会把内存撑爆。"),
             UpdateItem(title: "专业模式上线", body: "多功能面板 → 专业模式。P/A/S/M 四档：P 全自动、A 光圈优先（EV 补偿）、S 快门优先、M 全手动。手动白平衡（色温 + 色调）、手动曝光（ISO / 快门 / EV）、手动对焦滑杆；设备不支持的项会灰掉并提示。进入专业模式时相机会话先交接给专业模式，退出后自动回到拍摄界面。"),
             UpdateItem(title: "专业模式取景辅助", body: "对焦峰值（边缘泛青高光）、斑马纹（过曝区域斜线，过曝越多越明显）、直方图（亮度 / RGB 可切）、三分网格线、俯仰仪（实时俯仰 + 水平角度）、过曝闪烁警告（大面积溢出时提示降曝光）。"),
