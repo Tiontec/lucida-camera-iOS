@@ -16,6 +16,9 @@ concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   unsigned-ipa:
     name: 未签名 IPA（可用 AltStore / Sideloadly / TrollStore 自行签名安装）
@@ -23,6 +26,36 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+
+      - name: 从当前提交打包源码并写入更新说明
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk -F'"' '/MARKETING_VERSION:/ {print $2; exit}' project.yml)
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          base="LucidaRebuild-ios-$version"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          git archive --format=zip --output="$base.zip" HEAD
+          unzip -tq "$base.zip"
+          unzip -p "$base.zip" project.yml | cmp - project.yml
+          unzip -p "$base.zip" .github/workflows/ios.yml | cmp - .github/workflows/ios.yml
+          cp CHANGES.md "$base-CHANGES.md"
+          cat CHANGES.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传完整工程 ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.base }}.zip
+          archive: false
+          if-no-files-found: error
+
+      - name: 上传更新说明
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.base }}-CHANGES.md
+          archive: false
+          if-no-files-found: error
 
       - name: 选择最新稳定版 Xcode
         uses: maxim-lobanov/setup-xcode@v1
@@ -53,15 +86,17 @@ jobs:
           cp -R "$APP" Payload/
           # 苹果官方 ditto 打包（App Store 导出 IPA 同款），兼容性最好；
           # 打包后自检：必须能找到 Payload/LucidaRebuild.app/Info.plist，否则直接失败
-          ditto -c -k --keepParent Payload LucidaRebuild-unsigned.ipa
-          unzip -l LucidaRebuild-unsigned.ipa | grep -q "Payload/LucidaRebuild.app/Info.plist"
-          unzip -l LucidaRebuild-unsigned.ipa | tail -n 5
-          ls -la LucidaRebuild-unsigned.ipa
+          ipa="${{ steps.package.outputs.base }}-unsigned.ipa"
+          ditto -c -k --keepParent Payload "$ipa"
+          unzip -tq "$ipa"
+          unzip -p "$ipa" Payload/LucidaRebuild.app/Info.plist | plutil -lint -
+          ls -lh "$ipa"
 
-      - uses: actions/upload-artifact@v4
+      - name: 上传未签名 IPA
+        uses: actions/upload-artifact@v7
         with:
-          name: LucidaRebuild-unsigned-ipa
-          path: LucidaRebuild-unsigned.ipa
+          path: ${{ steps.package.outputs.base }}-unsigned.ipa
+          archive: false
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4

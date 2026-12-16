@@ -8,7 +8,13 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "4.0.6", date: "2026-12-16", group: "new", items: [
+        UpdateEntry(version: "4.0.7", date: "2026-12-16", group: "new", items: [
+            UpdateItem(title: "设置闪退修复", body: "打开“更多设置”时，标题和玻璃背景分开显示。顶栏保持无横线，返回按钮位于滚动列表上方。"),
+            UpdateItem(title: "360° 全景方向提示", body: "抬头、低头和对准天顶、天底时都能看到目标圈。画面外用虚线圈和箭头提示方向，已拍目标显示绿勾。"),
+            UpdateItem(title: "手动拍摄", body: "点右上角“自动”可切换到“手动”。两种模式都能点快门，偏离目标时会按当前方向补拍。拍满 3 张即可提前完成。"),
+            UpdateItem(title: "全景切换镜头", body: "可在开拍前选择设备支持的超广角、主摄或长焦。开拍后换镜头会先询问是否重拍。长焦会增加上下目标，开拍前可查看总数。"),
+        ]),
+        UpdateEntry(version: "4.0.6", date: "2026-12-16", group: "old", items: [
             UpdateItem(title: "360° 全景补齐仰角缺口", body: "在水平一圈和天顶、天底之间各加一圈仰角 +45° 和俯角 −45° 的拍摄，上下不再有糊的带子。"),
             UpdateItem(title: "360° 全景支持广角和长焦", body: "拍摄张数随所选镜头的视角自动变化，长焦张数更多（相邻照片有约 40% 重叠）；长焦视角低于 30° 时也能正确读取视角，不再沿用上一个镜头的数值。"),
             UpdateItem(title: "拍摄提示更清楚", body: "水平圈提示左右转向，仰角 / 俯角 / 天顶 / 天底在画面中心显示目标，并写明手机朝向。"),

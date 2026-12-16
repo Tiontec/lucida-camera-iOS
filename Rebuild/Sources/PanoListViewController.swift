@@ -165,10 +165,12 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
         present(s, animated: true)
     }
 
-    private func openViewer(_ m: PanoMeta) {
+    private func openViewer(_ m: PanoMeta, warning: String? = nil) {
         let vc = PanoViewerViewController(meta: m)
         vc.onChanged = { [weak self] in self?.refresh() }
-        present(vc, animated: true)
+        present(vc, animated: true) {
+            if let message = warning, vc.presentedViewController == nil { vc.panoAlert("提示", message) }
+        }
     }
 
     @objc private func closeTapped() { dismiss(animated: true) }
@@ -179,8 +181,7 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
         vc.onFinished = { [weak self] meta, warn in
             guard let self = self else { return }
             self.refresh()
-            self.openViewer(meta)
-            if let w = warn { self.panoAlert("提示", w) }
+            self.openViewer(meta, warning: warn)
         }
         present(vc, animated: true)
     }

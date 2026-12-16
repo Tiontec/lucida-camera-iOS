@@ -30,7 +30,7 @@ enum SettingsPageKind {
     case page(String)         // 独立页面（dest：log / cams / version / about / donate），内容在 SettingsPagesM3.swift
 }
 
-final class SettingsPageViewController: UIViewController {
+final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
     let ctx: SettingsContext
     let kind: SettingsPageKind
     let st = DualSettings.shared
@@ -86,13 +86,14 @@ final class SettingsPageViewController: UIViewController {
         // 不再画任何横线 / 横杠：以前标题下面那条贯穿全宽的灰线就是用户说的「黑色横杠」，已去掉。
         let bar = UIView()
         for v in [backBtn, titleGlass, titleLabel] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview(v) }
-        titleGlass.addSubview(titleLabel)
+        // 标题和玻璃背景同级。UIVisualEffectView 不允许直接添加子视图。
         bar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(bar)
 
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.alwaysBounceVertical = true
+        scroll.delegate = self
         view.addSubview(scroll)
+        view.addSubview(bar)    // 让返回按钮始终在滚动区上方
         stack.axis = .vertical; stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
@@ -114,10 +115,11 @@ final class SettingsPageViewController: UIViewController {
             scroll.topAnchor.constraint(equalTo: view.topAnchor),          // 滚动区延伸到屏幕顶端：内容从标题栏下面滚过，玻璃罩才有东西可以折射
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 68),   // 初始位置：标题栏 60 + 间距 8
-            stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor, constant: -40),
-            stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 16),
-            stack.widthAnchor.constraint(equalTo: scroll.widthAnchor, constant: -32),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 68),   // 初始位置：标题栏 60 + 间距 8
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -40),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
             toast.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 4),
             toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             toast.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24)])
@@ -177,7 +179,7 @@ final class SettingsPageViewController: UIViewController {
 
     /// 把标题罩正下方的一块页面内容截下来，画进玻璃罩（滚动时内容跟着动 = 「实时显示下方内容」）。
     /// 相机页的玻璃折射用的是取景画面（GlassRefractHub），设置页里没有取景画面，所以用「定时截自己」的方案：
-    /// 滚动结束后截一次（去抖），玻璃后面滚过什么，罩子里就显示什么。
+    /// 重画后延迟取一次，滚动时通过 scrollViewDidScroll 更新。
     private var titleGlassShock: DispatchWorkItem?
     private func refreshTitleGlass() {
         titleGlassShock?.cancel()
@@ -194,7 +196,7 @@ final class SettingsPageViewController: UIViewController {
         guard rectInPage.width > 4, rectInPage.height > 4 else { return }
         let renderer = UIGraphicsImageRenderer(size: rectInPage.size)
         let img = renderer.image { _ in
-            _ = scroll.drawHierarchy(in: CGRect(x: -rectInPage.minX, y: -rectInPage.minY, width: rectInPage.size.width, height: rectInPage.size.height), afterScreenUpdates: false)
+            _ = scroll.drawHierarchy(in: scroll.bounds.offsetBy(dx: -rectInPage.minX, dy: -rectInPage.minY), afterScreenUpdates: false)
         }
         titleGlass.showRefractionCustom(img.cgImage)
     }
