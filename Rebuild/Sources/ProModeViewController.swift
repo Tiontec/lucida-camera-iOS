@@ -389,13 +389,13 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 case .s:
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
                         let want = CMTime(seconds: sh, preferredTimescale: 6000)
-                        let dur = (want > d.maxExposureDuration) ? d.maxExposureDuration : ((want < d.minExposureDuration) ? d.minExposureDuration : want)
+                        let dur = (want > d.activeFormat.maxExposureDuration) ? d.activeFormat.maxExposureDuration : ((want < d.activeFormat.minExposureDuration) ? d.activeFormat.minExposureDuration : want)
                         d.setExposureModeCustom(duration: dur, iso: AVCaptureDevice.currentISO, completionHandler: nil)
                     }
                 case .m:
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
                         let want = CMTime(seconds: sh, preferredTimescale: 6000)
-                        let dur = (want > d.maxExposureDuration) ? d.maxExposureDuration : ((want < d.minExposureDuration) ? d.minExposureDuration : want)
+                        let dur = (want > d.activeFormat.maxExposureDuration) ? d.activeFormat.maxExposureDuration : ((want < d.activeFormat.minExposureDuration) ? d.activeFormat.minExposureDuration : want)
                         d.setExposureModeCustom(duration: dur, iso: isov, completionHandler: nil)
                     }
                     if d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked) { d.setFocusModeLocked(lensPosition: focus, completionHandler: nil) }
@@ -448,7 +448,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 case .s, .m:
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
                         let want = CMTime(seconds: sh, preferredTimescale: 6000)
-                        let dur = (want > d.maxExposureDuration) ? d.maxExposureDuration : ((want < d.minExposureDuration) ? d.minExposureDuration : want)
+                        let dur = (want > d.activeFormat.maxExposureDuration) ? d.activeFormat.maxExposureDuration : ((want < d.activeFormat.minExposureDuration) ? d.activeFormat.minExposureDuration : want)
                         d.setExposureModeCustom(duration: dur, iso: m == .m ? isov : AVCaptureDevice.currentISO, completionHandler: nil)
                     }
                 }

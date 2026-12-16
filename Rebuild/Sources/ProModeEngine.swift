@@ -89,8 +89,8 @@ extension DualCamEngine {
         sessionQueue.async(execute: DispatchWorkItem(block: {
             guard let d = self.proDevice(back) else { return }
             guard d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) else { return }
-            let d2 = (duration > d.maxExposureDuration) ? d.maxExposureDuration : ((duration < d.minExposureDuration) ? d.minExposureDuration : duration)
-            let i2 = (iso < d.minISO) ? d.minISO : ((iso > d.maxISO) ? d.maxISO : iso)
+            let d2 = (duration > d.activeFormat.maxExposureDuration) ? d.activeFormat.maxExposureDuration : ((duration < d.activeFormat.minExposureDuration) ? d.activeFormat.minExposureDuration : duration)
+            let i2 = (iso < d.activeFormat.minISO) ? d.activeFormat.minISO : ((iso > d.activeFormat.maxISO) ? d.activeFormat.maxISO : iso)
             do {
                 try d.lockForConfiguration()
                 d.setExposureModeCustom(duration: d2, iso: i2, completionHandler: nil)
