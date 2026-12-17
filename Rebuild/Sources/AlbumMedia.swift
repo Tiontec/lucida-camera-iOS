@@ -13,6 +13,9 @@ struct AlbumMedia {
     let video: AVAsset?
     var info: [String] = []
     var initial = AlbumEditPlan()
+    var hasOriginal = false
+    var masterMovie:URL?
+    var stillTime:Double?
 
     var full: CGImage {
         if let data = data, let image = PanoStore.decode(data, maxW: 4608) { return image }
@@ -44,10 +47,33 @@ struct AlbumMedia {
             } else {
                 let opt = PHImageRequestOptions()
                 opt.isNetworkAccessAllowed = true; opt.deliveryMode = .highQualityFormat
+                if action == .apple || action == .palette { opt.version = .original }
                 data = await withCheckedContinuation { continuation in
                     PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opt) { bytes, _, _, _ in
                         continuation.resume(returning: bytes)
                     }
+                }
+            }
+        }
+        var masterMovie:URL?, recipe:CaptureRecipe?
+        var hasOriginal = false
+        if action == .palette {
+            let dir = OriginalVault.folder(entry.id), clip = dir.appendingPathComponent("master.mov")
+            let stored = OriginalVault.read(dir)
+            if stored != nil && (entry.isVideo || entry.isLive) && FileManager.default.fileExists(atPath:clip.path) {
+                masterMovie = clip
+                if entry.isVideo { video = AVURLAsset(url:clip); hasOriginal = true; recipe = stored }
+            }
+            if !entry.isVideo && (!entry.isLive || masterMovie != nil) {
+                if stored != nil {
+                    for file in ["master.heic","master.jpg"] {
+                        if let bytes = try? Data(contentsOf:dir.appendingPathComponent(file)) {
+                            data = bytes; hasOriginal = true; recipe = stored; break
+                        }
+                    }
+                }
+                if !hasOriginal, let bytes = data, let embedded = TravelingOriginal.read(bytes) {
+                    data = embedded.0; recipe = embedded.1; hasOriginal = true
                 }
             }
         }
@@ -61,6 +87,18 @@ struct AlbumMedia {
         var media = AlbumMedia(entry: entry, preview: cg, data: data, video: video)
         var plan = AlbumEditPlan()
         plan.values = ["强度":100, "浓度":100, "模糊程度":45, "笔刷":7, "大小":100, "透明度":40, "折射":60, "日期":1, "参数":1, "扩展":20]
+        media.hasOriginal = hasOriginal; media.masterMovie = masterMovie
+        media.stillTime = OriginalVault.read(OriginalVault.folder(entry.id))?.still
+        if let p = recipe {
+            let bounds:[String:ClosedRange<Double>] = ["风格":0...Double(stylePresets.count-1),
+                "滤镜":0...Double(FilterStore.items.count-1),"颜色":(-1)...1,"色调":(-1)...1,
+                "质感":0...3,"质感强度":0...100,"颗粒":0...100,"强度":0...100,"浓度":0...100,
+                "电影强度":0...1,"锐化":0...1]
+            for (key,range) in bounds {
+                if let v = p.values[key],range.contains(v) { plan[key] = v }
+            }
+            if Cinema.stock.contains(p.film) || Cinema.files.contains(p.film) { plan.film = p.film }
+        }
         plan.position = position
         if let date = date { plan.date = DateFormatter.localizedString(from:date, dateStyle:.medium, timeStyle:.short) }
         var lines = [filename, entry.isVideo ? "视频" : (entry.isLive ? "实况照片" : "照片"), plan.date]
@@ -105,6 +143,7 @@ struct AlbumMedia {
     }
 
     private func pairedMovie(_ url: URL) async throws -> AVAsset {
+        if let url = masterMovie { return AVURLAsset(url:url) }
         guard case .asset(let asset) = entry,
               let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .pairedVideo }) else {
             throw PanoError.message("找不到实况视频，原件已保留。")
@@ -114,7 +153,7 @@ struct AlbumMedia {
         return AVURLAsset(url: url)
     }
 
-    private func exportMovie(_ asset: AVAsset, to output: URL, plan: AlbumEditPlan) async throws {
+    static func exportMovie(_ asset: AVAsset, to output: URL, plan: AlbumEditPlan, action: AlbumAction = .edit) async throws {
         let grade = plan.grade()
         guard let export = AVAssetExportSession(asset:asset, presetName:AVAssetExportPresetHighestQuality),
               let track = asset.tracks(withMediaType:.video).first else { throw PanoError.message("无法导出这段视频") }
@@ -123,11 +162,13 @@ struct AlbumMedia {
         let extent = plan.render(test, grade: grade).extent
         let target = CGSize(width:max(2,floor(extent.width/2)*2), height:max(2,floor(extent.height/2)*2))
         let composition = AVMutableVideoComposition(asset: asset, applyingCIFiltersWithHandler: { request in
-            let result = plan.render(request.sourceImage, grade:grade)
+            let result = plan.finish(plan.render(request.sourceImage, grade:grade),action:action)
             let scale = CGAffineTransform(scaleX:target.width/result.extent.width, y:target.height/result.extent.height)
             request.finish(with:result.transformed(by:scale), context:AlbumRepair.context)
         })
         composition.renderSize = target
+        if track.minFrameDuration.isValid && track.minFrameDuration.seconds > 0 { composition.frameDuration = track.minFrameDuration }
+        else if track.nominalFrameRate > 0 { composition.frameDuration = CMTime(seconds:1/Double(track.nominalFrameRate),preferredTimescale:60000) }
         export.videoComposition = composition
         export.outputURL = output; export.outputFileType = .mov
         await export.export()
@@ -135,25 +176,47 @@ struct AlbumMedia {
     }
 
     func save(_ plan: AlbumEditPlan, action: AlbumAction) async throws -> String? {
-        let jpg = Self.temp("jpg"), mov = Self.temp("mov"), live = Self.temp("mov")
+        let palette = action == .palette
+        let restore = palette && hasOriginal && plan.grade().isNeutral && plan.film == Cinema.stock[0] && plan["锐化"] == 0
+        let jpeg = data?.starts(with:[255,216]) ?? false
+        let jpg = Self.temp(restore && !jpeg ? "heic" : "jpg"), mov = Self.temp("mov"), live = Self.temp("mov")
+        let owner = entry.isVideo ? mov : jpg
+        let recipe = CaptureRecipe(edit:plan,still:stillTime)
+        let dir = palette && !restore ? try OriginalVault.prepare(owner,recipe:recipe) : nil
         defer { for url in [jpg,mov,live] { try? FileManager.default.removeItem(at:url) } }
-        if !entry.isVideo {
+        if restore, let bytes = data { try bytes.write(to:jpg) }
+        else if !entry.isVideo {
             try autoreleasepool {
                 let source = CIImage(cgImage:plan.repaired ?? full)
                 let out = plan.finish(plan.render(source, grade:plan.grade()), action:action)
                 try AlbumRepair.context.writeJPEGRepresentation(of:out, to:jpg, colorSpace:CGColorSpaceCreateDeviceRGB(), options:[:])
             }
         }
+        if let folder = dir, let master = data {
+            try master.write(to:folder.appendingPathComponent(jpeg ? "master.jpg" : "master.heic"),options:.atomic)
+            if jpeg {
+                let bytes = try TravelingOriginal.pack(Data(contentsOf:jpg),master:master,recipe:recipe)
+                try bytes.write(to:jpg,options:.atomic)
+            }
+        }
         var av = video
-        if entry.isLive && [.edit,.palette,.filter].contains(action) { av = try await pairedMovie(live) }
-        if let clip = av { try await exportMovie(clip, to:mov, plan:plan) }
+        if entry.isLive && [.edit,.palette,.filter,.watermark].contains(action) { av = try await pairedMovie(live) }
+        if let clip = av {
+            if restore, let source = masterMovie { try FileManager.default.copyItem(at:source,to:mov) }
+            else {
+                if let dir = dir, let source = clip as? AVURLAsset {
+                    try FileManager.default.copyItem(at:source.url,to:dir.appendingPathComponent("master.mov"))
+                }
+                try await Self.exportMovie(clip,to:mov,plan:plan,action:action)
+            }
+        }
         return try await withCheckedThrowingContinuation { continuation in
             let done: (Bool,String?,String?) -> Void = { ok, message, id in
-                if ok { continuation.resume(returning:id) }
+                if ok { OriginalVault.bind(owner,id); continuation.resume(returning:id) }
                 else { continuation.resume(throwing:PanoError.message(message ?? "无法保存，请检查相册权限。")) }
             }
             if let clip = av, entry.isLive {
-                LivePhotoSaver.saveWithID(photo:jpg, video:mov, duration:clip.duration.seconds, completion:done)
+                LivePhotoSaver.saveWithID(photo:jpg, video:mov, duration:clip.duration.seconds, still:stillTime, completion:done)
             } else {
                 PhotoSaver.saveWithID(file:entry.isVideo ? mov : jpg, isVideo:entry.isVideo, completion:done)
             }
@@ -171,6 +234,14 @@ extension DualPhotoViewer {
             defer { wait.removeFromSuperview(); view.isUserInteractionEnabled = true }
             do {
                 let media = try await AlbumMedia.load(entry, action:action)
+                if action == .apple {
+                    let file = try await StyleBridge().convert(media)
+                    PhotoSaver.save(file:file,isVideo:false) { ok,msg in
+                        try? FileManager.default.removeItem(at:file)
+                        self.panoAlert(ok ? "已另存 HEIC" : "保存失败",ok ? "请到系统「照片」打开新副本，点编辑查看风格。可用性取决于机型、系统和原图。实况只转换静帧。" : (msg ?? "请检查相册权限"))
+                    }
+                    return
+                }
                 if action == .about { panoAlert("关于",media.info.joined(separator:"\n")); return }
                 if action == .share {
                     let item: Any

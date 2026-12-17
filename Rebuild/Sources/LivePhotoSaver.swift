@@ -32,7 +32,7 @@ enum LivePhotoSaver {
     }
 
     static func save(photo: URL, video: URL, duration: Double, still stillSec: Double? = nil, completion: @escaping (Bool, String?) -> Void) {
-        saveWithID(photo: photo, video: video, duration: duration, still: stillSec) { ok, msg, _ in completion(ok, msg) }
+        saveWithID(photo: photo, video: video, duration: duration, still: stillSec, photoID:photoID) { ok, msg, _ in completion(ok, msg) }
     }
 
     /// 同上，并且把新资源在系统相册里的 localIdentifier 交回来
@@ -45,7 +45,7 @@ enum LivePhotoSaver {
     /// pretaggedID 不为空：照片和视频在生成的时候就已经写好了同一个实况标识（见 takePhoto / writeMOV），
     /// 这里什么都不用再加工，直接把两个文件交给系统相册——不排队、不解码、不重新压缩、不重封装，所以又快又稳，画质也没有二次损失。
     /// 为空（标识没写成的少数情况）：走原来的加工路线，但最多同时处理 2 张，免得连拍时内存被撑爆。
-    static func saveWithID(photo: URL, video: URL, duration: Double, still stillSec: Double? = nil, pretaggedID: String? = nil, completion: @escaping (Bool, String?, String?) -> Void) {
+    static func saveWithID(photo: URL, video: URL, duration: Double, still stillSec: Double? = nil, pretaggedID: String? = nil, photoID: String? = nil, completion: @escaping (Bool, String?, String?) -> Void) {
         if pretaggedID != nil {
             savePretagged(photo: photo, video: video) { ok, msg, id in DispatchQueue.main.async { completion(ok, msg, id) } }
             return
@@ -80,10 +80,10 @@ enum LivePhotoSaver {
         }
     }
 
-    private static func saveNow(photo: URL, video: URL, duration: Double, still stillSec: Double? = nil, completion: @escaping (Bool, String?, String?) -> Void) {
-        let id = UUID().uuidString
+    private static func saveNow(photo: URL, video: URL, duration: Double, still stillSec: Double? = nil, photoID: String? = nil, completion: @escaping (Bool, String?, String?) -> Void) {
+        let id = photoID ?? UUID().uuidString
         let dir = AppDirs.outDir
-        guard let photoOut = tagPhoto(photo, identifier: id, into: dir) else { completion(false, "照片写入标识失败", nil); return }
+        guard let photoOut = photoID == nil ? tagPhoto(photo, identifier: id, into: dir) : photo else { completion(false, "照片写入标识失败", nil); return }
         let movOut = dir.appendingPathComponent(UUID().uuidString + ".mov")
         // 静帧 = 按下快门的那一刻（网页算好的）；没有就取视频中间
         let stillAt = (stillSec != nil && stillSec! >= 0 && (duration <= 0 || stillSec! < duration)) ? stillSec! : max(0, duration / 2)

@@ -48,11 +48,27 @@ extension SettingsRegistry {
             var items: [SItem] = []
             do {
                 var opts: [SOption] = []
-                items.append(SItem(id: "uiScale", title: "界面大小", sub: "等界面大小功能完成后开放。开放后会缩放全部界面（栏、面板、设置页、相册等；取景画面本身不变），设置页自己最小只缩到 30%。", type: .slider, scope: .both, status: .soon, def: "100", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "arrow.up.left.and.arrow.down.right", min: 1, max: 200))
+                items.append(SItem(id: "glassClear", title: "透明度", sub: "", type: .slider, scope: .both, status: .live, def: "55", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "drop", min: 0, max: 100))
             }
             do {
                 var opts: [SOption] = []
-                items.append(SItem(id: "fontScale", title: "字体大小", sub: "等字体大小功能完成后开放。开放后会缩放全部界面文字，设置页里最小只缩到 30%。", type: .slider, scope: .both, status: .soon, def: "100", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "textformat.size", min: 1, max: 200))
+                items.append(SItem(id: "glassPower", title: "折射强度", sub: "", type: .slider, scope: .both, status: .live, def: "50", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "sun.max", min: 0, max: 100))
+            }
+            do {
+                var opts: [SOption] = []
+                items.append(SItem(id: "glassWidth", title: "折射宽度", sub: "", type: .slider, scope: .both, status: .live, def: "60", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "circle.dashed", min: 5, max: 100))
+            }
+            groups.append(SGroup(head: "液态玻璃", foot: "选择液态玻璃后生效。相机小控件使用画面折射，其余表面调节透光与边缘高光。", items: items))
+        }
+        do {
+            var items: [SItem] = []
+            do {
+                var opts: [SOption] = []
+                items.append(SItem(id: "uiScale", title: "界面大小", sub: "", type: .slider, scope: .both, status: .live, def: "100", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "arrow.up.left.and.arrow.down.right", min: 80, max: 115))
+            }
+            do {
+                var opts: [SOption] = []
+                items.append(SItem(id: "fontScale", title: "字体大小", sub: "", type: .slider, scope: .both, status: .live, def: "100", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "textformat.size", min: 80, max: 135))
             }
             groups.append(SGroup(head: "大小与字体", foot: "", items: items))
         }
@@ -60,7 +76,19 @@ extension SettingsRegistry {
             var items: [SItem] = []
             do {
                 var opts: [SOption] = []
-                items.append(SItem(id: "uiReset", title: "每一次打开都重置界面大小和字体大小", sub: "等界面大小和字体大小功能完成后开放。调得太大点不到设置时，重启 App 就恢复 100%", type: .toggle, scope: .both, status: .soon, def: "1", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "arrow.counterclockwise", min: 0, max: 0))
+                items.append(SItem(id: "uiReset", title: "每次启动恢复标准大小", sub: "", type: .toggle, scope: .both, status: .live, def: "0", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "arrow.counterclockwise", min: 0, max: 0))
+            }
+            do {
+                var opts: [SOption] = []
+                items.append(SItem(id: "mascotOn", title: "显示互动角色", sub: "", type: .toggle, scope: .both, status: .live, def: "1", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "face.smiling", min: 0, max: 0))
+            }
+            do {
+                var opts: [SOption] = []
+                items.append(SItem(id: "mascotBuzz", title: "点角色时振动", sub: "", type: .toggle, scope: .both, status: .live, def: "1", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "waveform", min: 0, max: 0))
+            }
+            do {
+                var opts: [SOption] = []
+                items.append(SItem(id: "mascotJump", title: "角色登场动画", sub: "", type: .toggle, scope: .both, status: .live, def: "1", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "sparkles", min: 0, max: 0))
             }
             groups.append(SGroup(head: "", foot: "", items: items))
         }
@@ -194,7 +222,7 @@ extension SettingsRegistry {
                 opts.append(SOption(v: "60", title: "60 帧", sub: "最顺滑；每帧像素会比 30 帧略小", short: "60 帧", soon: false))
                 items.append(SItem(id: "sLiveFps", title: "实况帧率", sub: "", type: .radio, scope: .single, status: .live, def: "30", options: opts, notes: [], dest: "", inline: true, reconfigure: false, icon: "speedometer", min: 0, max: 0))
             }
-            groups.append(SGroup(head: "实况帧率", foot: "只影响之后拍的实况，也决定编辑后实况视频重新生成时的帧率。已拍好的 15 帧实况无法凭空补帧。", items: items))
+            groups.append(SGroup(head: "实况帧率", foot: "实况不超过采集帧率。拍摄 60 帧实况时，拍摄规格也要选择 60 帧。高温或负载过大时可能降帧。", items: items))
         }
         do {
             var items: [SItem] = []

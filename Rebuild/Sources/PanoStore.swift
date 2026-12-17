@@ -358,7 +358,8 @@ final class PanoStore {
     }
 
     /// 读 ZIP → [(文件名, 字节)]（兼容「存储」和「deflate」；忽略目录条目）
-    static func readZip(_ zip: Data) throws -> [(String, Data)] {
+    static func readZip(_ zip: Data, limit: Int = 512000000) throws -> [(String, Data)] {
+        var budget = limit
         let n = zip.count
         guard n >= 22 else { throw PanoError.message("不是有效的 ZIP / .sphere 文件") }
         var e = -1
@@ -375,6 +376,8 @@ final class PanoStore {
         for _ in 0..<count {
             guard p + 46 <= n, u32(zip, p) == 0x02014b50 else { throw PanoError.message("文件目录损坏") }
             let method = u16(zip, p + 10), csz = u32(zip, p + 20), usz = u32(zip, p + 24)
+            budget -= max(usz,csz)
+            guard budget >= 0 else { throw PanoError.message("压缩包展开后超出大小限制") }
             let nl = u16(zip, p + 28), xl = u16(zip, p + 30), cl = u16(zip, p + 32), lo = u32(zip, p + 42)
             guard p + 46 + nl <= n else { throw PanoError.message("文件目录损坏") }
             let name = String(data: zip.subdata(in: (zip.startIndex + p + 46)..<(zip.startIndex + p + 46 + nl)), encoding: .utf8) ?? ""

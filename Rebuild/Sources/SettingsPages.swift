@@ -348,9 +348,15 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
         s.heightAnchor.constraint(equalToConstant: 34).isActive = true
         s.isUserInteractionEnabled = it.status == .live
         let id = it.id
-        s.onChange = { v in SettingsStore.set(id, String(Int(v.rounded()))) }
-        return SettingsControlRow(title: it.title, sub: SettingsRegistry.resolve(SettingsRegistry.subtitle(it)),
-                                  value: SettingsStore.get(it.id) + "%", control: s)
+        let row = SettingsControlRow(title: it.title, sub: SettingsRegistry.resolve(SettingsRegistry.subtitle(it)),
+                                     value: SettingsStore.get(it.id) + "%", control: s)
+        s.onChange = { [weak row] v in
+            let text = String(Int(v.rounded()))
+            SettingsStore.set(id,text); row?.reading?.text = text + "%"
+            if id.hasPrefix("glass") { NotificationCenter.default.post(name: .glassTuning,object:nil) }
+            (row?.window as? CameraWindow)?.scheduleScale()
+        }
+        return row
     }
 
     private func linkRow(_ it: SItem) -> UIView {

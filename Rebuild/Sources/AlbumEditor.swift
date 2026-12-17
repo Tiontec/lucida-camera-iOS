@@ -27,7 +27,7 @@ final class AlbumEditor: UIViewController {
     required init?(coder:NSCoder) { fatalError() }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }
     override var prefersStatusBarHidden: Bool { true }
-    private var isStill: Bool { media.entry.isLive && ![AlbumAction.edit,.filter,.palette].contains(action) }
+    private var isStill: Bool { media.entry.isLive && ![AlbumAction.edit,.filter,.palette,.watermark].contains(action) }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -67,8 +67,14 @@ final class AlbumEditor: UIViewController {
         }
         undoButton = button("撤销") { $0.restore(forward:false) }
         redoButton = button("重做") { $0.restore(forward:true) }
-        let reset = button("重置") { editor in
-            editor.record(); editor.plan = editor.media.initial; editor.refresh()
+        let restoreColor = action == .palette && media.hasOriginal
+        let reset = button(restoreColor ? "还原原色" : "重置") { editor in
+            editor.record(); editor.plan = editor.media.initial
+            if restoreColor {
+                editor.plan.values = ["强度":100,"浓度":100]
+                editor.plan.film = Cinema.stock[0]
+            }
+            editor.refresh()
         }
         let compare = button("按住对比") { _ in }
         compare.addAction(UIAction { [weak self] _ in
@@ -251,7 +257,7 @@ final class AlbumEditor: UIViewController {
             row([button("生成扩图",selected:true) { $0.process() },button("模型管理") { $0.albumModelManager() }])
             sliders(["扩展"])
         case .watermark:
-            choices("版式",["玻璃胶囊","白边参数条","黑边参数条","拍立得"])
+            choices("版式",["玻璃胶囊","白边参数条","黑边参数条","拍立得","胶片日期","极简角标","居中大标题","电影宽银幕","悬浮卡片","手写签名"])
             row([button("自定义文字") { $0.customTitle() },toggle("日期"),toggle("参数"),toggle("位置"),toggle("关闭")])
             choices("标识",["无标识","◉  镜头","●  圆点","◆  菱形"])
             if plan["版式"] != 0 { setting = "大小" }

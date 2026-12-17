@@ -4,6 +4,7 @@ import UIKit
 enum AlbumAction: String {
     case edit = "编辑", palette = "调色盘", filter = "滤镜影调", spatial = "空间重构"
     case about = "关于", delete = "删除", mosaic = "马赛克", watermark = "水印"
+    case apple = "苹果摄影风格 · HEIC"
     case erase = "魔法橡皮擦", expand = "扩图", share = "分享", models = "模型管理"
 }
 
@@ -31,6 +32,8 @@ final class AlbumNavBar: UIView {
         backdrop.apply(glass: DualSettings.shared.glass, flat: UIColor(white: 0.11, alpha: 0.8))
         addSubview(backdrop)
 
+        let slide = UIPanGestureRecognizer(target:self,action:#selector(slideTool(_:)))
+        addGestureRecognizer(slide)
         stack.axis = .horizontal
         stack.alignment = .center
         stack.spacing = 2
@@ -78,6 +81,24 @@ final class AlbumNavBar: UIView {
     }
 
     // MARK: - “更多”面板
+
+    private weak var sliding: AlbumNavButton?
+    @objc private func slideTool(_ gesture:UIPanGestureRecognizer) {
+        let location = gesture.location(in:stack)
+        let buttons = stack.arrangedSubviews.compactMap { $0 as? AlbumNavButton }.filter { !$0.isHidden && $0.isEnabled }
+        let hit = buttons.first { $0.frame.insetBy(dx:-1,dy:-9).contains(location) }
+        sliding?.backgroundColor = nil; sliding?.transform = .identity
+        if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+            sliding = nil
+            if gesture.state == .ended,let b = hit,b !== deleteButton { b.sendActions(for:.touchUpInside) }
+            return
+        }
+        if hit !== sliding && hit != nil { UISelectionFeedbackGenerator().selectionChanged() }
+        sliding = hit
+        hit?.layer.cornerRadius = 20
+        hit?.backgroundColor = UIColor.white.withAlphaComponent(0.24)
+        hit?.transform = CGAffineTransform(scaleX:1.12,y:1.12)
+    }
 
     private func toggleMore() { setMoreOpen(!moreOpen) }
 
@@ -132,7 +153,7 @@ final class AlbumNavBar: UIView {
             col.bottomAnchor.constraint(equalTo: bg.contentView.bottomAnchor, constant: -6),
         ])
         let items: [(String, AlbumAction)] = [
-            ("square.grid.3x3", .mosaic), ("textformat", .watermark), ("eraser", .erase),
+            ("camera.aperture", .apple), ("square.grid.3x3", .mosaic), ("textformat", .watermark), ("eraser", .erase),
             ("arrow.up.left.and.arrow.down.right", .expand), ("arrow.down.circle", .models), ("square.and.arrow.up", .share)]
         for (symbol, action) in items where !video || action == .share {
             col.addArrangedSubview(MoreRow(symbol: symbol, title: action.rawValue) { [weak self] in

@@ -7,7 +7,8 @@ import UIKit
 var dualSkinIsFish: Bool { SettingsStore.get("skin") == "fish" }
 /// 强调色：原中版黄色；大肥鱼蓝色（与 11.6.x 网页里 .skin-fish 的 --yellow:#7fb6ff 一致）
 var dualYellow: UIColor {
-    dualSkinIsFish ? UIColor(red: 0.498, green: 0.714, blue: 1.0, alpha: 1) : UIColor(red: 1, green: 0.84, blue: 0.04, alpha: 1)
+    if let color = SkinLibrary.active?.accent { return color }
+    return dualSkinIsFish ? UIColor(red: 0.498, green: 0.714, blue: 1.0, alpha: 1) : UIColor(red: 1, green: 0.84, blue: 0.04, alpha: 1)
 }
 
 // MARK: - 玻璃样式（设置 → 界面风格）
@@ -61,6 +62,7 @@ final class DualBackdrop: UIVisualEffectView {
         contentView.layer.addSublayer(refractLayer)
         rim.isHidden = true
         contentView.layer.addSublayer(rim)
+        NotificationCenter.default.addObserver(self, selector:#selector(retune), name:.glassTuning, object:nil)
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { GlassRefractHub.shared.unregister(self) }
@@ -68,7 +70,12 @@ final class DualBackdrop: UIVisualEffectView {
     /// radius < 0 = 胶囊
     var capsule = false { didSet { setNeedsLayout() } }
 
+    private var remembered: (Bool,UIColor,Bool,UIColor?)?
+    @objc private func retune() {
+        if let a = remembered { apply(glass:a.0,flat:a.1,interactive:a.2,tint:a.3) }
+    }
     func apply(glass: Bool, flat: UIColor = UIColor(white: 1, alpha: 0.12), interactive: Bool = false, tint: UIColor? = nil) {
+        remembered = (glass,flat,interactive,tint)
         refractReady = false; refractLayer.contents = nil; refractLayer.isHidden = true
         if glass && dualPanelTheme != .glass {     // 设置 → 面板样式 选了纯色：相机界面的玻璃改成深色纯色（白色面板的文字适配排在后面，这里统一用深色）
             mode = .flat; effect = nil; backgroundColor = tint ?? UIColor(white: 0.10, alpha: 0.96); rim.isHidden = true
@@ -77,14 +84,17 @@ final class DualBackdrop: UIVisualEffectView {
         if !glass {
             mode = .flat; effect = nil; backgroundColor = flat; rim.isHidden = true
             GlassRefractHub.shared.unregister(self)
-        } else if dualGlassStyle == .liquid && dualNativeGlassAvailable {
+        } else if dualGlassStyle == .liquid && dualNativeGlassAvailable && !GlassValues.custom {
             mode = .native; effect = dualGlassEffect(interactive: interactive, tint: tint); backgroundColor = nil; rim.isHidden = true
             GlassRefractHub.shared.unregister(self)
         } else if dualGlassStyle == .liquid {
             mode = .refract
             effect = UIBlurEffect(style: .systemUltraThinMaterialDark)     // 还没拿到取景画面（或控件太大）时的底
-            backgroundColor = tint ?? UIColor(white: 1, alpha: 0.05)
+            backgroundColor = tint ?? UIColor(white: 0.03, alpha: (1-GlassValues.clear)*0.56)
+            if GlassValues.clear > 0.92 { effect = nil }
             rim.isHidden = false
+            rim.opacity = Float(0.22 + 0.78*GlassValues.power)
+            refractLayer.opacity = Float(1.0 - GlassValues.clear*0.45)
             if window != nil { GlassRefractHub.shared.register(self) }
         } else {
             mode = .frosted
@@ -149,6 +159,7 @@ final class GlassRim: CAGradientLayer {
     override init(layer: Any) { super.init(layer: layer) }
     required init?(coder: NSCoder) { fatalError() }
     func update(radius: CGFloat) {
+        ring.lineWidth = 0.5 + 3 * GlassValues.width * GlassValues.power
         ring.frame = bounds
         ring.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.6, dy: 0.6), cornerRadius: max(0, radius - 0.6)).cgPath
     }
@@ -253,8 +264,8 @@ final class GlassRefractHub {
             lens.setValue(img, forKey: kCIInputImageKey)
             lens.setValue(CIVector(cgPoint: p0), forKey: "inputPoint0")
             lens.setValue(CIVector(cgPoint: p1), forKey: "inputPoint1")
-            lens.setValue(r, forKey: kCIInputRadiusKey)
-            lens.setValue(1.35, forKey: "inputRefraction")
+            lens.setValue(r * (0.28 + 1.2*GlassValues.width), forKey: kCIInputRadiusKey)
+            lens.setValue(1 + 0.7*GlassValues.power, forKey: "inputRefraction")
             if let o = lens.outputImage { img = o.clampedToExtent() }
         }
         if let cc = CIFilter(name: "CIColorControls") {                       // 玻璃比背后的画面略亮、略鲜

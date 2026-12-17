@@ -76,7 +76,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     var photoPending: Int { lock.lock(); defer { lock.unlock() }; return _photoPending }
     private let writeQueue = DispatchQueue(label: "lucida.dual.write", qos: .utility)
     /// 实况收尾用的并行队列：每张实况各自收尾、写文件，前一张慢不挡后一张
-    private let liveWriteQ = DispatchQueue(label: "lucida.dual.livewrite", qos: .utility, attributes: .concurrent)
+    private let liveWriteQ = DispatchQueue(label: "lucida.dual.livewrite", qos: .utility)
 
     /// 预览显示层（界面把它放进取景区）
     let previewLayer = AVSampleBufferDisplayLayer()
@@ -475,7 +475,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         canvas = CGSize(width: (cw / 2).rounded() * 2, height: (ch / 2).rounded() * 2)
         let pk = min(1, 1080 / max(canvas.width, canvas.height))
         pvSize = CGSize(width: ((canvas.width * pk) / 2).rounded() * 2, height: ((canvas.height * pk) / 2).rounded() * 2)
-        let lk = min(1, 720 / max(canvas.width, canvas.height))
+        let lk = min(1, 1920 / max(canvas.width, canvas.height))
         liveSize = CGSize(width: ((canvas.width * lk) / 2).rounded() * 2, height: ((canvas.height * lk) / 2).rounded() * 2)
         pvPool = makePool(pvSize); livePool = makePool(liveSize)
     }
@@ -625,7 +625,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let keepBack = self.backZoom, keepFront = self.frontZoom
             do {
                 let note = try self.configure(want, wantAudio: self.wantAudioSaved)
-                self.session.startRunning()
+                self.session.startRunning(); self.applyStabilization()
                 // 同一颗镜头换规格时保留各自的倍数
                 if (self.spec.ultraWide == old.ultraWide && self.spec.tele == old.tele) { self.backZoom = keepBack; self.frontZoom = keepFront; self.applyZoom(back: true); self.applyZoom(back: false) }
                 else { self.applyZoom(back: true) }
@@ -634,13 +634,27 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 let msg = (error as? DualError)?.message ?? error.localizedDescription
                 revert?()          // 换模式（单摄 ⇄ 双摄）失败：先把模式改回去，再按原规格重配
                 _ = try? self.configure(old, wantAudio: self.wantAudioSaved)
-                self.session.startRunning()
+                self.session.startRunning(); self.applyStabilization()
                 DispatchQueue.main.async { completion("", msg) }
             }
         }
     }
 
-    func start() { sessionQueue.async { if !self.session.isRunning { self.session.startRunning() } } }
+    func applyStabilization() {
+        sessionQueue.async {
+            for (output,device) in [(self.backOut,self.backDevice),(self.frontOut,self.frontDevice)] {
+                guard let c = output.connection(with:.video), c.isVideoStabilizationSupported,
+                      let format = device?.activeFormat else { continue }
+                let mode = Cinema.stabilizer
+                if mode == 2 && format.isVideoStabilizationModeSupported(.cinematic) {
+                    c.preferredVideoStabilizationMode = .cinematic
+                } else if mode > 0 && format.isVideoStabilizationModeSupported(.standard) {
+                    c.preferredVideoStabilizationMode = .standard
+                } else { c.preferredVideoStabilizationMode = .off }
+            }
+        }
+    }
+    func start() { applyStabilization(); sessionQueue.async { if !self.session.isRunning { self.session.startRunning() } } }
     func stop(completion: (() -> Void)? = nil) {
         sessionQueue.async {
             if self.session.isRunning { self.session.stopRunning() }
@@ -802,15 +816,14 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         else if frontDriven { wantPv = fSeq != pvFrontSeq || previewN % 4 == 0 }
         else { wantPv = previewN % 2 == 0 }
         if wantPv { pvFrontSeq = fSeq }
-        // 每一帧「合成 + 调色」只做一次，成品同时给 录像 / 取景 / 实况 用（以前三处各算一遍，调色一开就卡）
+        // 实况从采集帧独立取样，取景限帧不影响编码。
         var shown: CVPixelBuffer?
-        var shownIsPreview = false
         if wantRecord || isRecording { shown = recordFrame(pts) }
         if wantPv {
             if let s = shown { display(s, pts: pts) }
-            else { shown = renderPreview(back: pb, front: f, pts: pts); shownIsPreview = shown != nil }
+            else { shown = renderPreview(back: pb, front: f, pts: pts) }
         }
-        if shownIsPreview, let s = shown { collectLive(from: s, pts: pts) }
+        if !wantRecord && !isRecording { collectLive(from:pb,front:f,pts:pts) }
     }
 
     // MARK: - 预览
@@ -964,7 +977,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     /// base：已经算好的主画面层（只在画中画时用）；不给就从头算
-    func compose(back: CVPixelBuffer, front: CVPixelBuffer?, size: CGSize, base: CIImage? = nil) -> CIImage {
+    func compose(back: CVPixelBuffer, front: CVPixelBuffer?, size: CGSize, base: CIImage? = nil, raw: Bool = false) -> CIImage {
         let L = layout, W = size.width, H = size.height
         let bk = digitalCrop(CIImage(cvPixelBuffer: back), backDigital)
         let ft = front.map { CIImage(cvPixelBuffer: $0) }
@@ -980,11 +993,11 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 out = b
             } else {
                 var mainF = fill(mainImg, mr, H, mirror: mainMirror)
-                if !gMain.isNeutral { mainF = gMain.apply(mainF) }
+                if !raw && !gMain.isNeutral { mainF = gMain.apply(mainF) }
                 out = mainF.composited(over: bg)
             }
             var sec = fill(secImg, sr, H, mirror: secMirror)
-            if !gSec.isNeutral { sec = gSec.apply(sec) }
+            if !raw && !gSec.isNeutral { sec = gSec.apply(sec) }
             switch L.style {
             case .split:
                 out = sec.composited(over: out)
@@ -999,10 +1012,62 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let isFront = !dual && !L.backIsMain
             var one = fill(bk, CGRect(x: 0, y: 0, width: W, height: H), H, mirror: isFront && L.mirrorFront)
             let g1 = isFront ? gradeFront : gradeBack
-            if !g1.isNeutral { one = g1.apply(one) }
+            if !raw && !g1.isNeutral { one = g1.apply(one) }
             out = one.composited(over: bg)
         }
-        return out.cropped(to: CGRect(origin: .zero, size: size))
+        let image = out.cropped(to: CGRect(origin: .zero, size: size))
+        if raw { return image }
+        return Cinema.process(image,name:Cinema.choice,amount:Cinema.amount,sharpen:Cinema.sharp)
+    }
+
+    private var recipe: CaptureRecipe? {
+        let main = layout.backIsMain ? gradeBack : gradeFront
+        let second = layout.backIsMain ? gradeFront : gradeBack
+        if main.isNeutral && (!dual || second.isNeutral) && Cinema.choice == Cinema.stock[0] && !Cinema.sharp { return nil }
+        return CaptureRecipe(main,secondary:dual ? second : nil)
+    }
+    private var movieRecipe: CaptureRecipe?
+    private var seriesActive = false
+    func endSeries() { lock.lock(); seriesActive = false; lock.unlock() }
+    func beginSeries(_ url:URL, done:@escaping(Int)->Void) {
+        lock.lock(); seriesActive = true; _photoPending += 1; lock.unlock()
+        photoQueue.async {
+            var winner: (CVPixelBuffer,CVPixelBuffer?)?
+            var previous: CVPixelBuffer?
+            var top = -1, count = 0
+            for index in 0..<15 {
+                self.lock.lock()
+                let b = self.lastBack, f = self.lastFront, active = self.seriesActive
+                self.lock.unlock()
+                if index > 0 && !active { break }
+                if let back = b, back !== previous {
+                    previous = back
+                    autoreleasepool {
+                        let frame = CIImage(cvPixelBuffer:back)
+                        let scale = 256/max(frame.extent.width,frame.extent.height)
+                        let edges = frame.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
+                            .applyingFilter("CIEdges",parameters:["inputIntensity":1.5])
+                        let mean = edges.applyingFilter("CIAreaAverage",parameters:[kCIInputExtentKey:CIVector(cgRect:edges.extent)])
+                        var pixel = [UInt8](repeating:0,count:4)
+                        self.ciPhoto.render(mean,toBitmap:&pixel,rowBytes:4,bounds:CGRect(x:0,y:0,width:1,height:1),format:.RGBA8,colorSpace:self.rgb)
+                        let score = Int(pixel[0])+2*Int(pixel[1])+Int(pixel[2])
+                        if score > top { top = score; winner = (back,f) }
+                        count += 1
+                    }
+                }
+                Thread.sleep(forTimeInterval:0.085)
+            }
+            if let (b,f) = winner {
+                let snap = self.recipe
+                let image = self.compose(back:b,front:f,size:self.canvas)
+                let original = snap == nil ? image : self.compose(back:b,front:f,size:self.canvas,raw:true)
+                do { try OriginalVault.savePhoto(url,master:original,processed:image,recipe:snap,heif:false,id:nil,ci:self.ciPhoto) }
+                catch { count = 0 }
+            }
+            self.lock.lock(); self._photoPending -= 1; self.seriesActive = false; self.lock.unlock()
+            let result = count
+            DispatchQueue.main.async { done(result) }
+        }
     }
 
     func takeNight(to url: URL, completion: @escaping (Int, String?) -> Void) {
@@ -1014,12 +1079,17 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     self.lock.lock(); let b = self.lastBack, f = self.lastFront; self.lock.unlock()
                     guard let back = b, back !== previous else { return }
                     previous = back
-                    fusion.append(self.compose(back: back, front: f, size: self.canvas))
+                    fusion.append(self.compose(back:back,front:f,size:self.canvas,raw:true))
                 }
                 if fusion.count >= 6 { break }
                 Thread.sleep(forTimeInterval: 0.075)
             }
-            do { try fusion.save(to: url); completion(fusion.count, nil) }
+            do {
+                let original = try fusion.result(), snap = self.recipe
+                let result = snap.map { $0.plan.render(original,grade:$0.plan.grade()) } ?? original
+                try OriginalVault.savePhoto(url,master:original,processed:result,recipe:snap,heif:false,id:nil,ci:self.ciPhoto)
+                completion(fusion.count,nil)
+            }
             catch { completion(0, error.localizedDescription) }
         }
     }
@@ -1037,7 +1107,9 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             autoreleasepool {
             let img = self.compose(back: back, front: f, size: self.canvas)
             do {
-                try CaptureOrigin.write(img, context: self.ciPhoto, url: url, heif: heif, live: contentID)
+                let snap = self.recipe
+                let master = snap == nil ? img : self.compose(back:back,front:f,size:self.canvas,raw:true)
+                try OriginalVault.savePhoto(url,master:master,processed:img,recipe:snap,heif:heif,id:contentID,ci:self.ciPhoto)
                 completion(true, nil, contentID != nil)
             } catch { completion(false, error.localizedDescription, false) }
             self.lock.lock(); self._photoPending -= 1; let idle = self._photoPending <= 0; self.lock.unlock()
@@ -1050,6 +1122,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     func startRecording(to url: URL, audio: Bool) {
         dataQueue.async {
+            self.movieRecipe = self.recipe
             self.recURL = url; self.recordAudio = audio && self.hasAudio
             self.started = false; self.startPTS = .invalid; self.failMsg = nil
             self.wantRecord = true
@@ -1106,10 +1179,10 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         guard let back = b else { return nil }
         var out: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let dst = out else { return nil }
-        let img = compose(back: back, front: f, size: canvas)
+        let img = compose(back:back,front:f,size:canvas,raw:movieRecipe != nil)
         ci.render(img, to: dst, bounds: CGRect(origin: .zero, size: canvas), colorSpace: rgb)
         if !ad.append(dst, withPresentationTime: pts) { failMsg = writer?.error?.localizedDescription }
-        return dst
+        return movieRecipe == nil ? dst : nil
     }
 
     private func appendAudio(_ sb: CMSampleBuffer) {
@@ -1129,10 +1202,12 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             self.isRecording = false; self.started = false
             self.vIn?.markAsFinished(); self.aIn?.markAsFinished()
-            let url = self.recURL
+            let url = self.recURL, snap = self.movieRecipe
+            self.writer = nil; self.vIn = nil; self.aIn = nil; self.adaptor = nil; self.movieRecipe = nil
             w.finishWriting {
-                self.writer = nil; self.vIn = nil; self.aIn = nil; self.adaptor = nil
-                if w.status == .completed { completion(url, nil) }
+                if w.status == .completed, let file = url, let recipe = snap {
+                    OriginalVault.bake(file,owner:file,recipe:recipe,completion:completion)
+                } else if w.status == .completed { completion(url, nil) }
                 else { completion(nil, w.error?.localizedDescription ?? "录像写入失败") }
             }
         }
@@ -1152,14 +1227,14 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var liveJobs: [LiveJob] = []
     private var cachedLiveFps = 30
 
-    /// 实况开着时，持续把取景成品（合成 + 调色后、缩小到长边 720）送进那一路编码器。
-    /// 画面直接从刚画好的取景成品缩小得到，不再另外「合成 + 调色」一遍。
-    private func collectLive(from src: CVPixelBuffer, pts: CMTime) {
+    /// 所有连拍共享一路原色实况编码器，后期再按每次快门的参数合成。
+    private func collectLive(from src: CVPixelBuffer, front:CVPixelBuffer?, pts: CMTime) {
         guard liveEnabled || !liveJobs.isEmpty, !isRecording, let pool = livePool else { return }
         pvFrameN += 1
-        // 实况视频帧率：双摄固定 30；单摄按设置「实况帧率」（15 / 30 / 60）。按取景帧率隔 N 帧取一帧
-        if pvFrameN % 90 == 1 { cachedLiveFps = dual ? 30 : max(15, min(60, DualSettings.shared.sLiveFps)) }
-        let capFps = Double((actualBackFps > 30 && !fullRate) ? 30 : max(1, actualBackFps))   // 非「满帧」时取景只处理 30 帧/秒
+        if liveEnc == nil || (pvFrameN % 90 == 1 && liveJobs.isEmpty) {
+            cachedLiveFps = min(max(1,actualBackFps),dual ? 60 : max(15,min(60,DualSettings.shared.sLiveFps)))
+        }
+        let capFps = Double(max(1,actualBackFps))
         let step = max(1, Int((capFps / Double(cachedLiveFps)).rounded()))
         if pvFrameN % step != 0 { return }
         if liveEnc == nil || liveEnc!.size != liveSize || liveEnc!.fps != cachedLiveFps { liveEnc = LiveEncoder(size: liveSize, fps: cachedLiveFps) }   // 帧率变了：码率要跟着变，重建（正在等的实况仍用旧的，不受影响）
@@ -1167,8 +1242,9 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // 画面断过（录像期间 / 刚把实况打开）：旧样本接不上新画面，清掉重来
         if liveLastPTS.isValid, CMTimeGetSeconds(CMTimeSubtract(pts, liveLastPTS)) > 0.5, liveJobs.isEmpty { enc.reset() }
         var out: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let dst = out else { return }
-        let img = CIImage(cvPixelBuffer: src).transformed(by: CGAffineTransform(scaleX: liveSize.width / max(1, pvSize.width), y: liveSize.height / max(1, pvSize.height)))
+        let limit = [kCVPixelBufferPoolAllocationThresholdKey as String:8] as CFDictionary
+        guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil,pool,limit,&out) == kCVReturnSuccess, let dst = out else { return }
+        let img = compose(back:src,front:front,size:liveSize,raw:true)
         ci.render(img, to: dst, bounds: CGRect(origin: .zero, size: liveSize), colorSpace: rgb)
         enc.encode(dst, pts: pts)
         liveLastPTS = pts

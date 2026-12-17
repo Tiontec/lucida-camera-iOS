@@ -9,10 +9,11 @@ final class SettingsCard: UIView {
 
     init(glass: Bool) {
         super.init(frame: .zero)
-        layer.cornerRadius = 18; layer.cornerCurve = .continuous; clipsToBounds = true
+        layer.cornerRadius = SkinLibrary.active?.radius ?? 18; layer.cornerCurve = .continuous; clipsToBounds = true
         let back = DualBackdrop(radius: 18)
         back.translatesAutoresizingMaskIntoConstraints = false
         PanelPalette.paintSurface(back, glassAllowed: glass)
+        if let skin = SkinLibrary.active, let fill = skin.card { back.backgroundColor = fill.withAlphaComponent(skin.opacity) }
         addSubview(back)
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -112,10 +113,11 @@ final class SettingsRowView: UIControl {
 
 /// 一行里放控件在下面（分段选择 / 滑条）：标题 + 说明 + 控件
 final class SettingsControlRow: UIView {
+    weak var reading: UILabel?
     init(title: String, sub: String, value: String = "", control: UIView) {
         super.init(frame: .zero)
         let t = UILabel(); t.text = title; t.textColor = PanelPalette.text; t.font = .systemFont(ofSize: 16); t.numberOfLines = 0
-        let v = UILabel(); v.text = value; v.textColor = PanelPalette.value; v.font = .systemFont(ofSize: 15)
+        let v = UILabel(); reading = v; v.text = value; v.textColor = PanelPalette.value; v.font = .systemFont(ofSize: 15)
         v.isHidden = value.isEmpty
         v.setContentHuggingPriority(.required, for: .horizontal)
         let top = UIStackView(arrangedSubviews: [t, v]); top.axis = .horizontal; top.alignment = .firstBaseline; top.spacing = 8

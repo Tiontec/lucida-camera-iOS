@@ -305,7 +305,18 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
 
     @objc private func shootTapped() {
         if busy { return }
+        let menu = UIAlertController(title:"选择全景拍摄方案",message:"前两种方案使用陀螺仪。第三种依据画面位移估算，纹理不足时可手动推进。",preferredStyle:.actionSheet)
+        for plan in PanoramaPlan.allCases {
+            menu.addAction(UIAlertAction(title:plan.name,style:.default) { [weak self] _ in self?.startPlan(plan) })
+        }
+        menu.addAction(UIAlertAction(title:"取消",style:.cancel))
+        menu.popoverPresentationController?.sourceView = heroRow ?? view
+        present(menu,animated:true)
+    }
+
+    private func startPlan(_ plan:PanoramaPlan) {
         let vc = PanoCaptureViewController()
+        vc.plan = plan
         vc.onFinished = { [weak self] meta, warn in
             guard let self = self else { return }
             self.refresh()

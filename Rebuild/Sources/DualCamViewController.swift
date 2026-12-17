@@ -61,6 +61,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let cid = UUID().uuidString        // 实况标识：拍照和合成视频时就写进去（存相册时不用再加工）
         var actualDur = 0.0                // 实际录到的秒数（写 Live Photo 元数据用，比请求的时长更准）
         var stillDone = false, stillOK = false
+        var rendered = false
         var photoTagged = false, movTagged = false
         var liveDone = false, mov: URL?, stillAt = 0.0, err: String?
         var phase = 0                      // 0 录制中 · 1 合成保存中 · 2 完成 · 3 失败
@@ -100,19 +101,35 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     func applySkin() {
         let fish = dualSkinIsFish
         view.backgroundColor = fish ? UIColor(red: 0.024, green: 0.039, blue: 0.094, alpha: 1) : .black
-        if fish {
+        view.viewWithTag(420718)?.removeFromSuperview()
+        if let skin = SkinLibrary.active {
+            view.backgroundColor = skin.background ?? .black
+            if let image = skin.wallpaper {
+                let paper = UIImageView(image:image); paper.tag = 420718
+                paper.contentMode = .scaleAspectFill; paper.clipsToBounds = true
+                paper.frame = view.bounds; paper.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+                view.insertSubview(paper,at:0)
+            }
+        }
+        skinMasc?.removeFromSuperview(); skinMasc = nil
+        if (fish || SkinLibrary.active?.mascot != nil) && SettingsStore.bool("mascotOn") {
             if skinMasc == nil {
-                let iv = UIImageView(image: UIImage(named: "SkinMasc"))
+                let iv = UIImageView(image: SkinLibrary.active?.mascot ?? UIImage(named: "SkinMasc"))
                 iv.contentMode = .scaleAspectFit
-                iv.isUserInteractionEnabled = false
+                iv.isUserInteractionEnabled = true
+                iv.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(greetMascot(_:))))
                 iv.translatesAutoresizingMaskIntoConstraints = false
                 view.addSubview(iv)
                 NSLayoutConstraint.activate([
-                    iv.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+                    SkinLibrary.active?.right == true ? iv.trailingAnchor.constraint(equalTo:view.trailingAnchor,constant:-12) : iv.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
                     iv.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -150),
-                    iv.widthAnchor.constraint(equalToConstant: 96),
+                    iv.widthAnchor.constraint(equalToConstant: SkinLibrary.active?.size ?? 96),
                     iv.heightAnchor.constraint(equalTo: iv.widthAnchor, multiplier: 287.0 / 460.0)])
                 skinMasc = iv
+                if SettingsStore.bool("mascotJump") {
+                    iv.transform = CGAffineTransform(translationX:0,y:65); iv.alpha = 0
+                    UIView.animate(withDuration:0.58,delay:0.12,usingSpringWithDamping:0.6,initialSpringVelocity:0.2) { iv.alpha = 1; iv.transform = .identity }
+                }
             }
             skinMasc?.isHidden = false
         } else {
@@ -531,6 +548,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         shutter.backgroundColor = .white
         shutter.addTarget(self, action: #selector(shutterTapped), for: .touchUpInside)
         bottomBar.addSubview(shutterRing); bottomBar.addSubview(shutter)
+        if let mascot = skinMasc { view.bringSubviewToFront(mascot) }
+        let series = UILongPressGestureRecognizer(target:self,action:#selector(smartSeries(_:)))
+        series.minimumPressDuration = 0.38
+        shutter.addGestureRecognizer(series)
         thumb.backgroundColor = UIColor(white: 0.2, alpha: 1); thumb.layer.cornerRadius = 10; thumb.clipsToBounds = true
         thumb.imageView?.contentMode = .scaleAspectFill; thumb.setImage(UIImage(systemName: "photo.on.rectangle"), for: .normal); thumb.tintColor = .white
         thumb.addTarget(self, action: #selector(openAlbum), for: .touchUpInside)
@@ -864,6 +885,17 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         v.onOpenRatio = { [weak self] in self?.setSpecPanel(true) }
         v.onOpenFilter = { [weak self] in self?.openFilter() }
         v.onOpenPano = { [weak self] in self?.openPano() }
+        v.onStudio = { [weak self] skins in
+            guard let self = self else { return }
+            let tools = StudioPanel(style:.insetGrouped)
+            tools.skins = skins
+            tools.changed = { [weak self] in
+                self?.applySkin(); self?.applyGlass(); self?.syncButtons(); self?.engine.applyStabilization()
+            }
+            let panel = UINavigationController(rootViewController:tools)
+            panel.isModalInPresentation = true
+            self.present(panel,animated:true)
+        }
         v.onOpenPro = { [weak self] in self?.openProMode() }
         v.timerSec = st.timerSec
         v.onCycleTimer = { [weak self] in
@@ -1143,6 +1175,21 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     // MARK: - 拍摄
 
+    @objc private func smartSeries(_ recognizer: UILongPressGestureRecognizer) {
+        if recognizer.state == .began {
+            guard ready,mode == .photo,!counting,!memoryLow,!engine.isRecording,engine.photoPending == 0 else { return }
+            say("智能连拍 · 松手保留最清晰的一帧",2)
+            let url = newFile("jpg")
+            saving += 1
+            engine.beginSeries(url) { [weak self] count in
+                guard let self = self else { return }
+                self.saving -= 1
+                if count > 0 { self.store(url,isVideo:false); self.say("从 \(count) 帧选出最清晰的一张",2) }
+                else { self.say("连拍未得到可用画面") }
+            }
+        } else if [.ended,.cancelled,.failed].contains(recognizer.state) { engine.endSeries() }
+    }
+
     @objc private func shutterTapped() {
         guard ready, !reconfiguring, !flashBusy else { return }
         if counting { cancelCountdown(); return }
@@ -1240,7 +1287,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func doTakePhoto() {
         let live = st.liveOn
-        // 内存快满：只提示，不挡拍摄（挡的是上面的「上一张还没处理完」）
+        if live && (memoryLow || liveTasks.filter({ $0.phase < 2 }).count >= 6) {
+            say("实况正在处理，请稍后再拍",1.6); return
+        }
         if memoryLow { say("内存快满 慢点拍哦", 2.0) }
         // 连拍太快：上一批 4K 照片还没处理完就别再堆（堆多了摄像头缓冲被占满，画面会卡死）
         if engine.photoPending >= 2 { say("上一张还在处理，稍等一下再拍", 1.4); return }
@@ -1293,8 +1342,20 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             liveTaskEnded(t, msg: "实况失败：\(t.err ?? "")，已保存静态照片"); return
         }
         t.phase = 1; refreshLiveRows()
+        if !t.rendered, var recipe = OriginalVault.read(OriginalVault.pending(t.photo)) {
+            t.rendered = true; recipe.still = t.stillAt
+            OriginalVault.bake(mov,owner:t.photo,recipe:recipe) { [weak self] new,error in
+                DispatchQueue.main.async {
+                    t.mov = new; t.movTagged = false
+                    if error != nil { self?.say("实况调色失败，保留原色视频",3) }
+                    self?.liveTryFinish(t)
+                }
+            }
+            return
+        }
         LivePhotoSaver.saveWithID(photo: t.photo, video: mov, duration: t.actualDur > 0 ? t.actualDur : t.total, still: t.stillAt,
-                                  pretaggedID: (t.photoTagged && t.movTagged) ? t.cid : nil) { [weak self] ok, msg, id in
+                                  pretaggedID: (t.photoTagged && t.movTagged) ? t.cid : nil, photoID:t.photoTagged ? t.cid : nil) { [weak self] ok, msg, id in
+            OriginalVault.bind(t.photo,id)
             AppLog.info("实况", "第 \(t.n)：从快门到\(ok ? "存入相册" : "失败")共 \(String(format: "%.1f", Date().timeIntervalSince(t.t0))) 秒")
             guard let self = self else { return }
             self.saving -= 1
@@ -1424,12 +1485,12 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func stopRecording() {
         recTimer?.invalidate(); recTimer = nil; timerLabel.isHidden = true
         recUI = false
-        let wasStarted = engine.isRecording
+        let wasStarted = engine.isRecording; saving += 1
         engine.stopRecording { [weak self] url, err in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.layoutBottom(); self.syncTabs()
-                if let u = url { self.store(u, isVideo: true) }
+                self.saving -= 1; self.layoutBottom(); self.syncTabs()
+                if let u = url { self.store(u, isVideo: true); if err != nil { self.say("调色导出失败，已保留原色视频",3) } }
                 else if wasStarted { self.say("录像失败：\(err ?? "未知错误")") }      // 还没开始就停了：静默取消
             }
         }
@@ -1439,6 +1500,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func store(_ url: URL, isVideo: Bool) {
         saving += 1
         PhotoSaver.saveWithID(file: url, isVideo: isVideo, capture: true) { [weak self] ok, msg, id in
+            OriginalVault.bind(url,id)
             guard let self = self else { return }
             self.saving -= 1
             self.items.append(Item(kind: isVideo ? "video" : "photo", url: url, saved: ok))
@@ -1493,6 +1555,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
                     if let u = url {
                         self.saving += 1
                         PhotoSaver.saveWithID(file: u, isVideo: true, capture: true) { ok, _, id in
+                            OriginalVault.bind(u,id)
                             self.saving -= 1; self.items.append(Item(kind: "video", url: u, saved: ok)); DualLibrary.add(id); self.finish(code: nil, msg: nil)
                         }
                     } else { self.finish(code: nil, msg: nil) }
@@ -1579,4 +1642,25 @@ private final class DragLinkTarget: NSObject {
     private weak var vc: DualCamViewController?
     init(_ vc: DualCamViewController) { self.vc = vc }
     @objc func tick() { vc?.dragTick() }
+}
+
+extension DualCamViewController {
+    @objc func greetMascot(_ tap:UITapGestureRecognizer) {
+        guard let character = tap.view else { return }
+        if SettingsStore.bool("mascotBuzz") { UIImpactFeedbackGenerator(style:.light).impactOccurred() }
+        let tilt = CGFloat.random(in:-0.34...0.34)
+        UIView.animateKeyframes(withDuration:0.65,delay:0,options:.beginFromCurrentState) {
+            UIView.addKeyframe(withRelativeStartTime:0,relativeDuration:0.34) { character.transform = CGAffineTransform(translationX:0,y:-28).rotated(by:tilt).scaledBy(x:1.16,y:1.16) }
+            UIView.addKeyframe(withRelativeStartTime:0.34,relativeDuration:0.66) { character.transform = .identity }
+        }
+        for i in 0..<6 {
+            let star = UIImageView(image:UIImage(systemName:i%2 == 0 ? "heart.fill" : "sparkle"))
+            star.tintColor = i%2 == 0 ? .systemPink : dualYellow
+            character.superview?.addSubview(star); star.center = character.center
+            UIView.animate(withDuration:0.8,delay:0,options:.curveEaseOut,animations:{
+                star.center.x += CGFloat.random(in:-48...48); star.center.y -= CGFloat.random(in:36...105)
+                star.alpha = 0
+            },completion:{ _ in star.removeFromSuperview() })
+        }
+    }
 }

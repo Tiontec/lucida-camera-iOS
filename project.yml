@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.2.0"
-    CURRENT_PROJECT_VERSION: "58"
+    MARKETING_VERSION: "4.3.0"
+    CURRENT_PROJECT_VERSION: "59"
     DEVELOPMENT_TEAM: ""
     ENABLE_BITCODE: NO
 targets:
@@ -18,6 +18,10 @@ targets:
     platform: iOS
     sources:
       - path: Rebuild/Sources
+      - path: Rebuild/Resources/StyleBridge.html
+        buildPhase: resources
+      - path: LICENSES/Shalielie-MIT.txt
+        buildPhase: resources
       - path: Rebuild/Resources/Assets.xcassets
     settings:
       base:

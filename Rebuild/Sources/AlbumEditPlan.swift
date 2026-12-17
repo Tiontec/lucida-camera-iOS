@@ -9,6 +9,7 @@ struct AlbumStroke {
 }
 
 struct AlbumEditPlan {
+    var film = Cinema.stock[0]
     var values: [String: Double] = [:]
     var strokes = [AlbumStroke]()
     var selection: CGImage?
@@ -80,6 +81,9 @@ struct AlbumEditPlan {
         if !grade.isNeutral { img = grade.apply(img) }
         if self["滤镜"] != 0 && self["浓度"] < 100 {
             img = source.applyingFilter("CIDissolveTransition", parameters: ["inputTargetImage": img,"inputTime": self["浓度"]/100])
+        }
+        if film != Cinema.stock[0] || self["锐化"] > 0 {
+            img = Cinema.process(img,name:film,amount:self["电影强度"],sharpen:self["锐化"] > 0)
         }
         if self["翻转"] > 0 { img = img.oriented(.upMirrored) }
         for _ in 0..<Int(self["旋转"]) { img = img.oriented(.right) }
@@ -160,6 +164,32 @@ struct AlbumEditPlan {
         if style == 0 {
             let blur = img.clampedToExtent().applyingGaussianBlur(sigma: self["折射"]/100 * Double(h)*0.3).cropped(to:rect)
             return mark.composited(over:blur.composited(over:img)).cropped(to:e)
+        }
+        if style >= 4 {
+            let size = min(e.width/16,e.height/9) * CGFloat(self["大小"]/100)
+            let bar = min(e.height*0.16,size*1.5)
+            let line = style == 4 ? (self.date.isEmpty ? title : self.date) : title
+            let label = UIGraphicsImageRenderer(size:CGSize(width:e.width,height:bar),format:fmt).image { _ in
+                let r = CGRect(x:0,y:0,width:e.width,height:bar)
+                let p = NSMutableParagraphStyle()
+                p.alignment = [4,5,9].contains(style) ? .right : .center
+                if style == 7 { UIColor.black.setFill(); UIRectFill(r) }
+                if style == 8 { UIColor(white:0.1,alpha:0.64).setFill(); UIBezierPath(roundedRect:r.insetBy(dx:size*0.68,dy:0),cornerRadius:size/3).fill() }
+                let fontSize = min(bar*0.7, size * (style == 6 ? 1.15 : 0.58))
+                let font: UIFont
+                if style == 9 { font = UIFont(name:"SnellRoundhand-Bold",size:fontSize) ?? .italicSystemFont(ofSize:fontSize) }
+                else if style == 4 { font = .monospacedDigitSystemFont(ofSize:fontSize,weight:.medium) }
+                else { font = .boldSystemFont(ofSize:fontSize) }
+                let shadow = NSShadow(); shadow.shadowBlurRadius = 3; shadow.shadowColor = UIColor.black
+                let ink:UIColor = style == 4 ? .systemOrange : .white
+                let area = CGRect(x:size,y:(bar-font.lineHeight)/2,width:r.width-2*size,height:font.lineHeight)
+                (line as NSString).draw(in:area,withAttributes:[.font:font,.foregroundColor:ink,.paragraphStyle:p,.shadow:shadow])
+            }
+            guard let bitmap = label.cgImage else { return img }
+            let off = style == 6 ? e.midY-bar/2 : (style == 7 ? 0 : size*0.6)
+            let ink = CIImage(cgImage:bitmap).transformed(by:CGAffineTransform(translationX:0,y:off))
+            let top = CIImage(color:.black).cropped(to:CGRect(x:0,y:e.height-bar,width:e.width,height:bar))
+            return ink.composited(over:style == 7 ? top.composited(over:img) : img).cropped(to:e)
         }
         if style == 3 {
             let border = e.width*0.045

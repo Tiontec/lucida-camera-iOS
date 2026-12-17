@@ -33,12 +33,12 @@ final class NightFusion {
         }
     }
 
-    func save(to url: URL) throws {
+    func result() throws -> CIImage {
         guard let pixels = mean else { throw PanoError.message("没有可用画面") }
         let raw = CIImage(cgImage: pixels)
         let result = raw.applyingFilter("CINoiseReduction", parameters: ["inputNoiseLevel": 0.035, "inputSharpness": 0.42])
             .applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.72, "inputHighlightAmount": 0.8])
             .applyingFilter("CIExposureAdjust", parameters: ["inputEV": 0.45])
-        try CaptureOrigin.write(result.cropped(to: raw.extent), context: context, url: url, heif: false)
+        return result.cropped(to: raw.extent)
     }
 }

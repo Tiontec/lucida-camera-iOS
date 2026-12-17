@@ -23,8 +23,8 @@ enum PanelPalette {
     /// 纯色面板的底色（卡片 / 面板）
     static var surface: UIColor { isLight ? .white : UIColor(white: 0.10, alpha: 1) }
     /// 页面底色
-    static var pageBg: UIColor { isLight ? UIColor(white: 0.93, alpha: 1) : .black }
-    static var text: UIColor { isLight ? UIColor(white: 0.08, alpha: 1) : .white }
+    static var pageBg: UIColor { if let c = SkinLibrary.active?.background { return c }; return isLight ? UIColor(white: 0.93, alpha: 1) : .black }
+    static var text: UIColor { if let c = SkinLibrary.active?.ink { return c }; return isLight ? UIColor(white: 0.08, alpha: 1) : .white }
     static var sub: UIColor { isLight ? UIColor(white: 0.08, alpha: 0.60) : UIColor(white: 1, alpha: 0.50) }
     static var note: UIColor { isLight ? UIColor(white: 0.08, alpha: 0.50) : UIColor(white: 1, alpha: 0.45) }
     static var value: UIColor { isLight ? UIColor(white: 0.08, alpha: 0.55) : UIColor(white: 1, alpha: 0.55) }

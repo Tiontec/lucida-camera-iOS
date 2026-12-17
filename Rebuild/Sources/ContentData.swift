@@ -8,7 +8,14 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "4.2.0", date: "2026-12-17", group: "new", items: [
+        UpdateEntry(version: "4.3.0", date: "2026-12-17", group: "new", items: [
+            UpdateItem(title: "全景", body: "新增黄色边框空间定格、无需陀螺仪的白框分格与橙框定格，可校正定位。"),
+            UpdateItem(title: "拍摄", body: "电影影调、LUT 导入、智能锐化、运动防抖、长按快门智能选片。实况最高 1080p60，依设备和规格而定。"),
+            UpdateItem(title: "原色还原", body: "调色盘从保留的原件改色。调色 JPEG 含可提取的未调色原图，分享前请留意。视频、HEIC 及实况动态原件保存在本机。"),
+            UpdateItem(title: "相册", body: "滑动工具栏、六款新水印和实况水印。兼容 HEIC 可试用苹果摄影风格转换，系统识别情况以真机为准。"),
+            UpdateItem(title: "外观", body: "玻璃透明度、折射强度和宽度、字体和控件大小、皮肤导入与角色互动。"),
+        ]),
+        UpdateEntry(version: "4.2.0", date: "2026-12-17", group: "old", items: [
             UpdateItem(title: "照片来源", body: "新照片写入拍摄机型与澄影标记。相册根据文件名、登记记录和文件头识别旧作，给匹配的项目加橙框。"),
             UpdateItem(title: "版本更新", body: "在设置中检查最新正式版、阅读更新说明并下载未签名 IPA。支持配置国内镜像，下载后校验并保存到文件。"),
             UpdateItem(title: "360° 全景", body: "列表支持多选分享、导出和删除。镜头栏可点选或长按滑动，拍齐最后一个目标后也可撤销。"),
