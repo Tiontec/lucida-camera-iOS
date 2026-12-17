@@ -15,7 +15,179 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     private static let speedDegS = 5.0, steadyMs = 550.0
     private static let keepLong = 1280                      // 保存 / 拼接用的照片长边像素
 
-    private struct ShotData { var jpg: Data; var w: Int; var h: Int; var R: [Float]; var target: Int? }
+    private struct ShotData { var jpg: Data; var w: Int; var h: Int; var R: [Float]; var target: Int?; var name = UUID().uuidString+".jpg" }
+    struct Frame:Codable { var name:String; var r:[Float]; var target:Int? }
+    struct Draft:Codable {
+        var method:Int, lens:Int, fov:Double, lon:Double
+        var frames:[Frame]
+        var date:Date
+    }
+    static let drafts = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("SphereDrafts")
+    static let io = DispatchQueue(label:"lucida.sphere.draft",qos:.utility)
+    static func savedDrafts()->[(URL,Draft)] {
+        let dirs = (try? FileManager.default.contentsOfDirectory(at:drafts,includingPropertiesForKeys:nil)) ?? []
+        return dirs.compactMap { u -> (URL,Draft)? in
+            guard let data = try? Data(contentsOf:u.appendingPathComponent("draft.json")),
+                  let d = try? JSONDecoder().decode(Draft.self,from:data),!d.frames.isEmpty else { return nil }
+            return (u,d)
+        }.sorted { $0.1.date > $1.1.date }
+    }
+    var directory = PanoCaptureViewController.drafts.appendingPathComponent(UUID().uuidString)
+    private var restoring = false
+    private let mini = UIButton(type:.custom)
+    private let previewOps = OperationQueue()
+    private var previewID = 0
+    private func persist() {
+        mini.isHidden = shots.isEmpty
+        let list = shots,dir = directory
+        let draft = Draft(method:plan.rawValue,lens:lens,fov:fovLong,lon:lon0,
+                          frames:list.map { Frame(name:$0.name,r:$0.R,target:$0.target) },date:Date())
+        Self.io.async { [weak self] in
+            let fm = FileManager.default
+            if list.isEmpty { try? fm.removeItem(at:dir); return }
+            do {
+                try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+                let names = Set(try fm.contentsOfDirectory(atPath:dir.path))
+                for s in list where !names.contains(s.name) { try s.jpg.write(to:dir.appendingPathComponent(s.name),options:.atomic) }
+                try JSONEncoder().encode(draft).write(to:dir.appendingPathComponent("draft.json"),options:.atomic)
+                let used = Set(list.map { $0.name })
+                for n in names where n.hasSuffix(".jpg") && !used.contains(n) { try? fm.removeItem(at:dir.appendingPathComponent(n)) }
+            } catch {
+                DispatchQueue.main.async { self?.notice("草稿保存失败，请检查剩余空间") }
+            }
+        }
+        previewID += 1; let generation = previewID
+        previewOps.cancelAllOperations()
+        guard !list.isEmpty else { return }
+        let op = BlockOperation()
+        op.addExecutionBlock { [weak self,weak op] in
+            var input = [PanoShot]()
+            for s in list {
+                if op?.isCancelled != false { return }
+                autoreleasepool {
+                    guard let im = PanoStore.decode(s.jpg,maxW:128),let bytes = PanoStore.rgbaBytes(im) else { return }
+                    input.append(PanoShot(w:im.width,h:im.height,rgba:bytes,R:PanoStitcher.rotateYaw(s.R,-draft.lon)))
+                }
+            }
+            guard let result = try? PanoStitcher.stitch(input,fovLongDeg:draft.fov,outW:384,preview:true,progress:{ _,_ in op?.isCancelled == false }) else { return }
+            var rgba = result.rgba
+            for i in result.known.indices where !result.known[i] {
+                rgba[i*4] = 148; rgba[i*4+1] = 36; rgba[i*4+2] = 34
+            }
+            let image = PanoCaptureViewController.image(rgba,result.w,result.h)
+            DispatchQueue.main.async {
+                guard let self = self,self.previewID == generation else { return }
+                self.mini.setImage(image,for:.normal)
+                self.mini.accessibilityLabel = "覆盖 \(Int(result.coverage*100))%，查看或重拍"
+            }
+        }
+        previewOps.addOperation(op)
+    }
+    func resume(_ url:URL,_ draft:Draft)throws {
+        directory = url; lens = draft.lens; plan = PanoramaPlan(rawValue:draft.method) ?? .anchored
+        fovLong = draft.fov; lon0 = draft.lon
+        guide = PanoGuide(fovLong:fovLong,lon0:lon0)
+        for f in draft.frames {
+            guard !f.name.contains("/"),f.r.count == 9 else { throw PlanError("草稿损坏") }
+            let bytes = try Data(contentsOf:url.appendingPathComponent(f.name),options:.mappedIfSafe)
+            guard let size = PanoStore.bounds(bytes) else { throw PlanError("缺少原始帧") }
+            shots.append(ShotData(jpg:bytes,w:size.0,h:size.1,R:f.r,target:f.target,name:f.name))
+        }
+        restoring = true
+    }
+    func reopen(_ m:PanoMeta)throws {
+        let store = PanoStore.shared
+        let all = try PanoStore.readZip(Data(contentsOf:store.sphereURL(m.id),options:.mappedIfSafe))
+        let error = PlanError("需要澄影拍摄并保留原始帧的全景。")
+        guard let meta = PanoStore.parseManifest(all),let st = meta["stitch"] as? [String:Any],
+              let fov = st["fovLong"] as? Double,(14...140).contains(fov),
+              let index = st["lens"] as? Int,(0...2).contains(index),
+              let items = meta["originals"] as? [[String:Any]],(1...800).contains(items.count) else { throw error }
+        lens = index; plan = st["method"] as? String == "visual-grid" ? .frames : .anchored
+        fovLong = fov; lon0 = 0; guide = PanoGuide(fovLong:fov,lon0:0)
+        for item in items {
+            guard let name = item["file"] as? String,let bytes = all.first(where:{$0.0 == name})?.1,
+                  let r = item["R"] as? [NSNumber],r.count == 9,r.allSatisfy({abs($0.doubleValue) <= 1.01}),
+                  let size = PanoStore.bounds(bytes),max(size.0,size.1) <= 1280 else { throw error }
+            let rot = r.map { $0.floatValue }
+            let i = (item["target"] as? Int) ?? guide.manualTarget(rot)
+            guard i == nil || guide.captured.indices.contains(i!) else { throw error }
+            if let i = i { guide.captured[i] = true }
+            shots.append(ShotData(jpg:bytes,w:size.0,h:size.1,R:rot,target:i))
+        }
+        restoring = true
+    }
+    private func rebuildGuide() {
+        guide = PanoGuide(fovLong:fovLong,lon0:lon0)
+        if plan != .circles { space.prepare(guide,angle:fovLong,framed:plan == .frames) }
+        for s in shots {
+            if let i = s.target,guide.captured.indices.contains(i) { guide.captured[i] = true }
+            if plan != .circles { space.freeze(s.jpg,s.R,s.target) }
+        }
+        pushOverlay(); refreshUi(); persist()
+    }
+    private func alignResume() {
+        guard restoring,let first = shots.first else { return }
+        automatic = false
+        let box = UIAlertController(title:"对准第一张的中心",message:"回到原拍摄点，保持手机竖直，对准下图后继续。原全景会保留。\n\n\n\n\n\n\n\n",preferredStyle:.alert)
+        let iv = UIImageView(frame:CGRect(x:70,y:100,width:130,height:114))
+        iv.contentMode = .scaleAspectFit
+        if let cg = PanoStore.decode(first.jpg,maxW:220) { iv.image = UIImage(cgImage:cg) }
+        box.view.addSubview(iv)
+        box.addAction(UIAlertAction(title:"已对准",style:.default) { _ in
+            guard self.haveR else { self.alignResume(); return }
+            let r = self.curR
+            let shift = atan2(Double(-r[2]),Double(r[8])) - atan2(Double(-first.R[2]),Double(first.R[8]))
+            self.lon0 += shift
+            for i in self.shots.indices { self.shots[i].R = PanoStitcher.rotateYaw(self.shots[i].R,shift) }
+            self.restoring = false; self.started = true; self.setLocks(true); self.rebuildGuide()
+            self.notice("红色为缺口 · 点小图选帧重拍")
+        })
+        box.addAction(UIAlertAction(title:"返回",style:.cancel) { _ in self.dismiss(animated:true) })
+        present(box,animated:true)
+    }
+    @objc private func reviewMap() {
+        guard !busy,!shots.isEmpty else { return }
+        resetSteady()
+        let vc = UIViewController()
+        vc.modalPresentationStyle = .pageSheet
+        vc.view.backgroundColor = UIColor(white:0.07,alpha:1)
+        let scroll = UIScrollView()
+        scroll.alwaysBounceVertical = true
+        scroll.frame = vc.view.bounds; scroll.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        vc.view.addSubview(scroll)
+        let width = view.bounds.width-32
+        let map = UIImageView(image:mini.image(for:.normal))
+        map.frame = CGRect(x:16,y:22,width:width,height:width/2)
+        scroll.addSubview(map)
+        let label = UILabel(frame:CGRect(x:16,y:map.frame.maxY,width:width,height:66))
+        label.textColor = .white; label.numberOfLines = 2; label.font = .systemFont(ofSize:14)
+        label.text = "红色为缺口，返回取景后对准补拍。\\n点击缩略图可移除并重新拍摄该帧。".replacingOccurrences(of:"\\n",with:"\n")
+        scroll.addSubview(label)
+        let w = width/5
+        for (i,s) in shots.enumerated() {
+            let b = UIButton(type:.custom)
+            b.frame = CGRect(x:16+CGFloat(i%5)*w,y:label.frame.maxY+CGFloat(i/5)*w,width:w-3,height:w-3)
+            if let cg = PanoStore.decode(s.jpg,maxW:90) { b.setImage(UIImage(cgImage:cg),for:.normal) }
+            b.imageView?.contentMode = .scaleAspectFill; b.clipsToBounds = true
+            b.addAction(UIAction { [weak vc,weak self] _ in
+                guard let self = self,let vc = vc else { return }
+                let alert = UIAlertController(title:"移除第 \(i+1) 张并重拍？",message:"返回取景后可重新对准目标。",preferredStyle:.alert)
+                alert.addAction(UIAlertAction(title:"取消",style:.cancel))
+                alert.addAction(UIAlertAction(title:"移除",style:.destructive) { _ in
+                    vc.dismiss(animated:true) {
+                        self.shots.remove(at:i); self.automatic = false
+                        if self.shots.isEmpty { self.resetSequence(); self.refreshUi() }
+                        else { self.rebuildGuide() }
+                    }
+                })
+                vc.present(alert,animated:true)
+            },for:.touchUpInside)
+            scroll.addSubview(b)
+        }
+        scroll.contentSize = CGSize(width:width,height:label.frame.maxY+CGFloat((shots.count+4)/5)*w+28)
+        present(vc,animated:true)
+    }
 
     // 相机
     private let session = AVCaptureSession()
@@ -123,6 +295,11 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         view.backgroundColor = .black
         overrideUserInterfaceStyle = .dark
         buildUi()
+        previewOps.maxConcurrentOperationCount = 1; previewOps.qualityOfService = .utility
+        mini.backgroundColor = .black; mini.layer.cornerRadius = 7; mini.clipsToBounds = true
+        mini.layer.borderWidth = 1; mini.layer.borderColor = UIColor.systemYellow.cgColor
+        mini.addTarget(self,action:#selector(reviewMap),for:.touchUpInside)
+        mini.isHidden = true; view.addSubview(mini)
         refreshUi()
     }
 
@@ -153,6 +330,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         if h > H { h = H; w = H * 3 / 4 }
         stage.frame = CGRect(x: (W - w) / 2, y: (H - h) / 2, width: w, height: h)
         previewLayer?.frame = stage.bounds
+        mini.frame = CGRect(x:14,y:stage.frame.maxY-80,width:112,height:56)
         overlay.frame = stage.bounds
         if plan != .circles { space.frame = stage.bounds }
     }
@@ -490,7 +668,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         if plan == .frames { tracker.attach(to:session) }
         session.commitConfiguration()
         device = dev; input = inp
-        readFieldOfView(dev)
+        if !restoring { readFieldOfView(dev) }
         let pl = AVCaptureVideoPreviewLayer(session: session)
         pl.videoGravity = .resizeAspect
         stage.layer.insertSublayer(pl, at: 0)
@@ -507,6 +685,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             DispatchQueue.main.async {
                 guard self.viewIfLoaded?.window != nil else { return }
                 self.cameraReady = running
+                if running && self.restoring { self.alignResume() }
                 self.refreshUi()
                 if !running { self.fail("相机启动失败，请重新打开全景拍摄。") }
             }
@@ -589,7 +768,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     // MARK: - 对准与拍摄
 
     private var canShoot: Bool {
-        trackingLens == nil && haveR && cameraReady && !busy && presentedViewController == nil && !isBeingDismissed
+        !restoring && trackingLens == nil && haveR && cameraReady && !busy && presentedViewController == nil && !isBeingDismissed
     }
 
     private func resetSteady() {
@@ -707,7 +886,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             return
         }
         undoneTarget = nil
-        shots.append(s)
+        shots.append(s); persist()
         if plan != .circles { space.freeze(s.jpg,s.R,s.target) }
         if let i = s.target { guide.captured[i] = true }
         else { notice("已补拍 · 共 \(shots.count) 张，未占用目标圈") }
@@ -729,7 +908,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         guide = PanoGuide(fovLong: fovLong, lon0: 0)
         started = false
         undoneTarget = nil
-        shots.removeAll()
+        shots.removeAll(); persist()
         if plan != .circles { space.clear() }
         if plan == .frames { gridYaw = 0; gridPitch = 0; curR = PanoramaSpace.pose(yaw:0,pitch:0) }
         resetSteady()
@@ -744,7 +923,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             guide.captured[i] = false
             undoneTarget = i    // 停在刚撤销的位置时不立即自动重拍
         }
-        if shots.isEmpty { resetSequence() }
+        if shots.isEmpty { resetSequence() } else { persist() }
         refreshUi()
         notice("已撤销 · 剩余 \(shots.count) 张")
     }
@@ -753,9 +932,19 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         guard !busy else { return }
         if shots.isEmpty { dismiss(animated: true); return }
         resetSteady()
-        let a = UIAlertController(title: "放弃这次拍摄？", message: "已经拍了 \(shots.count) 张，退出后这些照片不会保留。", preferredStyle: .alert)
+        let a = UIAlertController(title: "结束本次拍摄？", message: "已经拍了 \(shots.count) 张，可保存草稿后继续。", preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "继续拍", style: .cancel))
-        a.addAction(UIAlertAction(title: "放弃", style: .destructive) { [weak self] _ in self?.dismiss(animated: true) })
+        a.addAction(UIAlertAction(title:"保存草稿并退出",style:.default) { _ in
+            let dir = self.directory
+            Self.io.async {
+                let saved = FileManager.default.fileExists(atPath:dir.appendingPathComponent("draft.json").path)
+                DispatchQueue.main.async { if saved { self.dismiss(animated:true) } else { self.notice("未能保存草稿") } }
+            }
+        })
+        a.addAction(UIAlertAction(title: "放弃", style: .destructive) { _ in
+            let dir = self.directory; Self.io.async { try? FileManager.default.removeItem(at:dir) }
+            self.dismiss(animated:true)
+        })
         present(a, animated: true)
     }
 
@@ -825,13 +1014,14 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
                 let fn = String(format: "originals/%03d.jpg", i + 1)
                 let R2 = PanoStitcher.rotateYaw(sd.R, -lon)
                 let role = sd.target.map { kinds[$0].role } ?? "manual"
-                orig.append(["file": fn, "width": sd.w, "height": sd.h, "fov": (fov * 100).rounded() / 100, "role": role,
+                orig.append(["file": fn, "width": sd.w, "height": sd.h, "fov": (fov * 100).rounded() / 100, "role": role, "target": sd.target.map { $0 as Any } ?? NSNull(),
                              "R": R2.map { (Double($0) * 1e6).rounded() / 1e6 }])
                 p.extras.append((fn, sd.jpg))
             }
             p.manifest = ["stitch": st, "originals": orig]
             setProgress(0.97, "保存…")
             meta = try PanoStore.shared.add(p)
+            let dir = directory; Self.io.async { try? FileManager.default.removeItem(at:dir) }
         } catch is PanoStitchCancelled {
             err = "CANCEL"
         } catch {
@@ -859,7 +1049,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         }
     }
 
-    private static func image(_ rgba: [UInt8], _ w: Int, _ h: Int) -> UIImage? {
+    static func image(_ rgba: [UInt8], _ w: Int, _ h: Int) -> UIImage? {
         guard let prov = CGDataProvider(data: Data(rgba) as CFData),
               let cg = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
                                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: prov, decode: nil, shouldInterpolate: true, intent: .defaultIntent)

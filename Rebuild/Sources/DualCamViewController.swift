@@ -1,5 +1,6 @@
 import UIKit
 import Photos
+import AVKit
 import AVFoundation
 import CoreMotion
 import os        // os_proc_available_memory()
@@ -19,7 +20,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private var nightBusy = false
     private var items: [Item] = []
     private var finished = false, ready = false, reconfiguring = false
-    private var saving = 0
+    private var saving = 0 { didSet { if isViewLoaded { statusChanged() } } }
     private var wantUW = false
     private var wantTele = false
     private var torchOn = false
@@ -246,6 +247,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         startSplashIfOn()
+        applyWidget()
         if panoOpened { panoOpened = false; engine.start(); syncOverlays() }
     }
 
@@ -291,6 +293,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         engine.layout.border = st.border
         engine.layout.style = st.pipStyleSplit ? .split : .pip
         buildUI()
+        setupShortcuts()
         view.insertSubview(zoomMini, aboveSubview: stage)              // 取景区不能盖住变焦小框
         engine.onPressure = { [weak self] m in self?.say(m, 3.5) }
         applyGlass()
@@ -331,7 +334,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         nc.addObserver(self, selector: #selector(interrupted(_:)), name: .AVCaptureSessionWasInterrupted, object: nil)
         nc.addObserver(self, selector: #selector(interruptionEnded(_:)), name: .AVCaptureSessionInterruptionEnded, object: nil)
     }
-    deinit { dragLink?.invalidate(); NotificationCenter.default.removeObserver(self) }
+    deinit { UIDevice.current.endGeneratingDeviceOrientationNotifications(); dragLink?.invalidate(); NotificationCenter.default.removeObserver(self) }
 
     private func requestPermissions(_ done: @escaping (Bool, Bool) -> Void) {
         func ask(_ type: AVMediaType, _ cb: @escaping (Bool) -> Void) {
@@ -352,6 +355,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func afterConfigured(_ note: String) {
         spinner.stopAnimating(); ready = true
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.6) { [weak self] in
+            guard let self = self else { return }
+            self.applyWidget(); CaptureQueue.shared.recover(self)
+        }
         engine.liveEnabled = st.liveOn && mode == .photo
         if !note.isEmpty { say(note, 4.5) }
         syncZoomRange(resetTo: nil)
@@ -440,6 +447,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         for (v, r) in [(palette, pf), (presetLabel, lf), (pageDots, df)] as [(UIView, CGRect)] {
             v.bounds = CGRect(origin: .zero, size: r.size); v.center = CGPoint(x: r.midX, y: r.midY)
         }
+        layoutShortcuts()
         spinner.center = stage.center
         layoutBottom()
     }
@@ -893,7 +901,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             self.syncZoomRange(resetTo:nil); self.syncSpecPill(); self.updateIsland()
             self.view.setNeedsLayout(); self.view.layoutIfNeeded()
             if let failure = error { done(false,"已恢复原设置。\n"+failure) }
-            else { done(true,note.isEmpty ? nil : note) }
+            else { self.undoPlan = (original,oldPro); done(true,note.isEmpty ? nil : note) }
         }
     }
 
@@ -1192,7 +1200,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     /// 双击小窗：放大 / 缩小
     @objc private func doubleTapStage(_ g: UITapGestureRecognizer) {
         let p = g.location(in: stage)
-        guard engine.dual, engine.layout.style == .pip, pipRect().contains(p) else { return }
+        guard engine.dual, engine.layout.style == .pip, pipRect().contains(p) else { swapMain(); return }
         var l = engine.layout
         l.pipW = l.pipW > 0.4 ? 0.32 : 0.55
         engine.layout = l
@@ -1224,9 +1232,178 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     // MARK: - 拍摄
 
+    private let quick = UIButton(type:.system)
+    private var undoPlan:(PlanRuntime,Data?)?
+    private var selectedFile:URL?
+    private var keyTimer:Timer?
+    private var keyHeld = false
+    private var floating:[UIButton] = []
+    private func setupShortcuts() {
+        PlanTools.preview = { [weak self] in
+            guard let buffer = self?.engine.snapshotPreview() else { return nil }
+            let image = CIImage(cvPixelBuffer:buffer)
+            let k = 320/max(image.extent.width,image.extent.height)
+            let small = image.transformed(by:CGAffineTransform(scaleX:k,y:k))
+            guard let cg = CIContext().createCGImage(small,from:small.extent) else { return nil }
+            return UIImage(cgImage:cg)
+        }
+        quick.tintColor = yellow; quick.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        quick.layer.cornerRadius = 18; quick.titleLabel?.font = .systemFont(ofSize:12,weight:.semibold)
+        quick.addTarget(self,action:#selector(shortcutMenu),for:.touchUpInside)
+        quick.accessibilityLabel = "方案与拍摄状态"
+        view.insertSubview(quick,aboveSubview:stage)
+        for dir in [UISwipeGestureRecognizer.Direction.left,.right] {
+            let swipe = UISwipeGestureRecognizer(target:self,action:#selector(shiftPlan(_:)))
+            swipe.direction = dir; quick.addGestureRecognizer(swipe)
+        }
+        for (i,symbol) in ["camera.fill","arrow.triangle.2.circlepath","circle.hexagongrid.fill","bolt.fill"].enumerated() {
+            let b = UIButton(type:.system); b.tag = i
+            b.setImage(UIImage(systemName:symbol),for:.normal)
+            b.tintColor = .white; b.backgroundColor = UIColor.black.withAlphaComponent(0.52); b.layer.cornerRadius = 22
+            b.bounds.size = CGSize(width:44,height:44)
+            b.accessibilityLabel = ["快门","切换镜头","调色盘","手电筒"][i]
+            b.addTarget(self,action:[#selector(shutterTapped),#selector(swapMain),#selector(togglePalette),#selector(toggleTorch)][i],for:.touchUpInside)
+            b.addGestureRecognizer(UIPanGestureRecognizer(target:self,action:#selector(dragShortcut(_:))))
+            b.isHidden = !UserDefaults.standard.bool(forKey:"floating.\(i)")
+            view.insertSubview(b,aboveSubview:stage); floating.append(b)
+        }
+        let nc = NotificationCenter.default
+        nc.addObserver(self,selector:#selector(statusChanged),name:CaptureQueue.changed,object:nil)
+        nc.addObserver(self,selector:#selector(statusChanged),name:UIDevice.orientationDidChangeNotification,object:nil)
+        nc.addObserver(self,selector:#selector(thermal),name:ProcessInfo.thermalStateDidChangeNotification,object:nil)
+        nc.addObserver(self,selector:#selector(cancelKey),name:UIApplication.willResignActiveNotification,object:nil)
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        if #available(iOS 17.2, *) {
+            let interaction = AVCaptureEventInteraction { [weak self] event in
+                guard let self = self else { return }
+                switch event.phase {
+                case .began:
+                    guard self.presentedViewController == nil,self.ready,self.keyTimer == nil,!self.keyHeld else { return }
+                    self.keyTimer = Timer.scheduledTimer(withTimeInterval:0.4,repeats:false) { [weak self] _ in
+                        guard let self = self,self.presentedViewController == nil,self.mode == .photo else { return }
+                        self.keyHeld = true; self.beginBurst()
+                    }
+                case .ended:
+                    let take = self.keyTimer != nil && !self.keyHeld && self.presentedViewController == nil
+                    self.cancelKey()
+                    if take { self.shutterTapped() }
+                default: self.cancelKey()
+                }
+            }
+            view.addInteraction(interaction)
+        }
+        statusChanged()
+    }
+    @objc private func cancelKey() {
+        keyTimer?.invalidate(); keyTimer = nil
+        if keyHeld { keyHeld = false; engine.endSeries() }
+    }
+    private func layoutShortcuts() {
+        quick.frame = CGRect(x:stageFrame.maxX-114,y:stageFrame.minY+9,width:106,height:36)
+        for b in floating {
+            let pos = UserDefaults.standard.array(forKey:"position.\(b.tag)") as? [Double]
+            let x = (pos?.count == 2 ? pos![0] : 0.86)
+            let y = (pos?.count == 2 ? pos![1] : 0.25+0.14*Double(b.tag))
+            b.center = CGPoint(x:stageFrame.minX+CGFloat(x)*stageFrame.width,y:stageFrame.minY+CGFloat(y)*stageFrame.height)
+        }
+    }
+    @objc private func dragShortcut(_ g:UIPanGestureRecognizer) {
+        guard let b = g.view,stageFrame.width > 44,stageFrame.height > 100 else { return }
+        let p = g.location(in:view)
+        let x = max(stageFrame.minX+22,min(stageFrame.maxX-22,p.x))
+        let y = max(stageFrame.minY+70,min(stageFrame.maxY-22,p.y))
+        b.center = CGPoint(x:x,y:y)
+        UserDefaults.standard.set([Double((x-stageFrame.minX)/stageFrame.width),Double((y-stageFrame.minY)/stageFrame.height)],forKey:"position.\(b.tag)")
+    }
+    @objc private func thermal() {
+        if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+            say("设备发热 · 已限制连拍并发，可点「方案」调整满帧策略",4)
+        }
+    }
+    @objc private func statusChanged() {
+        let waiting = CaptureQueue.shared.waiting
+        quick.setTitle(saving+waiting > 0 ? "处理 \(max(0,saving-waiting)) · 排队 \(waiting)" : "‹  方案  ›",for:.normal)
+        let o = UIDevice.current.orientation
+        let angle:CGFloat = o == .landscapeLeft ? .pi/2 : (o == .landscapeRight ? -.pi/2 : 0)
+        for b in roundBtns { b.imageView?.transform = CGAffineTransform(rotationAngle:angle) }
+        for b in floating { b.imageView?.transform = CGAffineTransform(rotationAngle:angle) }
+        readout.transform = CGAffineTransform(rotationAngle:angle)
+        timerLabel.transform = readout.transform
+        quick.titleLabel?.transform = CGAffineTransform(rotationAngle:angle == 0 ? 0 : angle).scaledBy(x:angle == 0 ? 1:0.65,y:angle == 0 ? 1:0.65)
+    }
+    func applyWidget() {
+        guard ready,let slot = PlanTools.slot,presentedViewController == nil else { return }
+        PlanTools.slot = nil
+        guard let name = UserDefaults.standard.string(forKey:"plan.slot.\(slot)"),
+              let entry = try? PlanRuntime.library.all().first(where:{ $0.file.lastPathComponent == name }) else {
+            say("在「个人方案」中为入口 \(slot) 绑定方案",3); return
+        }
+        use(entry)
+    }
+    private func use(_ item:PlanLibrary.Entry) {
+        do {
+            let runtime = try PlanRuntime.resolve(item.plan)
+            let apply = {
+                self.activatePlan(runtime) { ok,note in
+                    if ok { self.selectedFile = item.file }
+                    self.say(note ?? (ok ? item.plan.name : "未切换"),3)
+                }
+            }
+            if runtime.caveats.isEmpty { apply() }
+            else {
+                let box = UIAlertController(title:item.plan.name,message:runtime.caveats.joined(separator:"\n"),preferredStyle:.alert)
+                box.addAction(UIAlertAction(title:"取消",style:.cancel))
+                box.addAction(UIAlertAction(title:"应用",style:.default) { _ in apply() })
+                present(box,animated:true)
+            }
+        } catch { say(error.localizedDescription) }
+    }
+    @objc private func shiftPlan(_ g:UISwipeGestureRecognizer) {
+        guard let list = try? PlanRuntime.library.all(),!list.isEmpty else { say("请先到设置保存个人方案"); return }
+        let delta = g.direction == .left ? 1 : -1
+        let current = list.firstIndex { $0.file == selectedFile } ?? (delta == 1 ? -1:0)
+        use(list[(current+list.count+delta)%list.count])
+    }
+    @objc private func shortcutMenu() {
+        let cam = mainIsBack ? engine.backDevice : engine.frontDevice
+        let fov = Double(cam?.activeFormat.videoFieldOfView ?? 0)
+        let z = Double(cam?.videoZoomFactor ?? 1)
+        let focal = fov > 0 ? String(format:"约 %.0f mm（按水平视角）",18*z/tan(fov * .pi/360)) : ""
+        let s = engine.canvas
+        let specs = "当前输出 \(Int(s.width)) × \(Int(s.height)) · \(engine.actualBackFps) fps\n\(focal)\n左右滑动「方案」可切换，浮钮可拖动"
+        let box = UIAlertController(title:"拍摄控制",message:specs,preferredStyle:.actionSheet)
+        if let old = undoPlan {
+            box.addAction(UIAlertAction(title:"撤销上次应用方案",style:.default) { _ in
+                self.activatePlan(old.0) { ok,note in
+                    if ok {
+                        UserDefaults.standard.set(old.1,forKey:"lucida.pro.preset")
+                        self.undoPlan = nil; self.selectedFile = nil
+                    }
+                    self.say(note ?? (ok ? "已恢复设置":"未恢复"))
+                }
+            })
+        }
+        for item in (try? PlanRuntime.library.all()) ?? [] {
+            box.addAction(UIAlertAction(title:item.plan.name,style:.default) { _ in self.use(item) })
+        }
+        box.addAction(UIAlertAction(title:st.fullRate ? "改为发热自动降帧":"改为优先满帧",style:.default) { _ in
+            self.st.fullRate.toggle(); self.engine.fullRate = self.st.fullRate
+        })
+        for b in floating {
+            box.addAction(UIAlertAction(title:(b.isHidden ? "添加浮钮 · ":"隐藏浮钮 · ")+(b.accessibilityLabel ?? ""),style:.default) { _ in
+                b.isHidden.toggle(); UserDefaults.standard.set(!b.isHidden,forKey:"floating.\(b.tag)")
+            })
+        }
+        box.addAction(UIAlertAction(title:"取消",style:.cancel))
+        box.popoverPresentationController?.sourceView = quick
+        present(box,animated:true)
+    }
     @objc private func smartSeries(_ recognizer: UILongPressGestureRecognizer) {
-        if recognizer.state == .began {
-            guard ready,mode == .photo,!counting,!memoryLow,!engine.isRecording,engine.photoPending == 0 else { return }
+        if recognizer.state == .began { beginBurst() }
+        else if [.ended,.cancelled,.failed].contains(recognizer.state) { engine.endSeries() }
+    }
+    private func beginBurst() {
+            guard !CaptureQueue.lowSpace,!reconfiguring,ready,mode == .photo,!counting,!memoryLow,!engine.isRecording,engine.photoPending == 0 else { return }
             say("智能连拍 · 松手保留最清晰的一帧",2)
             let url = newFile("jpg")
             saving += 1
@@ -1236,7 +1413,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
                 if count > 0 { self.store(url,isVideo:false); self.say("从 \(count) 帧选出最清晰的一张",2) }
                 else { self.say("连拍未得到可用画面") }
             }
-        } else if [.ended,.cancelled,.failed].contains(recognizer.state) { engine.endSeries() }
+
     }
 
     @objc private func shutterTapped() {
@@ -1251,6 +1428,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func fireShutter() {
         guard ready, !reconfiguring, !flashBusy else { return }
+        if !engine.isRecording && !recUI && CaptureQueue.lowSpace { say("剩余空间不足 180 MB，请先清理存储"); return }
         if mode == .night {
             guard !nightBusy, engine.photoPending == 0 else { say("正在处理上一张照片"); return }
             nightBusy = true
@@ -1276,7 +1454,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func newFile(_ ext: String) -> URL {
         let f = DateFormatter(); f.dateFormat = "yyyyMMdd_HHmmss"
-        return AppDirs.outDir.appendingPathComponent("澄影双摄_\(f.string(from: Date()))_\(Int.random(in: 100...999)).\(ext)")
+        return AppDirs.outDir.appendingPathComponent("澄影双摄_\(f.string(from: Date()))_\(UUID().uuidString.prefix(8)).\(ext)")
     }
 
     // MARK: - 闪光灯
@@ -1336,12 +1514,12 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func doTakePhoto() {
         let live = st.liveOn
-        if live && (memoryLow || liveTasks.filter({ $0.phase < 2 }).count >= 6) {
+        if live && (memoryLow || liveTasks.filter({ $0.phase < 2 }).count >= CaptureQueue.capacity) {
             say("实况正在处理，请稍后再拍",1.6); return
         }
         if memoryLow { say("内存快满 慢点拍哦", 2.0) }
         // 连拍太快：上一批 4K 照片还没处理完就别再堆（堆多了摄像头缓冲被占满，画面会卡死）
-        if engine.photoPending >= 2 { say("上一张还在处理，稍等一下再拍", 1.4); return }
+        if saving >= CaptureQueue.capacity + 2 || engine.photoPending >= min(2,CaptureQueue.capacity) { say("上一张还在处理，稍等一下再拍", 1.4); return }
         let heif = st.heif && !live
         let url = newFile(heif ? "heic" : "jpg")
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -1402,8 +1580,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             }
             return
         }
-        LivePhotoSaver.saveWithID(photo: t.photo, video: mov, duration: t.actualDur > 0 ? t.actualDur : t.total, still: t.stillAt,
-                                  pretaggedID: (t.photoTagged && t.movTagged) ? t.cid : nil, photoID:t.photoTagged ? t.cid : nil) { [weak self] ok, msg, id in
+        CaptureQueue.shared.save(t.photo, pair: mov, duration: t.actualDur > 0 ? t.actualDur : t.total, still: t.stillAt,
+                                  tag: (t.photoTagged && t.movTagged) ? t.cid : nil, photoID:t.photoTagged ? t.cid : nil) { [weak self] ok, msg, id in
             OriginalVault.bind(t.photo,id)
             AppLog.info("实况", "第 \(t.n)：从快门到\(ok ? "存入相册" : "失败")共 \(String(format: "%.1f", Date().timeIntervalSince(t.t0))) 秒")
             guard let self = self else { return }
@@ -1413,7 +1591,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             self.updateThumb(t.photo)
             t.phase = ok ? 2 : 3; if !ok { t.note = msg ?? "" }
             if ok, self.liveAlsoStill { PhotoSaver.saveWithID(file: t.photo, isVideo: false, capture: true) { _, _, id in DualLibrary.add(id) } }
-            self.liveTaskEnded(t, msg: ok ? "实况照片已存入系统相册" : "实况没存进系统相册：\(msg ?? "")")
+            self.liveTaskEnded(t, msg: ok ? "实况 · "+MediaAudit.report(AVURLAsset(url:mov)) : "实况没存进系统相册：\(msg ?? "")")
         }
     }
 
@@ -1548,14 +1726,14 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func store(_ url: URL, isVideo: Bool) {
         saving += 1
-        PhotoSaver.saveWithID(file: url, isVideo: isVideo, capture: true) { [weak self] ok, msg, id in
+        CaptureQueue.shared.save(url, movie:isVideo) { [weak self] ok, msg, id in
             OriginalVault.bind(url,id)
             guard let self = self else { return }
             self.saving -= 1
             self.items.append(Item(kind: isVideo ? "video" : "photo", url: url, saved: ok))
             DualLibrary.add(id)
             self.updateThumb(url)
-            self.say(ok ? (isVideo ? "视频已存入系统相册" : "照片已存入系统相册") : "没存进系统相册：\(msg ?? "")（仍会导入澄影相册）")
+            self.say(ok ? (isVideo ? MediaAudit.report(AVURLAsset(url:url)) : "照片已存入系统相册") : "没存进系统相册：\(msg ?? "")（仍会导入澄影相册）")
         }
     }
 

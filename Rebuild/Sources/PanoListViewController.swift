@@ -284,6 +284,11 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
 
     private func itemMenu(_ m: PanoMeta, source: UIView) {
         let s = UIAlertController(title: m.name, message: nil, preferredStyle: .actionSheet)
+        if m.nShots > 0 {
+            s.addAction(UIAlertAction(title:"补拍或重拍（生成新全景）",style:.default) { _ in
+                self.startPlan(.anchored,previous:m)
+            })
+        }
         s.addAction(UIAlertAction(title: "打开", style: .default) { [weak self] _ in self?.openViewer(m) })
         s.addAction(UIAlertAction(title: "重命名", style: .default) { [weak self] _ in self?.panoRename(m) { _ in self?.refresh() } })
         s.addAction(UIAlertAction(title: "导出 / 分享", style: .default) { [weak self] _ in self?.panoExportMenu(m, source: source) })
@@ -306,6 +311,12 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
     @objc private func shootTapped() {
         if busy { return }
         let menu = UIAlertController(title:"选择全景拍摄方案",message:"前两种方案使用陀螺仪。第三种依据画面位移估算，纹理不足时可手动推进。",preferredStyle:.actionSheet)
+        for (dir,draft) in PanoCaptureViewController.savedDrafts() {
+            let date = DateFormatter.localizedString(from:draft.date,dateStyle:.short,timeStyle:.short)
+            menu.addAction(UIAlertAction(title:"续拍 · \(draft.frames.count) 张 · "+date,style:.default) { _ in
+                self.startPlan(.anchored,draft:(dir,draft))
+            })
+        }
         for plan in PanoramaPlan.allCases {
             menu.addAction(UIAlertAction(title:plan.name,style:.default) { [weak self] _ in self?.startPlan(plan) })
         }
@@ -314,9 +325,13 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
         present(menu,animated:true)
     }
 
-    private func startPlan(_ plan:PanoramaPlan) {
+    private func startPlan(_ plan:PanoramaPlan,draft:(URL,PanoCaptureViewController.Draft)? = nil,previous:PanoMeta? = nil) {
         let vc = PanoCaptureViewController()
         vc.plan = plan
+        do {
+            if let (url,d) = draft { try vc.resume(url,d) }
+            if let m = previous { try vc.reopen(m) }
+        } catch { panoAlert("无法续拍",error.localizedDescription); return }
         vc.onFinished = { [weak self] meta, warn in
             guard let self = self else { return }
             self.refresh()

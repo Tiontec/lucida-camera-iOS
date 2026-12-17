@@ -4,6 +4,12 @@ import UIKit
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
+    func application(_ application:UIApplication,open url:URL,options:[UIApplication.OpenURLOptionsKey:Any] = [:])->Bool {
+        guard url.scheme == "lucidacamera",url.host == "slot",let slot = Int(url.lastPathComponent),(1...3).contains(slot) else { return false }
+        PlanTools.slot = slot
+        (window?.rootViewController as? DualCamViewController)?.applyWidget()
+        return true
+    }
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {

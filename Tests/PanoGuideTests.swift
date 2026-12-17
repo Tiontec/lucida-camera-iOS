@@ -30,6 +30,11 @@ enum PanoGuideTests {
         }
         let error = 1.5*Double.pi/180
         let shots = [frame(0,0),frame(0.51,error),frame(1.02,-error)]
+        let first = try PanoStitcher.stitch([shots[0]],fovLongDeg:fov,outW:384,preview:true,progress:nil)
+        let next = try PanoStitcher.stitch(shots,fovLongDeg:fov,outW:384,preview:true,progress:nil)
+        precondition(!first.known[0] && first.known[96*384+192])
+        precondition(next.coverage > first.coverage && next.coverage < 1)
+        print("PASS preview distinguishes gaps and grows coverage")
         let aligned = try SphereAlignment.refine(shots,tanL,{ _,_ in })
         for i in 1...2 {
             let r = aligned[i].R

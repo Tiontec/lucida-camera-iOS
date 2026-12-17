@@ -43,7 +43,7 @@ struct PersonalPlan: Codable, Equatable {
         var valid:Bool {
             (0...3).contains(mode) && (2000...8000).contains(kelvin) && (-100...100).contains(tint) &&
             (1...200000).contains(iso) && (0.000001...1).contains(shutter) &&
-            (-8...8).contains(ev) && (0...1).contains(focus) && (0...2).contains(format)
+            (-8...8).contains(ev) && (0...1).contains(focus) && (0...3).contains(format)
         }
     }
     struct Catalog {
@@ -52,7 +52,8 @@ struct PersonalPlan: Codable, Equatable {
     var format = "lucida-ios-plan"
     var version = 1
     var name:String
-    let settings:[String:String]
+    var category:String?
+    var settings:[String:String]
     let rear:Color, front:Color
     let filter:String, film:String, filmAmount:Double, sharpen:Bool, stabilization:Int
     let tools:[String], styles:[String]
@@ -104,6 +105,7 @@ struct PersonalPlan: Codable, Equatable {
     func validate(_ catalog:Catalog) throws {
         guard format == "lucida-ios-plan",version == 1 else { throw PlanError("请选择澄影导出的 JSON 方案，或更新澄影后重试。") }
         guard try Self.checkedName(name) == name else { throw PlanError("方案名称格式不正确。") }
+        guard (category ?? "").count <= 20 else { throw PlanError("分类名称过长。") }
         guard Set(settings.keys) == Self.keys else { throw PlanError("设置项缺失或不受支持，未更改现有设置。") }
         for (key,value) in settings where !Self.accepts(key,value) {
             throw PlanError("设置「\(SettingsRegistry.item(key)?.title ?? key)」的值无效。")
@@ -128,11 +130,21 @@ struct PersonalPlan: Codable, Equatable {
         let handle = try FileHandle(forReadingFrom:file)
         defer { try? handle.close() }
         guard let data = try handle.read(upToCount:byteLimit+1),data.count == count,
-              let plan = try? JSONDecoder().decode(PersonalPlan.self,from:data) else {
+              var plan = try? JSONDecoder().decode(PersonalPlan.self,from:data) else {
             throw PlanError("无法读取方案，请检查 JSON 文件是否完整。")
         }
-        try plan.validate(catalog)
+        try plan.migrate(catalog)
         return plan
+    }
+    // Older files may lack controls introduced after the first portable schema.
+    mutating func migrate(_ catalog:Catalog) throws {
+        guard version == 1 else { throw PlanError("请升级澄影后导入此方案。") }
+        let core = Set(Self.extra.keys).union(["ratio","level","grid","glassStyle"])
+        guard core.isSubset(of:settings.keys) else { throw PlanError("方案缺少必要的拍摄参数。") }
+        for key in Self.keys.subtracting(settings.keys) {
+            settings[key] = SettingsRegistry.item(key)?.def
+        }
+        try validate(catalog)
     }
     func json() throws -> Data {
         let encoder = JSONEncoder()

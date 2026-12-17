@@ -202,7 +202,34 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
         titleGlass.showRefractionCustom(img.cgImage)
     }
 
+    private var matches:UIStackView?
+    @objc private func searchChanged(_ field:UITextField) {
+        guard let box = matches else { return }
+        box.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let query = (field.text ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        box.isHidden = query.isEmpty
+        guard !query.isEmpty else { return }
+        for section in SettingsRegistry.collections {
+            let card = SettingsCard(glass:st.glass)
+            var found = false
+            for item in section.groups.flatMap({ $0.items }) where item.status == .live {
+                guard ([section.title,item.title,item.sub] + item.options.map { $0.title }).joined().localizedCaseInsensitiveContains(query) else { continue }
+                for row in rows(for:item) { card.addRow(row); found = true }
+            }
+            if found { box.addArrangedSubview(SettingsText.subhead(section.title)); box.addArrangedSubview(card) }
+        }
+        if box.arrangedSubviews.isEmpty { box.addArrangedSubview(SettingsText.note("没有匹配的相机设置")) }
+    }
     private func buildHome() {
+        let search = UISearchTextField()
+        search.placeholder = "搜索拍摄、实况、界面设置"
+        search.heightAnchor.constraint(equalToConstant:44).isActive = true
+        search.addTarget(self,action:#selector(searchChanged(_:)),for:.editingChanged)
+        scroll.keyboardDismissMode = .onDrag
+        stack.addArrangedSubview(search); spaceAfterLast(12)
+        let matches = UIStackView(); matches.axis = .vertical; matches.spacing = 8
+        matches.isHidden = true; self.matches = matches
+        stack.addArrangedSubview(matches); spaceAfterLast(18)
         let card = SettingsCard(glass:st.glass)
         let plans = SettingsRowView(title:"个人方案",sub:"保存当前设置 · 导入或导出 JSON",accessory:chevron())
         plans.onTap = { [weak self] in

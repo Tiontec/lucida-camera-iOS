@@ -38,20 +38,23 @@ extension UIViewController {
     func panoExportMenu(_ m: PanoMeta, source: UIView?) {
         let s = UIAlertController(title: "导出「\(m.name)」", message: nil, preferredStyle: .actionSheet)
         s.addAction(UIAlertAction(title: "导出 .sphere 文件（推荐）", style: .default) { [weak self] _ in self?.panoExport(m, sphere: true, source: source) })
-        s.addAction(UIAlertAction(title: "只导出全景图 JPG（2:1）", style: .default) { [weak self] _ in self?.panoExport(m, sphere: false, source: source) })
+        for (name,mode) in [("小行星 JPG",SphereOutput.Mode.planet),("淡化三脚架与底部遮挡",.patch),("自动校正地平线",.level)] {
+            s.addAction(UIAlertAction(title:name,style:.default) { _ in self.panoExport(m,sphere:false,source:source,mode:mode) })
+        }
+        s.addAction(UIAlertAction(title: "全景 JPG（含 GPano 元数据）", style: .default) { [weak self] _ in self?.panoExport(m, sphere: false, source: source) })
         s.addAction(UIAlertAction(title: "取消", style: .cancel))
         panoAnchor(s, source)
         present(s, animated: true)
     }
 
     /// 生成文件 → 系统分享面板（存到「文件」、AirDrop、发给别人都在里面）；真的分享 / 保存成功后才标记「已导出」
-    func panoExport(_ m: PanoMeta, sphere: Bool, source: UIView?) {
+    func panoExport(_ m: PanoMeta, sphere: Bool, source: UIView?, mode:SphereOutput.Mode = .normal) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var url: URL? = nil, err: String? = nil
             do {
                 let data: Data, ext: String
                 if sphere { data = try PanoStore.shared.buildExport(m.id); ext = "sphere" }
-                else { let r = try PanoStore.shared.readPanorama(m.id); data = r.0; ext = r.1 }
+                else { let r = try PanoStore.shared.readPanorama(m.id); data = try SphereOutput.render(r.0,mode:mode); ext = "jpg" }
                 let u = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(PanoStore.safeFile(m.name) + "." + ext)
                 try? FileManager.default.removeItem(at: u)
                 try data.write(to: u, options: .atomic)

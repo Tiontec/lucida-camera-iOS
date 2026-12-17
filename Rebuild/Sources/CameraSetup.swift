@@ -101,6 +101,38 @@ final class CameraSetup: UIViewController {
         let row = UIStackView(arrangedSubviews:[label(title,.body),sw]); row.alignment = .center
         page.addArrangedSubview(row)
     }
+    private let sample = UIImageView()
+    private func updateSample() {
+        let size = CGSize(width:304,height:148)
+        sample.image = UIGraphicsImageRenderer(size:size).image { ctx in
+            let w:CGFloat = [73.125,97.5,130][ratio]
+            let f = CGRect(x:(304-w)/2,y:9,width:w,height:130)
+            let c = ctx.cgContext
+            c.saveGState(); c.clip(to:f)
+            let colors = [UIColor.systemIndigo.cgColor,UIColor.systemOrange.cgColor] as CFArray
+            if let grad = CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(),colors:colors,locations:nil) {
+                c.drawLinearGradient(grad,start:.zero,end:CGPoint(x:0,y:135),options:[])
+            }
+            UIColor.systemYellow.setFill(); c.fillEllipse(in:CGRect(x:155,y:51,width:26,height:26))
+            UIColor(white:0.08,alpha:0.84).setFill()
+            c.move(to:CGPoint(x:70,y:60)); c.addLine(to:CGPoint(x:160,y:123))
+            c.addLine(to:CGPoint(x:230,y:66)); c.addLine(to:CGPoint(x:230,y:150))
+            c.addLine(to:CGPoint(x:70,y:150)); c.closePath(); c.fillPath()
+            if grid {
+                c.setStrokeColor(UIColor.white.withAlphaComponent(0.6).cgColor); c.setLineWidth(0.6)
+                for t:CGFloat in [1.0/3.0,2.0/3.0] {
+                    c.move(to:CGPoint(x:f.minX+w*t,y:f.minY)); c.addLine(to:CGPoint(x:f.minX+w*t,y:f.maxY))
+                    c.move(to:CGPoint(x:f.minX,y:f.minY+f.height*t)); c.addLine(to:CGPoint(x:f.maxX,y:f.minY+f.height*t))
+                }
+                c.strokePath()
+            }
+            if level { UIColor.systemYellow.setFill(); c.fill(CGRect(x:131,y:73,width:42,height:2)) }
+            if live { UIColor.systemYellow.setStroke(); c.strokeEllipse(in:CGRect(x:f.minX+6,y:15,width:11,height:11)) }
+            c.restoreGState()
+            let text = ratios[ratio]+"  "+(format == 1 ? "HEIF":"JPEG")
+            (text as NSString).draw(at:CGPoint(x:4,y:67),withAttributes:[.font:UIFont.systemFont(ofSize:12),.foregroundColor:UIColor.white])
+        }
+    }
     private func render(keepPosition:Bool = false) {
         page.arrangedSubviews.forEach { $0.removeFromSuperview() }
         back.isEnabled = step > 0; back.alpha = step == 0 ? 0 : 1
@@ -125,11 +157,14 @@ final class CameraSetup: UIViewController {
             page.addArrangedSubview(load)
             page.addArrangedSubview(label("设备不支持所选规格时会自动降档。跳过将使用默认设置。",.footnote,.secondaryLabel))
         } else if step == 1 {
-            segmented("画幅",ratios,ratio) { [weak self] in self?.ratio = $0 }
-            segmented("静态照片格式",["JPEG","HEIF"],format) { [weak self] in self?.format = $0 }
-            toggle("取景网格线",grid) { [weak self] in self?.grid = $0 }
-            toggle("水平仪",level) { [weak self] in self?.level = $0 }
-            toggle("实况照片",live) { [weak self] in self?.live = $0 }
+            sample.contentMode = .scaleAspectFit; sample.accessibilityLabel = "取景效果示意"
+            sample.heightAnchor.constraint(equalToConstant:148).isActive = true
+            page.addArrangedSubview(sample); updateSample()
+            segmented("画幅",ratios,ratio) { [weak self] in self?.ratio = $0; self?.updateSample() }
+            segmented("静态照片格式",["JPEG","HEIF"],format) { [weak self] in self?.format = $0; self?.updateSample() }
+            toggle("取景网格线",grid) { [weak self] in self?.grid = $0; self?.updateSample() }
+            toggle("水平仪",level) { [weak self] in self?.level = $0; self?.updateSample() }
+            toggle("实况照片",live) { [weak self] in self?.live = $0; self?.updateSample() }
             page.addArrangedSubview(label("JPEG 兼容性更好，HEIF 更省空间。实况会额外记录短视频和声音。",.footnote,.secondaryLabel))
         } else {
             let names = ["液态玻璃","毛玻璃","简洁深色"]

@@ -19,7 +19,7 @@ struct PlanRuntime {
         return lines
     }
 
-    private static func digest(_ file:URL)->String? {
+    static func digest(_ file:URL)->String? {
         guard let size = try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize, size > 0, size <= 6_000_000,
               let data = try? Data(contentsOf:file,options:.mappedIfSafe) else { return nil }
         return SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined()

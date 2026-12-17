@@ -12,6 +12,8 @@ final class AlbumEditor: UIViewController {
     private var setting = "曝光"
     private var selectedBrush = 0
     private var generation = 0
+    private let originalView = UIImageView()
+    private let divider = UIView()
     private var comparing = false
     private let previews = OperationQueue()
     private var undoButton: UIButton!, redoButton: UIButton!
@@ -46,7 +48,8 @@ final class AlbumEditor: UIViewController {
         let title = label(action.rawValue, size:17)
         let cancel = button("取消") { $0.dismiss(animated:true) }
         let save = button("另存", selected:true) { $0.saveCopy() }
-        let top = UIStackView(arrangedSubviews:[cancel,title,save])
+        let more = button("更多") { $0.editOptions() }
+        let top = UIStackView(arrangedSubviews:[cancel,title,more,save])
         cancel.widthAnchor.constraint(equalTo:save.widthAnchor).isActive = true
         top.heightAnchor.constraint(equalToConstant:42).isActive = true
         body.addArrangedSubview(top)
@@ -55,6 +58,15 @@ final class AlbumEditor: UIViewController {
         canvas.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)
         canvas.setContentHuggingPriority(.defaultLow, for:.vertical)
         body.addArrangedSubview(canvas)
+        canvas.isUserInteractionEnabled = true
+        originalView.contentMode = .scaleAspectFit
+        originalView.isHidden = true; originalView.clipsToBounds = true
+        divider.backgroundColor = .systemYellow; divider.isHidden = true
+        canvas.addSubview(originalView); canvas.addSubview(divider)
+        if action != .erase && action != .mosaic {
+            canvas.addGestureRecognizer(UIPanGestureRecognizer(target:self,action:#selector(splitComparison(_:))))
+            canvas.addGestureRecognizer(UILongPressGestureRecognizer(target:self,action:#selector(holdOriginal(_:))))
+        }
         if action == .erase || action == .mosaic {
             canvas.isUserInteractionEnabled = true
             let paint = UILongPressGestureRecognizer(target:self, action:#selector(draw(_:)))
@@ -283,6 +295,53 @@ final class AlbumEditor: UIViewController {
         box.addAction(UIAlertAction(title:"完成",style:.default) { [weak box] _ in
             self.record(); self.plan.text = box?.textFields?.first?.text ?? ""; self.render()
         })
+        present(box,animated:true)
+    }
+
+    @objc private func holdOriginal(_ gesture:UILongPressGestureRecognizer) {
+        if gesture.state == .began {
+            comparing = true; canvas.image = UIImage(cgImage:media.preview)
+        } else if gesture.state != .changed { comparing = false; render() }
+    }
+    @objc private func splitComparison(_ g:UIPanGestureRecognizer) {
+        guard g.state == .began || g.state == .changed else {
+            originalView.isHidden = true; divider.isHidden = true; return
+        }
+        let x = min(canvas.bounds.width,max(0,g.location(in:canvas).x))
+        originalView.frame = canvas.bounds; originalView.image = UIImage(cgImage:media.preview)
+        let layer = CAShapeLayer()
+        layer.path = UIBezierPath(rect:CGRect(x:0,y:0,width:x,height:canvas.bounds.height)).cgPath
+        originalView.layer.mask = layer
+        originalView.isHidden = false; divider.isHidden = false
+        divider.frame = CGRect(x:x,y:0,width:2,height:canvas.bounds.height)
+    }
+    private func editOptions() {
+        let box = UIAlertController(title:"编辑工具",message:"长按查看原片，横向拖动可分屏对比。画笔工具请使用按住对比。",preferredStyle:.actionSheet)
+        box.addAction(UIAlertAction(title:"复制当前调色配方",style:.default) { _ in
+            ColorCopy.current = ColorCopy(self.plan)
+            self.panoAlert("已复制","在相册多选后可批量套用，也可在另一张的调色盘中粘贴。")
+        })
+        if let color = ColorCopy.current {
+            box.addAction(UIAlertAction(title:"粘贴调色配方",style:.default) { _ in
+                self.record(); color.paste(&self.plan); self.refresh()
+            })
+        }
+        if media.entry.isLive {
+            box.addAction(UIAlertAction(title:"原实况 · 封面、裁剪与静音",style:.default) { _ in
+                self.busy(true)
+                Task {
+                    defer { self.busy(false) }
+                    let file = AlbumMedia.temp("mov")
+                    do {
+                        var source = self.media; source.masterMovie = nil
+                        let clip = try await source.pairedMovie(file)
+                        guard clip.duration.seconds.isFinite,clip.duration.seconds > 0.1 else { throw PlanError("无法读取视频时长") }
+                        self.present(MotionTrim(asset:clip,file:file),animated:true)
+                    } catch { try? FileManager.default.removeItem(at:file); self.panoAlert("实况读取失败",error.localizedDescription) }
+                }
+            })
+        }
+        box.addAction(UIAlertAction(title:"取消",style:.cancel)); box.popoverPresentationController?.sourceView = canvas
         present(box,animated:true)
     }
 

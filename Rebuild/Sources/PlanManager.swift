@@ -6,6 +6,58 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
     var onboarding = false
     private let library = PlanRuntime.library
     private var items = [PlanLibrary.Entry]()
+    private var group:String?
+    @objc private func groups() {
+        let menu = UIAlertController(title:"筛选方案",message:nil,preferredStyle:.actionSheet)
+        for name in ["全部"] + PlanTools.categories {
+            menu.addAction(UIAlertAction(title:name,style:.default) { _ in
+                self.group = name == "全部" ? nil : name; self.reloadPlans()
+            })
+        }
+        menu.addAction(UIAlertAction(title:"取消",style:.cancel))
+        menu.popoverPresentationController?.barButtonItem = navigationItem.leftBarButtonItem
+        present(menu,animated:true)
+    }
+    private func organize(_ item:PlanLibrary.Entry) {
+        let menu = UIAlertController(title:item.plan.name,message:"选择分类，或绑定桌面和锁屏小组件",preferredStyle:.actionSheet)
+        for name in PlanTools.categories {
+            menu.addAction(UIAlertAction(title:name,style:.default) { _ in
+                var plan = item.plan; plan.category = name
+                do { try self.library.save(plan,replacing:item); self.group = nil; self.reloadPlans() }
+                catch { self.panoAlert("分类失败",error.localizedDescription) }
+            })
+        }
+        for i in 1...3 {
+            menu.addAction(UIAlertAction(title:"绑定快捷入口 "+String(i),style:.default) { _ in
+                UserDefaults.standard.set(item.file.lastPathComponent,forKey:"plan.slot."+String(i))
+                self.panoAlert("已绑定","添加澄影小组件后点入口 "+String(i)+" 即可启动本方案。")
+            })
+        }
+        menu.addAction(UIAlertAction(title:"取消",style:.cancel))
+        menu.popoverPresentationController?.sourceView = view
+        present(menu,animated:true)
+    }
+    private func importURL(_ file:URL) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let pack = try await Task.detached { try PlanTools.read(file) }.value
+                var plan = pack.plan
+                plan.name = try library.importedName(plan.name)
+                group = nil
+                if pack.lut == nil && pack.skin == nil { preview(plan,importing:true); return }
+                let candidate = plan
+                let box = UIAlertController(title:"安装配套素材？",message:candidate.summary+"\n将导入包内的皮肤或 LUT 到本机，再预览方案。",preferredStyle:.alert)
+                box.addAction(UIAlertAction(title:"取消",style:.cancel))
+                box.addAction(UIAlertAction(title:"导入素材",style:.default) { _ in
+                    do { try pack.install(); self.preview(candidate,importing:true) }
+                    catch { self.panoAlert("导入失败",error.localizedDescription) }
+                })
+                present(box,animated:true)
+            } catch { panoAlert("导入失败",error.localizedDescription) }
+        }
+    }
     private var exportFolder:URL?
     private var busy = false {
         didSet {
@@ -23,11 +75,12 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
         navigationController?.navigationBar.prefersLargeTitles = true
         navigationController?.view.tintColor = .systemYellow
         navigationController?.overrideUserInterfaceStyle = .dark
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title:"分类",style:.plain,target:self,action:#selector(groups))
         reloadPlans()
     }
     @objc private func finish() { dismiss(animated:true) }
     private func reloadPlans() {
-        do { items = try library.all(); tableView.reloadData() }
+        do { items = try library.all().filter { group == nil || ($0.plan.category ?? "其他") == group }; title = group ?? "个人方案"; tableView.reloadData() }
         catch { DispatchQueue.main.async { self.panoAlert("无法读取方案",error.localizedDescription) } }
     }
     override func numberOfSections(in tableView:UITableView)->Int { 2 }
@@ -53,8 +106,12 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
             cfg.image = UIImage(systemName:["plus.circle.fill","square.and.arrow.down","square.and.arrow.up"][i])
         } else {
             let plan = items[path.row].plan
-            cfg.text = plan.name; cfg.secondaryText = plan.summary
+            cfg.text = plan.name; cfg.secondaryText = (plan.category ?? "其他")+" · "+plan.summary
             cfg.image = UIImage(systemName:"slider.horizontal.3")
+            if let img = UIImage(contentsOfFile:PlanTools.cover(items[path.row]).path) {
+                cfg.image = img; cfg.imageProperties.maximumSize = CGSize(width:50,height:62)
+                cfg.imageProperties.cornerRadius = 8
+            }
             cell.accessoryType = .disclosureIndicator
         }
         cell.contentConfiguration = cfg
@@ -78,13 +135,28 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
         let item = items[path.row]
         let menu = UIAlertController(title:item.plan.name,message:item.plan.summary,preferredStyle:.actionSheet)
         menu.addAction(UIAlertAction(title:"应用方案",style:.default) { [weak self] _ in self?.preview(item.plan,importing:false) })
+        menu.addAction(UIAlertAction(title:"分类与桌面快捷入口",style:.default) { _ in self.organize(item) })
+        if !onboarding {
+            menu.addAction(UIAlertAction(title:"用当前取景作封面（仅本机）",style:.default) { _ in
+                do {
+                    guard let bytes = PlanTools.preview?()?.jpegData(compressionQuality:0.8) else { throw PlanError("没有可用的取景画面。") }
+                    try bytes.write(to:PlanTools.cover(item),options:.atomic); self.reloadPlans()
+                } catch { self.panoAlert("无法更新封面",error.localizedDescription) }
+            })
+        }
+        menu.addAction(UIAlertAction(title:"分享配方卡片和 JSON",style:.default) { _ in PlanTools.share(item,self) })
+        menu.addAction(UIAlertAction(title:"导出完整包（含皮肤和 LUT）",style:.default) { _ in
+            do { try self.export(item.plan,packed:true) } catch { self.panoAlert("导出失败",error.localizedDescription) }
+        })
         menu.addAction(UIAlertAction(title:"导出 JSON",style:.default) { [weak self] _ in
             do { try self?.export(item.plan) } catch { self?.panoAlert("导出失败",error.localizedDescription) }
         })
         if !onboarding {
             menu.addAction(UIAlertAction(title:"用当前设置更新方案",style:.default) { [weak self] _ in
                 self?.confirm("更新「\(item.plan.name)」？","会用当前设置替换此方案的内容。","更新") {
-                    try self?.library.save(PlanRuntime.snapshot(item.plan.name).plan,replacing:item)
+                    var update = try PlanRuntime.snapshot(item.plan.name).plan
+                    update.category = item.plan.category
+                    try self?.library.save(update,replacing:item)
                 }
             })
         }
@@ -92,6 +164,7 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
         menu.addAction(UIAlertAction(title:"删除",style:.destructive) { [weak self] _ in
             self?.confirm("删除「\(item.plan.name)」？","不会改变正在使用的设置或已导出的文件。","删除") {
                 try FileManager.default.removeItem(at:item.file)
+                try? FileManager.default.removeItem(at:PlanTools.cover(item))
             }
         })
         menu.addAction(UIAlertAction(title:"取消",style:.cancel))
@@ -159,12 +232,12 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
         }
     }
 
-    private func export(_ plan:PersonalPlan) throws {
+    private func export(_ plan:PersonalPlan,packed:Bool = false) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         let safe = plan.name.components(separatedBy:CharacterSet(charactersIn:"/\\:")).joined(separator:"-")
-        let file = folder.appendingPathComponent("Lucida-"+safe+".json")
-        try plan.json().write(to:file,options:.atomic)
+        let file = folder.appendingPathComponent("Lucida-"+safe+(packed ? ".pack.json":".json"))
+        try (packed ? PlanTools.pack(plan) : plan.json()).write(to:file,options:.atomic)
         exportFolder = folder
         let picker = UIDocumentPickerViewController(forExporting:[file],asCopy:true)
         picker.delegate = self; present(picker,animated:true)
@@ -176,10 +249,6 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
     func documentPicker(_ controller:UIDocumentPickerViewController,didPickDocumentsAt urls:[URL]) {
         if exportFolder != nil { clearExport(); return }
         guard let file = urls.first else { return }
-        do {
-            var plan = try PersonalPlan.read(file,catalog:library.catalog)
-            plan.name = try library.importedName(plan.name)
-            preview(plan,importing:true)
-        } catch { panoAlert("导入失败",error.localizedDescription) }
+        importURL(file)
     }
 }

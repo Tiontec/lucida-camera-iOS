@@ -8,7 +8,14 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "4.4.0", date: "2026-12-18", group: "new", items: [
+        UpdateEntry(version: "5.0.0", date: "2026-12-18", group: "new", items: [
+            UpdateItem(title: "个人方案", body: "分类、取景封面、配方卡片、完整包、滑动切换、撤销与桌面和锁屏入口。"),
+            UpdateItem(title: "相机", body: "搜索设置、浮动按钮、硬件快门、存储提醒、保存进度与中断恢复。"),
+            UpdateItem(title: "专业模式", body: "兼容设备支持 ProRAW，新增焦点包围、柔水和光轨合成。"),
+            UpdateItem(title: "全景", body: "红色缺口预览、断点续拍、补拍、GPano、小行星及地平线校正。"),
+            UpdateItem(title: "相册", body: "分屏对比、配方提取和批量调色、实况选帧、裁剪和静音。"),
+        ]),
+        UpdateEntry(version: "4.4.0", date: "2026-12-18", group: "old", items: [
             UpdateItem(title: "首次使用", body: "三步选择拍摄规格、取景辅助和界面风格。可随时跳过，也可直接导入 JSON 恢复方案。覆盖升级不重复引导。"),
             UpdateItem(title: "个人方案", body: "在设置首页保存、切换、更新、重命名或删除多套方案，支持前后摄调色和专业预设。"),
             UpdateItem(title: "导入与导出", body: "用「文件」保存或读取 JSON，支持导入预览、同名另存和参数校验。自定义 LUT 与皮肤需另行导入。"),

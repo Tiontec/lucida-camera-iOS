@@ -141,7 +141,7 @@ enum PanoStitcher {
     }
 
     /// 拼接。fovLongDeg = 照片长边视角（度）；outW = 输出宽度（高度 = 宽度 / 2）。progress 返回 false = 取消（抛出 PanoStitchCancelled）
-    static func stitch(_ input: [PanoShot], fovLongDeg: Double, outW: Int, progress: ((Float, String) -> Bool)?) throws -> PanoStitchResult {
+    static func stitch(_ input: [PanoShot], fovLongDeg: Double, outW: Int, preview:Bool = false, progress: ((Float, String) -> Bool)?) throws -> PanoStitchResult {
         let n = input.count, outH = outW / 2
         if n == 0 { throw PanoError.message("没有照片") }
         let tanL = tan(fovLongDeg * Double.pi / 360)
@@ -150,9 +150,9 @@ enum PanoStitcher {
         }
         try check(0.02, "准备拼接…")
 
-        let shots = try SphereAlignment.refine(input,tanL,check)
+        let shots = try preview ? input : SphereAlignment.refine(input,tanL,check)
         // 1) 曝光 / 白平衡增益（低分辨率）
-        let gains = try solveGains(shots, tanL, check)
+        let gains = try preview ? [Float](repeating:1,count:n*3) : solveGains(shots, tanL, check)
 
         // 2) 按条带投影并融合
         let T = Tables(outW, outH)
@@ -220,7 +220,7 @@ enum PanoStitcher {
 
         // 3) 补洞
         try check(0.9, "填补空缺…")
-        fillHoles(&out, known, outW, outH, knownCount)
+        if !preview { fillHoles(&out, known, outW, outH, knownCount) }
         for p in 0..<(outW * outH) { out[p * 4 + 3] = 255 }
         try check(1, "完成")
 

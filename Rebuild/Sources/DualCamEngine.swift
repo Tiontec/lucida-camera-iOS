@@ -401,6 +401,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         try d.lockForConfiguration()
         defer { d.unlockForConfiguration() }
         d.activeFormat = f
+        if d.isGeometricDistortionCorrectionSupported { d.isGeometricDistortionCorrectionEnabled = true }
         let t = CMTime(value: 1, timescale: CMTimeScale(fps))
         d.activeVideoMinFrameDuration = t
         d.activeVideoMaxFrameDuration = t
@@ -1116,6 +1117,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 let snap = self.recipe
                 let master = snap == nil ? img : self.compose(back:back,front:f,size:self.canvas,raw:true)
                 try OriginalVault.savePhoto(url,master:master,processed:img,recipe:snap,heif:heif,id:contentID,ci:self.ciPhoto)
+                LensInfo.record(self.layout.backIsMain ? self.backDevice : self.frontDevice,to:url)
                 completion(true, nil, contentID != nil)
             } catch { completion(false, error.localizedDescription, false) }
             self.lock.lock(); self._photoPending -= 1; let idle = self._photoPending <= 0; self.lock.unlock()

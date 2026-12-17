@@ -106,6 +106,7 @@ struct AlbumMedia {
         plan.position = position
         if let date = date { plan.date = DateFormatter.localizedString(from:date, dateStyle:.medium, timeStyle:.short) }
         var lines = [filename, entry.isVideo ? "视频" : (entry.isLive ? "实况照片" : "照片"), plan.date]
+        if let lens = LensInfo.read(entry.id) { lines.append("\(lens.name) · 约 \(lens.mm) mm（按水平视角估算）") }
         if let av = video { lines.append(String(format:"%.2f 秒", av.duration.seconds)) }
         if let bytes = data {
             lines.append(ByteCountFormatter.string(fromByteCount: Int64(bytes.count), countStyle: .file))
@@ -195,7 +196,7 @@ struct AlbumMedia {
         FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
     }
 
-    private func pairedMovie(_ url: URL) async throws -> AVAsset {
+    func pairedMovie(_ url: URL) async throws -> AVAsset {
         if let url = masterMovie { return AVURLAsset(url:url) }
         guard case .asset(let asset) = entry,
               let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .pairedVideo }) else {

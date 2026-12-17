@@ -8,14 +8,17 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.4.0"
-    CURRENT_PROJECT_VERSION: "61"
+    MARKETING_VERSION: "5.0.0"
+    CURRENT_PROJECT_VERSION: "62"
     DEVELOPMENT_TEAM: ""
     ENABLE_BITCODE: NO
 targets:
   LucidaRebuild:
     type: application
     platform: iOS
+    dependencies:
+      - target: LucidaWidget
+        embed: true
     sources:
       - path: Rebuild/Sources
       - path: Rebuild/Resources/StyleBridge.html
@@ -39,6 +42,9 @@ targets:
         CFBundleDevelopmentRegion: zh-Hans
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleURLTypes:
+          - CFBundleURLName: com.lucida.rebuild.ios
+            CFBundleURLSchemes: [lucidacamera]
         ITSAppUsesNonExemptEncryption: false
         LSRequiresIPhoneOS: true
         UIRequiresFullScreen: true
@@ -58,3 +64,24 @@ targets:
         NSMicrophoneUsageDescription: 澄影重构版需要使用麦克风来录制视频的声音。
         NSPhotoLibraryAddUsageDescription: 澄影重构版需要把拍好的照片、实况和视频保存到系统相册。
         NSPhotoLibraryUsageDescription: 澄影重构版需要读取系统相册，用来在相册里显示你拍的照片并和系统同步删除。
+
+  LucidaWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Widget/LucidaWidget.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lucida.rebuild.ios.widget
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: 澄影快捷拍摄
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension

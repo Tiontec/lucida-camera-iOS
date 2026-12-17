@@ -19,6 +19,10 @@ enum DualEntry {
         if case .asset(let a) = self { return DualLibrary.isLive(a) }
         return false
     }
+    func fileDate() throws -> Date? {
+        if case .file(let item) = self { return try item.url.resourceValues(forKeys:[.creationDateKey]).creationDate }
+        return nil
+    }
     var duration: TimeInterval {
         if case .asset(let a) = self { return a.duration }
         return 0
@@ -56,6 +60,9 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         view.backgroundColor = .black; overrideUserInterfaceStyle = .dark
         let back = DualCircleButton(symbol: "chevron.down", size: 38); back.setGlass(DualSettings.shared.glass)
         back.addTarget(self, action: #selector(close), for: .touchUpInside)
+        titleLabel.isUserInteractionEnabled = true; titleLabel.accessibilityTraits = .button
+        titleLabel.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(filterAlbum)))
+        titleLabel.adjustsFontSizeToFitWidth = true
         titleLabel.textColor = .white; titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
         importBtn.setTitle("导入", for: .normal); importBtn.tintColor = dualYellow; importBtn.isHidden = false
         importBtn.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
@@ -83,7 +90,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         delBtn.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
         delBtn.backgroundColor = UIColor(red: 0.92, green: 0.22, blue: 0.2, alpha: 0.95); delBtn.layer.cornerRadius = 22
         delBtn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 26, bottom: 0, right: 26)
-        delBtn.addTarget(self, action: #selector(deletePicked), for: .touchUpInside)
+        delBtn.addTarget(self, action: #selector(selectionActions), for: .touchUpInside)
         delBtn.translatesAutoresizingMaskIntoConstraints = false; delBtn.isHidden = true
 
         emptyLabel.text = "还没有拍摄内容"; emptyLabel.textColor = UIColor(white: 1, alpha: 0.5)
@@ -95,6 +102,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: view.trailingAnchor), bar.heightAnchor.constraint(equalToConstant: 52),
             back.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14), back.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            titleLabel.widthAnchor.constraint(lessThanOrEqualTo:bar.widthAnchor,multiplier:0.38),
             titleLabel.centerXAnchor.constraint(equalTo: bar.centerXAnchor), titleLabel.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             importBtn.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16), importBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             selectBtn.trailingAnchor.constraint(equalTo: importBtn.leadingAnchor, constant: -16), selectBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
@@ -124,9 +132,11 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         libraryMode = PhotoSaver.canRead
         if libraryMode { entries = DualLibrary.fetch().map { DualEntry.asset($0) } }
         else { entries = items.reversed().map { DualEntry.file($0) } }
+        if let test = filtering { entries = entries.filter(test) }
         let alive = Set(entries.map { $0.id })
         picked = picked.filter { alive.contains($0) }
-        titleLabel.text = "相册 \(entries.count) 项"
+        titleLabel.text = (filterName.isEmpty ? "相册" : filterName)+" \(entries.count) ⌄"
+        emptyLabel.text = filtering == nil ? "还没有拍摄内容" : "没有匹配项，点击顶部清除筛选"
         emptyLabel.isHidden = !entries.isEmpty
         bannerH.constant = libraryMode ? 0 : 52
         banner.isHidden = libraryMode
@@ -189,9 +199,111 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
 
     private func syncDelete() {
         delBtn.isHidden = !(selecting && !picked.isEmpty)
-        delBtn.setTitle("删除（\(picked.count)）", for: .normal)
+        delBtn.setTitle("操作（\(picked.count)）", for: .normal)
     }
 
+    private var filtering:((DualEntry)->Bool)?
+    private var filterName = ""
+    private func setFilter(_ name:String,_ test:((DualEntry)->Bool)?) {
+        filtering = test; filterName = name; picked.removeAll(); reload()
+    }
+    @objc private func filterAlbum() {
+        let menu = UIAlertController(title:"筛选相册",message:"镜头与焦距按澄影记录的主画面视角筛选，调色按可还原的配方记录筛选。",preferredStyle:.actionSheet)
+        menu.addAction(UIAlertAction(title:"显示全部",style:.default) { _ in self.setFilter("",nil) })
+        for (name,n) in [("今天",1),("近 7 天",7),("近 30 天",30)] {
+            menu.addAction(UIAlertAction(title:name,style:.default) { _ in
+                let calendar = Calendar.current
+                let since = calendar.date(byAdding:.day,value:1-n,to:calendar.startOfDay(for:Date())) ?? Date()
+                self.setFilter(name) { entry in
+                    if case .asset(let a) = entry { return (a.creationDate ?? .distantPast) >= since }
+                    return ((try? entry.fileDate()) ?? .distantPast) >= since
+                }
+            })
+        }
+        for name in ["前置","超广角","主摄视角","长焦视角"] {
+            menu.addAction(UIAlertAction(title:name,style:.default) { _ in self.indexFilter(name) { LensInfo.read($0)?.name == name } })
+        }
+        menu.addAction(UIAlertAction(title:"指定等效焦距…",style:.default) { _ in
+            let box = UIAlertController(title:"等效焦距（mm）",message:"匹配估算值 ± 2 mm",preferredStyle:.alert)
+            box.addTextField { $0.keyboardType = .numberPad; $0.placeholder = "例如 24" }
+            box.addAction(UIAlertAction(title:"取消",style:.cancel))
+            box.addAction(UIAlertAction(title:"筛选",style:.default) { [weak box] _ in
+                guard let n = Int(box?.textFields?.first?.text ?? ""),(1...10000).contains(n) else { return }
+                self.indexFilter("\(n)mm") { id in
+                    guard let info = LensInfo.read(id) else { return false }
+                    return abs(info.mm-n) <= 2
+                }
+            })
+            self.present(box,animated:true)
+        })
+        menu.addAction(UIAlertAction(title:"按调色盘风格…",style:.default) { _ in
+            let box = UIAlertController(title:"选择调色盘风格",message:nil,preferredStyle:.actionSheet)
+            for (i,style) in stylePresets.enumerated() {
+                box.addAction(UIAlertAction(title:style.name,style:.default) { _ in
+                    self.indexFilter(style.name) { id in OriginalVault.read(OriginalVault.folder(id))?.values["风格"] == Double(i) }
+                })
+            }
+            box.addAction(UIAlertAction(title:"取消",style:.cancel)); box.popoverPresentationController?.sourceView = self.titleLabel
+            self.present(box,animated:true)
+        })
+        menu.addAction(UIAlertAction(title:"取消",style:.cancel)); menu.popoverPresentationController?.sourceView = titleLabel
+        present(menu,animated:true)
+    }
+    private func indexFilter(_ title:String,_ predicate:@escaping (String)->Bool) {
+        let ids = libraryMode ? Array(Set(DualLibrary.ids + DualLibrary.fetch().map { $0.localIdentifier })) : items.map { $0.url.path }
+        titleLabel.text = "筛选中…"
+        Task {
+            let selected = await Task.detached { Set(ids.filter(predicate)) }.value
+            self.setFilter(title) { selected.contains($0.id) }
+        }
+    }
+    @objc private func selectionActions() {
+        let selected = entries.filter { picked.contains($0.id) }
+        let menu = UIAlertController(title:"已选择 \(selected.count) 项",message:nil,preferredStyle:.actionSheet)
+        if selected.count == 1,let entry = selected.first {
+            menu.addAction(UIAlertAction(title:"提取调色配方",style:.default) { _ in
+                Task {
+                    do {
+                        let media = try await AlbumMedia.load(entry,action:.palette)
+                        guard media.hasOriginal else { throw PlanError("没有可恢复的澄影调色记录。") }
+                        ColorCopy.current = ColorCopy(media.initial)
+                        self.toggleSelect(); self.panoAlert("配方已复制","多选目标后点「操作」批量套用。")
+                    } catch { self.panoAlert("未提取",error.localizedDescription) }
+                }
+            })
+        }
+        if let color = ColorCopy.current {
+            menu.addAction(UIAlertAction(title:"粘贴调色并另存 \(selected.count) 项",style:.default) { _ in
+                self.batch(selected,color)
+            })
+        }
+        menu.addAction(UIAlertAction(title:"删除",style:.destructive) { _ in self.deletePicked() })
+        menu.addAction(UIAlertAction(title:"取消",style:.cancel))
+        menu.popoverPresentationController?.sourceView = delBtn; present(menu,animated:true)
+    }
+    private func batch(_ list:[DualEntry],_ color:ColorCopy) {
+        var cancelled = false
+        let box = UIAlertController(title:"批量调色",message:"正在准备…",preferredStyle:.alert)
+        box.addAction(UIAlertAction(title:"处理完当前项后停止",style:.cancel) { _ in cancelled = true })
+        present(box,animated:true)
+        Task {
+            var success = 0,failed = 0
+            for entry in list {
+                if cancelled || CaptureQueue.lowSpace { break }
+                box.message = "正在另存 \(success+failed+1) / \(list.count)"
+                do {
+                    let media = try await AlbumMedia.load(entry,action:.palette)
+                    var plan = media.initial; color.paste(&plan)
+                    _ = try await media.save(plan,action:.palette)
+                    success += 1
+                } catch { failed += 1 }
+            }
+            if selecting { toggleSelect() }
+            let message = "已另存 \(success) 项，失败 \(failed) 项，未处理 \(list.count-success-failed) 项。原件已保留。"
+            if presentedViewController === box { box.dismiss(animated:true) { self.panoAlert("批量调色结束",message) } }
+            else { panoAlert("批量调色结束",message) }
+        }
+    }
     @objc private func deletePicked() {
         let list = entries.compactMap { e -> PHAsset? in
             if case .asset(let a) = e, picked.contains(a.localIdentifier) { return a }

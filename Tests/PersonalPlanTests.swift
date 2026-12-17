@@ -56,6 +56,17 @@ enum PersonalPlanTests {
         precondition(renamed.count == 2 && renamed.contains { $0.plan == rename })
         print("PASS round-trip with \(settings.count) settings, pro, color, save, conflict, rename")
         let input = root.appendingPathComponent("sample.json")
+        var old = plan
+        old.settings.removeValue(forKey:"uiScale")
+        try old.json().write(to:input)
+        let migrated = try PersonalPlan.read(input,catalog:catalog)
+        precondition(migrated.settings["uiScale"] == SettingsRegistry.item("uiScale")?.def)
+        var classified = migrated
+        classified.category = "风景"
+        try classified.json().write(to:input)
+        let decoded = try PersonalPlan.read(input,catalog:catalog)
+        precondition(decoded.category == "风景")
+        print("PASS schema migration and category roundtrip")
         func reject(_ data:Data) throws {
             try data.write(to:input)
             do { _ = try PersonalPlan.read(input,catalog:catalog); preconditionFailure("bad JSON accepted") }
