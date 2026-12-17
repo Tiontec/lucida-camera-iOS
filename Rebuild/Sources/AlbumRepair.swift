@@ -1,0 +1,145 @@
+import UIKit
+import CoreML
+import Vision
+import CryptoKit
+
+/// 仅下载权重与模型描述。照片和笔刷蒙版均在本机处理。
+enum AlbumRepair {
+    static let context = CIContext(options: [.cacheIntermediates: false])
+    static let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("MI-GAN.mlmodelc")
+    static var installed: Bool { FileManager.default.fileExists(atPath: directory.path) }
+    static let queue = DispatchQueue(label: "lucida.repair", qos: .userInitiated)
+    private static let remote = "https://huggingface.co/heypatkay/solume-migan-coreml/resolve/4a6c3e3495afe8145a3427c72f69d65ef3d7086f/migan/MIGAN512.mlpackage/"
+    private static let parts = [
+        ("Manifest.json", "a2576a37183e5a04265456092e18271e165564bd2e6578f6091e404236f3069b"),
+        ("Data/com.apple.CoreML/model.mlmodel", "0e1fcf82b5c0db20fb85ea22bddf954d555bd252f0ad502a983ead7ba267ba8c"),
+        ("Data/com.apple.CoreML/weights/weight.bin", "8b696ff75c01c902cf210a0d42355760587179ad43da22a8dee3470e80c06588")
+    ]
+
+    static func install() async throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mlpackage")
+        defer { try? fm.removeItem(at: tmp) }
+        for (part, hash) in parts {
+            let (data, response) = try await URLSession.shared.data(from: URL(string: remote + part)!)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == hash else {
+                throw PanoError.message("下载不完整或文件校验失败，请检查网络后重试。")
+            }
+            let file = tmp.appendingPathComponent(part)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+        }
+        try Task.checkCancellation()
+        let compiled = try await MLModel.compileModel(at: tmp)
+        defer { try? fm.removeItem(at: compiled) }
+        _ = try MLModel(contentsOf: compiled)
+        try Task.checkCancellation()
+        try fm.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !installed { try fm.moveItem(at: compiled, to: directory) }
+    }
+
+    static func people(_ image: CGImage) throws -> CGImage {
+        let request = VNGeneratePersonSegmentationRequest()
+        request.qualityLevel = .accurate
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        guard let result = request.results?.first else { throw PanoError.message("未识别到人物，可手动画选。") }
+        let ci = CIImage(cvPixelBuffer: result.pixelBuffer)
+        let extended = ci.applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": 3])
+        guard let mask = context.createCGImage(extended, from: ci.extent) else { throw PanoError.message("无法生成人物选区") }
+        return mask
+    }
+
+    /// 将选区附近的内容补进空白，再用多轮邻域平均平滑。用于未安装模型的设备。
+    private static func interpolate(_ source: [UInt8], _ removed: [Bool], _ n: Int) -> [UInt8] {
+        var pixels = source, holes = removed
+        var border = [Int]()
+        func neighbors(_ p: Int, _ visit: (Int) -> Void) {
+            if p >= n { visit(p - n) }
+            if p < n * (n - 1) { visit(p + n) }
+            if p % n > 0 { visit(p - 1) }
+            if p % n < n - 1 { visit(p + 1) }
+        }
+        for p in holes.indices where holes[p] {
+            var adjacent = false
+            neighbors(p) { if !holes[$0] { adjacent = true } }
+            if adjacent { border.append(p) }
+        }
+        while !border.isEmpty {
+            for p in border {
+                for c in 0..<3 {
+                    var sum = 0, count = 0
+                    neighbors(p) { j in if !holes[j] { sum += Int(pixels[j*4+c]); count += 1 } }
+                    if count > 0 { pixels[p*4+c] = UInt8(sum / count) }
+                }
+                pixels[p*4+3] = 255
+            }
+            for p in border { holes[p] = false }
+            var next = Set<Int>()
+            for p in border { neighbors(p) { if holes[$0] { next.insert($0) } } }
+            border = Array(next)
+        }
+        for _ in 0..<8 {
+            for p in removed.indices where removed[p] {
+                for c in 0..<3 {
+                    var sum = 0, count = 0
+                    neighbors(p) { sum += Int(pixels[4*$0+c]); count += 1 }
+                    pixels[4*p+c] = UInt8(sum / count)
+                }
+            }
+        }
+        return pixels
+    }
+
+    private static func predict(_ input: [UInt8], _ holes: [Bool]) throws -> [UInt8] {
+        let model = try MLModel(contentsOf: directory)
+        let image = try MLMultiArray(shape: [1,3,512,512], dataType: .float32)
+        let mask = try MLMultiArray(shape: [1,1,512,512], dataType: .float32)
+        let rgb = image.dataPointer.assumingMemoryBound(to: Float.self)
+        let m = mask.dataPointer.assumingMemoryBound(to: Float.self)
+        for i in holes.indices {
+            m[i] = holes[i] ? 0 : 255
+            for c in 0..<3 { rgb[c*holes.count+i] = Float(input[4*i+c]) }
+        }
+        let features = try MLDictionaryFeatureProvider(dictionary: ["image": image, "mask": mask])
+        let result = try model.prediction(from: features)
+        guard let values = result.featureValue(for: "result")?.multiArrayValue, values.count == holes.count * 3 else {
+            throw PanoError.message("模型输出与当前版本不兼容")
+        }
+        var output = input
+        for i in holes.indices where holes[i] {
+            for c in 0..<3 { output[4*i+c] = UInt8(clamping: values[c*holes.count+i].intValue) }
+            output[4*i+3] = 255
+        }
+        return output
+    }
+
+    static func fill(_ image: CGImage, mask: CGImage, useModel: Bool) throws -> CGImage {
+        let n = 512
+        func reduced(_ cg: CGImage) throws -> [UInt8] {
+            var px = [UInt8](repeating: 0, count: n*n*4)
+            try px.withUnsafeMutableBytes { data in
+                guard let c = CGContext(data: data.baseAddress, width: n, height: n, bitsPerComponent: 8,
+                                        bytesPerRow: n*4, space: CGColorSpaceCreateDeviceRGB(),
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw PanoError.message("无法分配图像缓存") }
+                c.interpolationQuality = .high
+                c.draw(cg, in: CGRect(x: 0, y: 0, width: n, height: n))
+            }
+            return px
+        }
+        let input = try reduced(image), selection = try reduced(mask)
+        let holes = (0..<(n*n)).map { selection[4*$0] > 28 }
+        guard holes.contains(true), holes.contains(false) else { throw PanoError.message("请选择要修复的局部区域，并保留一部分背景。") }
+        let result = try useModel ? predict(input, holes) : interpolate(input, holes, n)
+        let patch = CIImage(bitmapData: Data(result), bytesPerRow: n*4, size: CGSize(width: n, height: n), format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let raw = CIImage(cgImage: image)
+        let e = raw.extent
+        let transform = CGAffineTransform(scaleX: e.width / CGFloat(n), y: e.height / CGFloat(n))
+        let matte = CIImage(cgImage: mask).applyingGaussianBlur(sigma: 1.2)
+        let mixed = patch.transformed(by: transform).applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: raw, kCIInputMaskImageKey: matte])
+        guard let out = context.createCGImage(mixed, from: e) else { throw PanoError.message("修复失败") }
+        return out
+    }
+}

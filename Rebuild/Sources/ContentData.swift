@@ -8,7 +8,14 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "4.0.7", date: "2026-12-16", group: "new", items: [
+        UpdateEntry(version: "4.1.0", date: "2026-12-17", group: "new", items: [
+            UpdateItem(title: "专业模式", body: "相机交接完成后启动预览。顶部切换照片、视频和曝光模式，底部分组调节参数，保留原有变焦滑杆。"),
+            UpdateItem(title: "长焦取景", body: "放大后，左上角显示裁切前的实时后摄画面，黄色框标出当前取景范围。"),
+            UpdateItem(title: "夜景", body: "在主相机选择夜景，握稳手机。最多对齐合成 6 帧，并提亮暗部。"),
+            UpdateItem(title: "相册编辑", body: "放大后从底部进入裁剪、调色盘、滤镜和空间重构。编辑结果另存副本。调色、滤镜和基础编辑也支持视频与实况照片。"),
+            UpdateItem(title: "更多工具", body: "新增马赛克、水印、人物选区、魔法橡皮擦和扩图。降噪在编辑面板里。iOS 18 及以上可选下载 MI-GAN 修复模型。"),
+        ]),
+        UpdateEntry(version: "4.0.7", date: "2026-12-16", group: "old", items: [
             UpdateItem(title: "设置闪退修复", body: "打开“更多设置”时，标题和玻璃背景分开显示。顶栏保持无横线，返回按钮位于滚动列表上方。"),
             UpdateItem(title: "360° 全景方向提示", body: "抬头、低头和对准天顶、天底时都能看到目标圈。画面外用虚线圈和箭头提示方向，已拍目标显示绿勾。"),
             UpdateItem(title: "手动拍摄", body: "点右上角“自动”可切换到“手动”。两种模式都能点快门，偏离目标时会按当前方向补拍。拍满 3 张即可提前完成。"),

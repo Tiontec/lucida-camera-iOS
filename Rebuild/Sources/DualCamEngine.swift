@@ -533,18 +533,52 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         } else { vz = frontZoom }
         let hi = min(d.activeFormat.videoMaxZoomFactor, d.maxAvailableVideoZoomFactor)
         let want = vz
+        // 到达长焦小窗阈值后至少留出 1.5 倍的环境视野。优先保留光学焦段。
+        if back {
+            let start = CGFloat(Double(DualSettings.shared.zoomFrame) ?? 10)
+            if backZoom >= start - 0.001 {
+                let optical = hasTele ? teleRatio : 1
+                let overview = max(optical, min(8, start / 1.5))
+                vz = min(want, want * overview / max(1, backZoom))
+            }
+        }
         vz = min(hi, max(d.minAvailableVideoZoomFactor, vz))
         // 硬件到顶后剩下的倍数，交给软件裁剪（只有后置用）
-        backDigital = (back && want > vz) ? want / max(vz, 0.01) : 1
+
         do {
             try d.lockForConfiguration()
             d.videoZoomFactor = vz
+            if back {
+                lock.lock()
+                digitalFactor = max(1, want / max(vz, 0.01))
+                overviewActive = backZoom >= CGFloat(Double(DualSettings.shared.zoomFrame) ?? 10) - 0.001
+                lock.unlock()
+            }
             d.unlockForConfiguration()
         } catch { /* 变焦失败不影响取景 */ }
     }
 
     /// 硬件变焦到顶后，剩下的倍数由这里补上（后置画面中心裁剪再放大回原尺寸）。1 = 不裁剪
-    private(set) var backDigital: CGFloat = 1
+    private var digitalFactor: CGFloat = 1
+    private var overviewActive = false
+    private var overviewTime: CFTimeInterval = 0
+    var onOverview: ((CGImage, CGFloat) -> Void)?
+    var backDigital: CGFloat { lock.lock(); defer { lock.unlock() }; return digitalFactor }
+
+    private func sendOverview(_ buffer: CVPixelBuffer) {
+        let now = CACurrentMediaTime()
+        guard now - overviewTime >= 1.0 / 15, layout.backIsMain, !singleFront else { return }
+        lock.lock(); let active = overviewActive, factor = digitalFactor; lock.unlock()
+        guard active, let receive = onOverview else { return }
+        overviewTime = now
+        let img = CIImage(cvPixelBuffer: buffer)
+        let scale = min(1, 480 / max(img.extent.width, img.extent.height))
+        let thumb = img.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        if let frame = ci.createCGImage(thumb, from: thumb.extent) {
+            DispatchQueue.main.async { receive(frame, factor) }
+        }
+    }
+
 
     private func digitalCrop(_ img: CIImage, _ f: CGFloat) -> CIImage {
         guard f > 1.0001 else { return img }
@@ -607,7 +641,12 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     func start() { sessionQueue.async { if !self.session.isRunning { self.session.startRunning() } } }
-    func stop() { sessionQueue.async { if self.session.isRunning { self.session.stopRunning() } } }
+    func stop(completion: (() -> Void)? = nil) {
+        sessionQueue.async {
+            if self.session.isRunning { self.session.stopRunning() }
+            if let done = completion { DispatchQueue.main.async(execute: done) }
+        }
+    }
 
     var hasBackTorch: Bool { backDevice?.hasTorch ?? false }
 
@@ -753,6 +792,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         guard output === backOut else { return }
         lock.lock(); lastBack = pb; let f = lastFront; let fSeq = frontSeq; lock.unlock()
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        sendOverview(pb)
         previewN += 1
         // 60 帧时预览隔帧刷新，把算力留给录像。前置一般只有 30 帧：这时取景「有新的前置帧就画一次」（约 30 次/秒），
         // 而不是机械地隔一帧画一次——两个 30 的节拍对不齐，小窗里的前置画面会时快时慢、一顿一顿的。
@@ -963,6 +1003,25 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             out = one.composited(over: bg)
         }
         return out.cropped(to: CGRect(origin: .zero, size: size))
+    }
+
+    func takeNight(to url: URL, completion: @escaping (Int, String?) -> Void) {
+        photoQueue.async {
+            let fusion = NightFusion()
+            var previous: CVPixelBuffer?
+            for _ in 0..<8 {
+                autoreleasepool {
+                    self.lock.lock(); let b = self.lastBack, f = self.lastFront; self.lock.unlock()
+                    guard let back = b, back !== previous else { return }
+                    previous = back
+                    fusion.append(self.compose(back: back, front: f, size: self.canvas))
+                }
+                if fusion.count >= 6 { break }
+                Thread.sleep(forTimeInterval: 0.075)
+            }
+            do { try fusion.save(to: url); completion(fusion.count, nil) }
+            catch { completion(0, error.localizedDescription) }
+        }
     }
 
     // MARK: - 拍照

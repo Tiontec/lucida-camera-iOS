@@ -345,7 +345,7 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
     private var cv: UICollectionView!
     private var didScroll = false
     private var playIndex = -1
-    private var trash: DualCircleButton!
+    private let dock = AlbumNavBar()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -361,11 +361,15 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         view.addSubview(back)
         back.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14).isActive = true
         back.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6).isActive = true
-        trash = DualCircleButton(symbol: "trash", size: 40); trash.setGlass(DualSettings.shared.glass)
-        trash.addTarget(self, action: #selector(deleteCurrent), for: .touchUpInside)
-        view.addSubview(trash)
-        trash.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14).isActive = true
-        trash.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6).isActive = true
+        view.addSubview(dock)
+        dock.centerXAnchor.constraint(equalTo: view.centerXAnchor).isActive = true
+        dock.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10).isActive = true
+        dock.onAction = { [weak self] action in
+            guard let self = self, !self.entries.isEmpty else { return }
+            self.dock.setMoreOpen(false)
+            if action == .delete { self.deleteCurrent(); return }
+            self.openAlbumTool(action, entry: self.entries[self.currentIndex()])
+        }
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -387,7 +391,8 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
     private func syncPage() {
         guard !entries.isEmpty else { return }
         let i = currentIndex()
-        if case .asset = entries[i] { trash.isHidden = false } else { trash.isHidden = true }
+        if case .asset = entries[i] { dock.deleteEnabled = true } else { dock.deleteEnabled = false }
+        dock.video = entries[i].isVideo
         guard i != playIndex else { return }
         playIndex = i
         for c in cv.visibleCells {

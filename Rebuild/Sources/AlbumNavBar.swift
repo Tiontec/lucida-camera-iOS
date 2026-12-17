@@ -1,17 +1,15 @@
 import UIKit
 
-/// 相册放大页的底部导航栏（3.9.0，UI 占位版——“马赛克 / 水印”和左侧四个按钮这一版只做外观、布局和点击反馈，
-/// 真正的功能留给后面的任务）。和安卓的 `AlbumNavBar.kt` 布局、图标、动效、文案一一对应：
-/// 左起 编辑 / 调色盘 / 滤镜影调 / 关于，右边 删除，最右侧「更多」；点「更多」从导航栏上方弹出玻璃小面板
-/// （马赛克 / 水印），点面板外或再点一次「更多」收起。
-///
-/// 图标用系统 SF Symbols（和安卓手绘的线条图标一一对应，不是像素级一致）：
-/// 编辑=pencil，调色盘=paintpalette，滤镜影调=camera.filters（面板里滤镜按钮同款），关于=info.circle，
-/// 删除=trash，更多=ellipsis；马赛克=square.grid.3x3，水印=textformat。
-enum AlbumAction { case edit, palette, filter, about, delete, mosaic, watermark }
+/// 全屏相册共用的工具栏。照片工具按媒体类型过滤。
+enum AlbumAction: String {
+    case edit = "编辑", palette = "调色盘", filter = "滤镜影调", spatial = "空间重构"
+    case about = "关于", delete = "删除", mosaic = "马赛克", watermark = "水印"
+    case erase = "魔法橡皮擦", expand = "扩图", share = "分享", models = "模型管理"
+}
 
 final class AlbumNavBar: UIView {
-    /// 真正的动作回调；这一版除了 .delete 外都只是占位（调用方自己决定怎么提示）
+    var video = false { didSet { spatialButton.isHidden = video } }
+    private let spatialButton = AlbumNavButton(symbol: "cube", tint: .white)
     var onAction: ((AlbumAction) -> Void)?
 
     /// 删除是否可点（和原来 `DualPhotoViewer.trash.isHidden` 一样的规则：只有系统相册资源能删，其它入口禁用但仍显示）
@@ -42,13 +40,16 @@ final class AlbumNavBar: UIView {
         let palette = AlbumNavButton(symbol: "paintpalette", tint: .white)
         let filter = AlbumNavButton(symbol: "camera.filters", tint: .white)
         let about = AlbumNavButton(symbol: "info.circle", tint: .white)
-        for (btn, action) in [(edit, AlbumAction.edit), (palette, .palette), (filter, .filter), (about, .about)] {
+        for (btn, action) in [(edit, AlbumAction.edit), (palette, .palette), (filter, .filter), (spatialButton, .spatial), (about, .about)] {
+            btn.accessibilityLabel = action.rawValue
             btn.addAction { [weak self] in self?.onAction?(action) }
             stack.addArrangedSubview(btn)
         }
         let spacer = UIView(); spacer.translatesAutoresizingMaskIntoConstraints = false
         spacer.widthAnchor.constraint(equalToConstant: 6).isActive = true
         stack.addArrangedSubview(spacer)
+        deleteButton.accessibilityLabel = "删除"
+        moreButton.accessibilityLabel = "更多工具"
         deleteButton.addAction { [weak self] in self?.onAction?(.delete) }
         stack.addArrangedSubview(deleteButton)
         let divider = UIView(); divider.backgroundColor = UIColor(white: 1, alpha: 0.2)
@@ -122,6 +123,7 @@ final class AlbumNavBar: UIView {
         let col = UIStackView()
         col.axis = .vertical
         col.translatesAutoresizingMaskIntoConstraints = false
+        bg.isUserInteractionEnabled = true
         bg.contentView.addSubview(col)
         NSLayoutConstraint.activate([
             col.leadingAnchor.constraint(equalTo: bg.contentView.leadingAnchor),
@@ -129,12 +131,14 @@ final class AlbumNavBar: UIView {
             col.topAnchor.constraint(equalTo: bg.contentView.topAnchor, constant: 6),
             col.bottomAnchor.constraint(equalTo: bg.contentView.bottomAnchor, constant: -6),
         ])
-        col.addArrangedSubview(MoreRow(symbol: "square.grid.3x3", title: "马赛克") { [weak self] in
-            self?.setMoreOpen(false); self?.onAction?(.mosaic)
-        })
-        col.addArrangedSubview(MoreRow(symbol: "textformat", title: "水印") { [weak self] in
-            self?.setMoreOpen(false); self?.onAction?(.watermark)
-        })
+        let items: [(String, AlbumAction)] = [
+            ("square.grid.3x3", .mosaic), ("textformat", .watermark), ("eraser", .erase),
+            ("arrow.up.left.and.arrow.down.right", .expand), ("arrow.down.circle", .models), ("square.and.arrow.up", .share)]
+        for (symbol, action) in items where !video || action == .share {
+            col.addArrangedSubview(MoreRow(symbol: symbol, title: action.rawValue) { [weak self] in
+                self?.setMoreOpen(false); self?.onAction?(action)
+            })
+        }
         bg.widthAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
         return bg
     }
@@ -149,7 +153,7 @@ private final class AlbumNavButton: UIButton {
         setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), for: .normal)
         tintColor = tint
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: 44).isActive = true
+        widthAnchor.constraint(equalToConstant: UIScreen.main.bounds.width < 360 ? 38 : 44).isActive = true
         heightAnchor.constraint(equalToConstant: 44).isActive = true
         addTarget(self, action: #selector(tapped), for: .touchUpInside)
     }
@@ -172,7 +176,7 @@ private final class MoreRow: UIView {
     init(symbol: String, title: String, action: @escaping () -> Void) {
         self.action = action
         super.init(frame: .zero)
-        icon.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))
+        icon.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)) ?? UIImage(systemName: "wand.and.stars")
         icon.tintColor = .white
         label.text = title; label.textColor = .white; label.font = .systemFont(ofSize: 14)
         let row = UIStackView(arrangedSubviews: [icon, label])

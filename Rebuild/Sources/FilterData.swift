@@ -64,8 +64,8 @@ enum FilterStore {
     }
 
     /// 把滤镜并进已有的滤镜层参数（质感 / 颗粒）：数值相加，饱和度下限 -1
-    static func merged(with base: FilterParams?) -> FilterParams? {
-        guard let f = current.params else { return base }
+    static func merged(with base: FilterParams?, filter: FilterItem? = nil) -> FilterParams? {
+        guard let f = (filter ?? current).params else { return base }
         guard var o = base else { return f }
         o.con += f.con; o.sat += f.sat; o.hi += f.hi; o.sh += f.sh; o.tmp += f.tmp
         o.cl += f.cl; o.sp += f.sp; o.gr += f.gr; o.hal += f.hal

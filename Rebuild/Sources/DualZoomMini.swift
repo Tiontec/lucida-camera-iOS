@@ -1,39 +1,47 @@
 import UIKit
 
-/// 变焦放大取景框（设置 → 变焦放大取景框）：
-/// 放大到设定的倍数（10 / 20 / 25 / 30 / 50 / 80 / 100，默认 10）以后，左上角出现一个小框，
-/// 用黄色方框标出现在放大到的画面位置（变焦是从画面中心放大的，所以黄框在小框中心）。
+/// 在软件裁切之前缩小后摄原帧。中心框标出最终成像区域，不是第二路相机。
 final class DualZoomMiniView: UIView {
-    private let bg = CAShapeLayer()
-    private let box = CAShapeLayer()
+    private let image = UIImageView()
+    private let box = UIView()
+    private var crop: CGFloat = 1
+    private var wanted = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
-        layer.addSublayer(bg)
-        layer.addSublayer(box)
-        bg.fillColor = UIColor.black.withAlphaComponent(0.45).cgColor
-        bg.strokeColor = UIColor.white.withAlphaComponent(0.25).cgColor
-        bg.lineWidth = 1
-        box.fillColor = nil
-        box.lineWidth = 2
+        layer.cornerRadius = 10
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.borderColor = UIColor.white.withAlphaComponent(0.6).cgColor
+        clipsToBounds = true
+        image.contentMode = .scaleAspectFill
+        addSubview(image)
+        box.layer.borderWidth = 1.5
+        box.layer.borderColor = dualYellow.cgColor
+        box.layer.cornerRadius = 2
+        addSubview(box)
         isHidden = true
     }
-    required init?(coder: NSCoder) { fatalError("not used") }
+    required init?(coder: NSCoder) { fatalError() }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        bg.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 6).cgPath
+        image.frame = bounds
+        let w = max(5, bounds.width / crop), h = max(5, bounds.height / crop)
+        box.frame = CGRect(x: (bounds.width - w)/2, y: (bounds.height - h)/2, width: w, height: h)
     }
 
-    /// zoom：当前变焦倍数；threshold：设置里的档位（超过它才显示）
     func update(zoom z: CGFloat, threshold: CGFloat) {
-        let show = z > threshold + 0.001
-        isHidden = !show
-        guard show, z > 0 else { return }
-        let w = max(4, bounds.width / z), h = max(4, bounds.height / z)
-        let r = CGRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
-        box.path = UIBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 2).cgPath
-        box.strokeColor = dualYellow.cgColor
+        wanted = z >= threshold - 0.001
+        if !wanted { isHidden = true; image.image = nil }
+    }
+
+    func display(_ frame: CGImage, factor: CGFloat) {
+        guard wanted else { return }
+        image.image = UIImage(cgImage: frame)
+        crop = max(1, factor)
+        isHidden = false
+        setNeedsLayout()
     }
 }

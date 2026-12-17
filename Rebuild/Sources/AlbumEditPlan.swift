@@ -1,0 +1,173 @@
+import UIKit
+import CoreImage
+
+/// 笔迹使用图像内归一化坐标，预览和导出可以使用不同的分辨率。
+struct AlbumStroke {
+    var points: [CGPoint]
+    let width: CGFloat
+    let kind: Int   // 画笔、矩形、还原
+}
+
+struct AlbumEditPlan {
+    var values: [String: Double] = [:]
+    var strokes = [AlbumStroke]()
+    var selection: CGImage?
+    var repaired: CGImage?
+    var text = ""
+    var caption = ""
+    var date = ""
+    var position = ""
+    subscript(_ key: String) -> Double {
+        get { values[key] ?? 0 }
+        set { values[key] = newValue }
+    }
+
+    func mask(_ size: CGSize) -> CGImage? {
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1; f.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: f).image { renderer in
+            let c = renderer.cgContext, bounds = CGRect(origin: .zero, size: size)
+            c.setFillColor(UIColor.black.cgColor); c.fill(bounds)
+            if let initial = selection { UIImage(cgImage: initial).draw(in: bounds) }
+            for stroke in strokes {
+                let white: CGFloat = stroke.kind == 2 ? 0 : 1
+                let color = UIColor(white: white, alpha: 1).cgColor
+                let path = stroke.points.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
+                guard let p = path.first, let q = path.last else { continue }
+                c.setStrokeColor(color); c.setFillColor(color)
+                let width = stroke.width * min(size.width, size.height)
+                c.setLineWidth(width); c.setLineCap(.round); c.setLineJoin(.round)
+                if stroke.kind == 1 {
+                    c.fill(CGRect(x: min(p.x,q.x), y: min(p.y,q.y), width: max(2, abs(p.x-q.x)), height: max(2, abs(p.y-q.y))))
+                } else {
+                    c.fillEllipse(in: CGRect(x: p.x-width/2, y: p.y-width/2, width: width, height: width))
+                    c.addLines(between: path); c.strokePath()
+                }
+            }
+        }.cgImage
+    }
+
+    func grade() -> GradeState {
+        let state = GradeState(localFilter: FilterStore.items[Int(self["滤镜"])])
+        state.selectPreset(Int(self["风格"]))
+        state.setPad(x: self["颜色"], y: self["色调"])
+        state.setStrength(self["强度"]/100)
+        state.setTexStyle(Int(self["质感"]))
+        state.setTexStrength(self["质感强度"]/100)
+        state.setGrain(self["颗粒"]/100)
+        return state
+    }
+
+    func render(_ source: CIImage, grade: GradeState) -> CIImage {
+        var img = source
+        let rect = source.extent
+        func apply(_ name: String, _ params: [String: Any]) {
+            img = img.applyingFilter(name, parameters: params).cropped(to: rect)
+        }
+        if self["曝光"] != 0 { apply("CIExposureAdjust", ["inputEV": self["曝光"]/35]) }
+        if self["亮度"] != 0 || self["对比度"] != 0 || self["饱和度"] != 0 {
+            apply("CIColorControls", ["inputBrightness": self["亮度"]/200, "inputContrast": 1+self["对比度"]/100, "inputSaturation": 1+self["饱和度"]/100])
+        }
+        if self["高光"] != 0 || self["阴影"] != 0 {
+            apply("CIHighlightShadowAdjust", ["inputShadowAmount": self["阴影"]/100, "inputHighlightAmount": 1+self["高光"]/100])
+        }
+        if self["自然饱和度"] != 0 { apply("CIVibrance", ["inputAmount": self["自然饱和度"]/100]) }
+        if self["色温"] != 0 || self["偏色"] != 0 {
+            apply("CITemperatureAndTint", ["inputNeutral": CIVector(x: 6500 + CGFloat(self["色温"])*30, y: CGFloat(self["偏色"]))])
+        }
+        if self["降噪"] > 0 { apply("CINoiseReduction", ["inputNoiseLevel": self["降噪"]*0.001, "inputSharpness": 0.38]) }
+        if self["锐度"] > 0 { apply("CISharpenLuminance", ["inputSharpness": self["锐度"]/60]) }
+        if !grade.isNeutral { img = grade.apply(img) }
+        if self["滤镜"] != 0 && self["浓度"] < 100 {
+            img = source.applyingFilter("CIDissolveTransition", parameters: ["inputTargetImage": img,"inputTime": self["浓度"]/100])
+        }
+        if self["翻转"] > 0 { img = img.oriented(.upMirrored) }
+        for _ in 0..<Int(self["旋转"]) { img = img.oriented(.right) }
+        if self["拉直"] != 0 { img = img.applyingFilter("CIStraightenFilter", parameters: ["inputAngle": self["拉直"] * Double.pi / 180]) }
+        let e = img.extent
+        let ratios: [CGFloat] = [e.width/e.height,1,0.75,4.0/3,0.5625,16.0/9]
+        let ratio = ratios[Int(self["比例"])]
+        let w = min(e.width, e.height*ratio) * CGFloat(1-self["裁剪"]/100)
+        let h = w / ratio
+        let x = e.minX + (e.width-w)*CGFloat(1+self["水平"]/100)/2
+        let y = e.minY + (e.height-h)*CGFloat(1-self["垂直"]/100)/2
+        let crop = CGRect(x: x, y: y, width: w, height: h).integral.intersection(e)
+        img = img.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+        return img
+    }
+
+    func finish(_ image: CIImage, action: AlbumAction) -> CIImage {
+        var img = image
+        let e = img.extent
+        let width = min(e.width,e.height)
+        if action == .spatial {
+            let dx = CGFloat(self["左右"])*e.width/1600, dy = CGFloat(self["上下"])*e.height/1600
+            let z = CGFloat(1.04 + self["推进"]/400)
+            let zoom = CGAffineTransform(a:z,b:0,c:0,d:z,tx:e.midX*(1-z),ty:e.midY*(1-z))
+            let background = img.clampedToExtent().transformed(by: zoom.translatedBy(x: -dx/3,y: -dy/3)).cropped(to:e)
+            if let selection = selection {
+                let depth = CIImage(cgImage: selection)
+                let map = depth.transformed(by: CGAffineTransform(scaleX: e.width/depth.extent.width, y: e.height/depth.extent.height))
+                let t = zoom.translatedBy(x: dx, y: dy)
+                let front = img.clampedToExtent().transformed(by:t).cropped(to:e)
+                img = front.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background, kCIInputMaskImageKey: map.transformed(by:t).applyingGaussianBlur(sigma: Double(width)*0.018)]).cropped(to: e)
+            } else {
+                let corners = ["inputTopLeft": CIVector(x: -abs(dx)+dx, y: e.height+abs(dy)+dy),
+                               "inputTopRight": CIVector(x: e.width+abs(dx)-dx, y: e.height+abs(dy)-dy),
+                               "inputBottomLeft": CIVector(x: -abs(dx)-dx, y: -abs(dy)-dy),
+                               "inputBottomRight": CIVector(x: e.width+abs(dx)+dx,y: -abs(dy)+dy)]
+                img = background.applyingFilter("CIPerspectiveTransform", parameters: corners).cropped(to:e)
+            }
+        }
+        if action == .mosaic, !strokes.isEmpty, let mask = mask(e.size) {
+            let radius = max(2, CGFloat(self["模糊程度"]) * width / 2000)
+            let names = ["CIGaussianBlur","CIPixellate","CIHexagonalPixellate","CIDotScreen"]
+            let i = Int(self["样式"])
+            let key = i == 0 ? "inputRadius" : (i == 3 ? "inputWidth" : "inputScale")
+            let effect = img.clampedToExtent().applyingFilter(names[i], parameters: [key:radius]).cropped(to:e)
+            img = effect.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey:img,kCIInputMaskImageKey:CIImage(cgImage:mask)])
+        }
+        if action == .watermark && self["关闭"] == 0 { img = watermark(img) }
+        return img
+    }
+
+    private func watermark(_ img: CIImage) -> CIImage {
+        let e = img.extent
+        let style = Int(self["版式"])
+        let scale = e.width / 390 * CGFloat(self["大小"]/100)
+        let h = min(68*scale, e.height*0.3)
+        let inset: CGFloat = style == 0 ? e.width*0.035 : 0
+        let light = style == 1 || style == 3
+        let rect = CGRect(x:inset,y:inset,width:e.width-2*inset,height:h)
+        let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1
+        let icon = ["","◉  ","●  ","◆  "][Int(self["标识"])]
+        let title = icon + (text.isEmpty ? "澄影  /  LUCIDA" : text)
+        let details = [(self["参数"] > 0 ? caption : ""), (self["日期"] > 0 ? date : ""), (self["位置"] > 0 ? position : "")].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        let layer = UIGraphicsImageRenderer(size:rect.size,format:fmt).image { _ in
+            let path = UIBezierPath(roundedRect:CGRect(origin:.zero,size:rect.size),cornerRadius:style == 0 ? h*0.27 : 0)
+            let opacity = style == 0 ? CGFloat(self["透明度"]/100) : 1
+            UIColor(white: light ? 1 : 0.04, alpha:opacity).setFill(); path.fill()
+            let font = min(h*0.28,rect.width/16)
+            let ink = light ? UIColor.black : .white
+            let para = NSMutableParagraphStyle()
+            para.lineBreakMode = .byTruncatingTail; para.alignment = style == 3 ? .center : .left
+            let x = rect.width*0.05
+            (title as NSString).draw(in: CGRect(x:x,y:h*0.16,width:rect.width-2*x,height:h*0.4),withAttributes:[.font:UIFont.boldSystemFont(ofSize:font),.foregroundColor:ink,.paragraphStyle:para])
+            (details as NSString).draw(in:CGRect(x:x,y:h*0.58,width:rect.width-2*x,height:h*0.34),withAttributes:[.font:UIFont.systemFont(ofSize:font*0.63),.foregroundColor:ink.withAlphaComponent(0.82),.paragraphStyle:para])
+        }
+        guard let cg = layer.cgImage else { return img }
+        let mark = CIImage(cgImage:cg).transformed(by:CGAffineTransform(translationX:inset,y:inset))
+        if style == 0 {
+            let blur = img.clampedToExtent().applyingGaussianBlur(sigma: self["折射"]/100 * Double(h)*0.3).cropped(to:rect)
+            return mark.composited(over:blur.composited(over:img)).cropped(to:e)
+        }
+        if style == 3 {
+            let border = e.width*0.045
+            let base = CIImage(color:.white).cropped(to:CGRect(x:0,y:0,width:e.width,height:e.height+border+h))
+            let k = 1 - 2*border/e.width
+            let photo = img.transformed(by:CGAffineTransform(a:k,b:0,c:0,d:k,tx:border,ty:h))
+            return mark.composited(over:photo.composited(over:base))
+        }
+        return mark.composited(over:img).cropped(to:e)
+    }
+}

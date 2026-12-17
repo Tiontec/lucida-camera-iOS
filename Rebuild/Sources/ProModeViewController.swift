@@ -47,6 +47,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private let audioOutput = AVCaptureAudioDataOutput()
     private static let logCtx = CIContext()
     private var slowMo = false
+    private weak var intervalSwitch: UISwitch?
     private var intervalMode = false
     private var intervalSec = 5
     private var intervalTimer: Timer?
@@ -59,6 +60,15 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     // 界面
     private let stage = UIView()
+    private let proZoom = DualZoomControl()
+    private let toolsBar = UIStackView()
+    private let mediaMode = UISegmentedControl(items: ["照片", "视频"])
+    private var toolRows: [Int: [UIView]] = [:]
+    private var openGroup: Int?
+    private let mint = UIColor(red: 0.46, green: 0.94, blue: 0.78, alpha: 1)
+    private var panelHeight: NSLayoutConstraint!
+    private var configured = false
+    private var stopping = false
     private let zebraOverlay = ProZebraOverlay()
     private let peakOverlay = ProPeakOverlay()
     private let histogramView = ProHistogramView()
@@ -88,24 +98,22 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         view.backgroundColor = .black
         overrideUserInterfaceStyle = .dark
         buildUi()
-        ensurePermission()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         UIApplication.shared.isIdleTimerDisabled = true
         startMotion()
+        if configured { startPreview() } else { ensurePermission() }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         UIApplication.shared.isIdleTimerDisabled = false
         motion.stopDeviceMotionUpdates()
-        intervalTimer?.invalidate(); intervalTimer = nil
-        sessionQueue.async { [weak self] in
-            guard let self = self, self.session.isRunning else { return }
-            self.session.stopRunning()
-        }
+        setInterval(false)
+        ready = false
+        sessionQueue.async { [session] in if session.isRunning { session.stopRunning() } }
     }
 
     private func ensurePermission() {
@@ -140,8 +148,18 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             self.device = dev; self.input = input
             self.session.beginConfiguration()
             self.session.sessionPreset = .photo
-            if self.session.canAddInput(input) { self.session.addInput(input) }
-            if self.session.canAddOutput(self.photoOutput) { self.session.addOutput(self.photoOutput) }
+            guard self.session.canAddInput(input) else {
+                self.session.commitConfiguration()
+                DispatchQueue.main.async { self.fail("相机输入不可用，请重新打开专业模式。") }
+                return
+            }
+            self.session.addInput(input)
+            guard self.session.canAddOutput(self.photoOutput) else {
+                self.session.commitConfiguration()
+                DispatchQueue.main.async { self.fail("无法配置照片输出") }
+                return
+            }
+            self.session.addOutput(self.photoOutput)
             self.videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
             self.videoOutput.alwaysDiscardsLateVideoFrames = true
             self.videoOutput.setSampleBufferDelegate(self, queue: self.analysisQueue)
@@ -155,114 +173,222 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 if self.session.canAddOutput(self.audioOutput) { self.session.addOutput(self.audioOutput) }
             }
             self.session.commitConfiguration()
-            self.session.startRunning()
             DispatchQueue.main.async {
+                guard !self.stopping else { return }
                 let pl = AVCaptureVideoPreviewLayer(session: self.session)
                 pl.videoGravity = .resizeAspectFill
                 pl.frame = self.stage.bounds
                 self.stage.layer.insertSublayer(pl, at: 0)
                 self.previewLayer = pl
-                self.ready = true
-                self.syncCapabilities()
-                self.updateInfo()
+                self.configured = true
+                if let c = pl.connection, c.isVideoOrientationSupported { c.videoOrientation = .portrait }
+                let high = min(30, dev.maxAvailableVideoZoomFactor)
+                self.proZoom.setRange(lo: 1, hi: max(1, high), current: 1)
+                self.startPreview()
             }
         }))
     }
 
-    // MARK: - 界面
+    private func startPreview() {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            if !self.session.isRunning { self.session.startRunning() }
+            let running = self.session.isRunning
+            DispatchQueue.main.async {
+                guard !self.stopping, self.view.window != nil else { return }
+                guard running, self.previewLayer?.connection != nil else {
+                    self.fail("取景启动失败，请检查相机权限或稍后重试。")
+                    return
+                }
+                self.ready = true
+                self.syncCapabilities()
+                self.updateInfo()
+            }
+        }
+    }
 
     private func buildUi() {
-        stage.backgroundColor = .black; stage.clipsToBounds = true
-        view.addSubview(stage)
-
-        for v in [zebraOverlay, peakOverlay, gridOverlay] as [UIView] {
-            v.isUserInteractionEnabled = false; v.isHidden = true
+        let g = view.safeAreaLayoutGuide
+        let album = UIButton(type: .system)
+        let options = UIButton(type: .system)
+        let controls: [(UIButton, String, String)] = [
+            (closeBtn, "chevron.left", "返回"), (album, "photo.on.rectangle", "相册"),
+            (options, "slider.horizontal.3", "格式、测光与拍摄选项")]
+        for (b, icon, title) in controls {
+            b.setImage(UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)), for: .normal)
+            b.accessibilityLabel = title
+            b.tintColor = .white
+            b.backgroundColor = UIColor(white: 1, alpha: 0.1)
+            b.layer.cornerRadius = 22
+            b.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        }
+        closeBtn.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        album.addAction(UIAction { [weak self] _ in
+            guard let self = self, self.ready, !self.recording else { return }
+            self.setInterval(false)
+            let a = DualAlbumViewController()
+            a.modalPresentationStyle = .fullScreen
+            self.present(a, animated: true)
+        }, for: .touchUpInside)
+        options.addAction(UIAction { [weak self] _ in self?.toggleGroup(5) }, for: .touchUpInside)
+        stage.backgroundColor = UIColor(white: 0.06, alpha: 1)
+        stage.clipsToBounds = true
+        stage.layer.cornerRadius = 14
+        stage.layer.cornerCurve = .continuous
+        for v in [zebraOverlay, peakOverlay, gridOverlay, histogramView] as [UIView] {
+            v.isUserInteractionEnabled = false; v.isHidden = true; v.backgroundColor = .clear
             stage.addSubview(v)
         }
-        histogramView.isHidden = true
-        view.addSubview(histogramView)
-
-        closeBtn.setImage(UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
-        closeBtn.tintColor = .white; closeBtn.backgroundColor = UIColor(white: 0, alpha: 0.45)
-        closeBtn.layer.cornerRadius = 22
-        closeBtn.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-
-        tabBar.selectedSegmentIndex = 0
-        tabBar.backgroundColor = UIColor(white: 0, alpha: 0.4)
-        tabBar.selectedSegmentTintColor = UIColor(white: 1, alpha: 0.22)
-        tabBar.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .normal)
-        tabBar.setTitleTextAttributes([.foregroundColor: UIColor.black], for: .selected)
+        histogramView.backgroundColor = UIColor(white: 0.05, alpha: 0.5)
+        histogramView.layer.cornerRadius = 8
+        proZoom.glass = DualSettings.shared.glass
+        stage.addSubview(proZoom)
+        proZoom.onZoom = { [weak self] zoom in
+            self?.sessionQueue.async { [weak self] in
+                guard let d = self?.device, (try? d.lockForConfiguration()) != nil else { return }
+                d.videoZoomFactor = min(d.maxAvailableVideoZoomFactor, max(d.minAvailableVideoZoomFactor, zoom))
+                d.unlockForConfiguration()
+            }
+        }
+        for s in [tabBar, mediaMode] {
+            s.selectedSegmentIndex = 0
+            s.backgroundColor = UIColor(white: 1, alpha: 0.08)
+            s.selectedSegmentTintColor = mint
+            s.setTitleTextAttributes([.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 12)], for: .normal)
+            s.setTitleTextAttributes([.foregroundColor: UIColor.black, .font: UIFont.boldSystemFont(ofSize: 12)], for: .selected)
+        }
         tabBar.addTarget(self, action: #selector(modeChanged), for: .valueChanged)
-
-        infoLabel.textColor = UIColor(white: 1, alpha: 0.75)
-        infoLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        infoLabel.textAlignment = .right; infoLabel.numberOfLines = 2
-
-        pitchLabel.textColor = dualYellow
-        pitchLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-
-        for v in [closeBtn, tabBar, infoLabel, pitchLabel] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
-
-        panelScroll.translatesAutoresizingMaskIntoConstraints = false
-        panelScroll.showsVerticalScrollIndicator = false
-        panelScroll.alwaysBounceVertical = true
-        panelScroll.backgroundColor = UIColor(white: 0.04, alpha: 0.94)
-        panelScroll.layer.cornerRadius = 22; panelScroll.layer.cornerCurve = .continuous
-        view.addSubview(panelScroll)
-        panelStack.axis = .vertical; panelStack.spacing = 11
+        mediaMode.addAction(UIAction { [weak self] _ in
+            self?.setInterval(false); self?.syncCaptureButton()
+        }, for: .valueChanged)
+        infoLabel.textColor = .white
+        infoLabel.text = "正在启动专业相机…"
+        pitchLabel.textColor = mint
+        for l in [infoLabel, pitchLabel] {
+            l.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            l.adjustsFontSizeToFitWidth = true; l.minimumScaleFactor = 0.65
+            l.textAlignment = .center
+        }
+        pitchLabel.backgroundColor = UIColor(white: 0, alpha: 0.4)
+        pitchLabel.layer.cornerRadius = 10; pitchLabel.clipsToBounds = true
+        stage.addSubview(pitchLabel)
+        toolsBar.distribution = .fillEqually
+        let labels = ["对焦", "白平衡", "曝光", "辅助", "拍摄"]
+        let icons = ["viewfinder", "thermometer.sun", "plusminus.circle", "chart.bar.xaxis", "camera.aperture"]
+        for i in labels.indices {
+            let b = UIButton(type: .system)
+            var c = UIButton.Configuration.plain()
+            c.image = UIImage(systemName: icons[i])
+            c.imagePlacement = .top; c.imagePadding = 3
+            c.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 16)
+            c.title = labels[i]
+            c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+                var a = attrs; a.font = .systemFont(ofSize: 11); return a
+            }
+            c.contentInsets = .zero
+            b.configuration = c
+            b.tintColor = .white
+            b.addAction(UIAction { [weak self] _ in self?.toggleGroup(i) }, for: .touchUpInside)
+            toolsBar.addArrangedSubview(b)
+        }
+        panelScroll.backgroundColor = UIColor(white: 0.085, alpha: 0.97)
+        panelScroll.layer.cornerRadius = 22
+        panelScroll.contentInsetAdjustmentBehavior = .never
+        panelScroll.isHidden = true
+        panelStack.axis = .vertical; panelStack.spacing = 10
         panelStack.translatesAutoresizingMaskIntoConstraints = false
         panelScroll.addSubview(panelStack)
-
-        shutterRing.layer.borderColor = UIColor.white.cgColor; shutterRing.layer.borderWidth = 4
-        shutterRing.layer.cornerRadius = 37; shutterRing.isUserInteractionEnabled = false
+        buildPanel()
+        let groups = [5,1,1,2,2,2,0,0,3,3,3,3,3,4,4,4,4,4,4,5]
+        for (row, group) in zip(panelStack.arrangedSubviews, groups) {
+            toolRows[group, default: []].append(row)
+        }
+        shutterRing.layer.borderColor = UIColor.white.cgColor; shutterRing.layer.borderWidth = 3
+        shutterRing.layer.cornerRadius = 34; shutterRing.isUserInteractionEnabled = false
         shutterBtn.addTarget(self, action: #selector(shutterTapped), for: .touchUpInside)
-        // 长按快门 = 录像（专业模式的录像入口；P/A/S/M 里任何档都能录）
+        shutterBtn.accessibilityLabel = "快门"
         let lp = UILongPressGestureRecognizer(target: self, action: #selector(shutterLongPress(_:)))
         lp.minimumPressDuration = 0.5
         shutterBtn.addGestureRecognizer(lp)
-        for v in [shutterRing, shutterBtn] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
-
-        buildPanel()
-
+        syncCaptureButton()
+        for v in [stage, closeBtn, tabBar, mediaMode, infoLabel, toolsBar, album, options, shutterRing, shutterBtn, panelScroll] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(v)
+        }
+        panelHeight = panelScroll.heightAnchor.constraint(equalToConstant: 170)
+        let content = panelScroll.contentLayoutGuide
         NSLayoutConstraint.activate([
-            stage.topAnchor.constraint(equalTo: view.topAnchor), stage.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            stage.leadingAnchor.constraint(equalTo: view.leadingAnchor), stage.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            closeBtn.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            closeBtn.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
-            closeBtn.widthAnchor.constraint(equalToConstant: 44), closeBtn.heightAnchor.constraint(equalToConstant: 44),
-            tabBar.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor), tabBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            tabBar.widthAnchor.constraint(equalToConstant: 190), tabBar.heightAnchor.constraint(equalToConstant: 34),
-            infoLabel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
-            infoLabel.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
-            infoLabel.leadingAnchor.constraint(greaterThanOrEqualTo: tabBar.trailingAnchor, constant: 10),
-            histogramView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 58),
-            histogramView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            histogramView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            histogramView.heightAnchor.constraint(equalToConstant: 56),
-            panelScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), panelScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            panelScroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            panelScroll.heightAnchor.constraint(equalToConstant: 252),
-            panelStack.topAnchor.constraint(equalTo: panelScroll.topAnchor, constant: 14),
-            panelStack.bottomAnchor.constraint(equalTo: panelScroll.bottomAnchor, constant: -14),
-            panelStack.leadingAnchor.constraint(equalTo: panelScroll.leadingAnchor, constant: 18),
-            panelStack.trailingAnchor.constraint(equalTo: panelScroll.trailingAnchor, constant: -18),
-            shutterRing.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            shutterRing.bottomAnchor.constraint(equalTo: panelScroll.topAnchor, constant: -18),
-            shutterRing.widthAnchor.constraint(equalToConstant: 74), shutterRing.heightAnchor.constraint(equalToConstant: 74),
+            closeBtn.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 8),
+            closeBtn.topAnchor.constraint(equalTo: g.topAnchor, constant: 4),
+            mediaMode.leadingAnchor.constraint(equalTo: closeBtn.trailingAnchor, constant: 8),
+            mediaMode.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
+            mediaMode.widthAnchor.constraint(equalTo: g.widthAnchor, multiplier: 0.29),
+            tabBar.leadingAnchor.constraint(equalTo: mediaMode.trailingAnchor, constant: 8),
+            tabBar.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -10),
+            tabBar.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
+            infoLabel.topAnchor.constraint(equalTo: closeBtn.bottomAnchor, constant: 2),
+            infoLabel.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 12),
+            infoLabel.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -12),
+            infoLabel.heightAnchor.constraint(equalToConstant: 20),
+            stage.topAnchor.constraint(equalTo: infoLabel.bottomAnchor, constant: 5),
+            stage.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 6),
+            stage.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -6),
+            stage.bottomAnchor.constraint(equalTo: toolsBar.topAnchor, constant: -4),
+            toolsBar.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 8),
+            toolsBar.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -8),
+            toolsBar.heightAnchor.constraint(equalToConstant: 56),
+            toolsBar.bottomAnchor.constraint(equalTo: shutterRing.topAnchor, constant: -6),
+            shutterRing.centerXAnchor.constraint(equalTo: g.centerXAnchor),
+            shutterRing.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -8),
+            shutterRing.widthAnchor.constraint(equalToConstant: 68), shutterRing.heightAnchor.constraint(equalToConstant: 68),
             shutterBtn.centerXAnchor.constraint(equalTo: shutterRing.centerXAnchor),
             shutterBtn.centerYAnchor.constraint(equalTo: shutterRing.centerYAnchor),
-            shutterBtn.widthAnchor.constraint(equalToConstant: 74), shutterBtn.heightAnchor.constraint(equalToConstant: 74),
-            pitchLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            pitchLabel.bottomAnchor.constraint(equalTo: shutterRing.topAnchor, constant: -8),
+            shutterBtn.widthAnchor.constraint(equalToConstant: 54), shutterBtn.heightAnchor.constraint(equalToConstant: 54),
+            album.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 26),
+            album.centerYAnchor.constraint(equalTo: shutterRing.centerYAnchor),
+            options.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -26),
+            options.centerYAnchor.constraint(equalTo: shutterRing.centerYAnchor),
+            panelScroll.leadingAnchor.constraint(equalTo: stage.leadingAnchor, constant: 6),
+            panelScroll.trailingAnchor.constraint(equalTo: stage.trailingAnchor, constant: -6),
+            panelScroll.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -4), panelHeight,
+            panelStack.topAnchor.constraint(equalTo: content.topAnchor, constant: 13),
+            panelStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -13),
+            panelStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            panelStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            panelStack.widthAnchor.constraint(equalTo: panelScroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
+    }
+
+    private func toggleGroup(_ group: Int) {
+        openGroup = openGroup == group ? nil : group
+        for (index, rows) in toolRows { rows.forEach { $0.isHidden = index != openGroup } }
+        for (index, tool) in toolsBar.arrangedSubviews.enumerated() { tool.tintColor = index == openGroup ? mint : .white }
+        panelHeight.constant = min(stage.bounds.height * 0.58, 28 + CGFloat(toolRows[group]?.count ?? 1) * 44)
+        panelScroll.isHidden = openGroup == nil
+        panelScroll.contentOffset = .zero
+        proZoom.isHidden = openGroup != nil
+        pitchLabel.isHidden = openGroup != nil
+        if let open = openGroup, open == 2 { infoLabel.text = "M 调 ISO 与快门 · S 调快门 · EV 调曝光补偿" }
+    }
+
+    private func syncCaptureButton() {
+        intervalSwitch?.isEnabled = !recording && mediaMode.selectedSegmentIndex == 0
+        mediaMode.isEnabled = !recording
+        shutterBtn.backgroundColor = mediaMode.selectedSegmentIndex == 1 || recording ? .systemRed : .white
+        shutterBtn.layer.cornerRadius = recording ? 12 : 27
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        let w = stage.bounds.width, h = stage.bounds.height
+        CATransaction.begin(); CATransaction.setDisableActions(true)
         previewLayer?.frame = stage.bounds
-        zebraOverlay.frame = stage.bounds
-        peakOverlay.frame = stage.bounds
-        gridOverlay.frame = stage.bounds
+        CATransaction.commit()
+        for v in [zebraOverlay, peakOverlay, gridOverlay] as [UIView] { v.frame = stage.bounds }
+        histogramView.frame = CGRect(x: 10, y: 10, width: min(132, w * 0.36), height: 75)
+        proZoom.frame = CGRect(x: 0, y: max(0, h - 160), width: w, height: 160)
+        pitchLabel.frame = CGRect(x: (w - 150)/2, y: h - 85, width: 150, height: 21)
     }
 
     // MARK: - 面板控件
@@ -271,12 +397,12 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         addSeg("测光", ["中央", "矩阵", "点测"], 0) { [weak self] i in self?.setMeter(i) }
         addSlider("色温", 2000...8000, Float(kelvin), "K") { [weak self] v in self?.kelvin = Double(v); self?.applyWB() }
         addSlider("色调", -1...1, tint, "") { [weak self] v in self?.tint = v; self?.applyWB() }
-        addSlider("ISO", 50...4000, iso, "") { [weak self] v in self?.iso = v; self?.applyExposure() }
+        addSlider("ISO", 50...4000, iso, "") { [weak self] v in self?.iso = v; self?.exposureChanged(.m) }
         let shutterIdx = shutter > 0 ? Float(Foundation.log2(1 / shutter)) : 0
         addSlider("快门", 0...10, shutterIdx, "s") { [weak self] v in
-            self?.shutter = pow(2.0, -Double(v)); self?.applyExposure()
+            self?.shutter = pow(2.0, -Double(v)); self?.exposureChanged(self?.mode == .m ? .m : .s)
         }
-        addSlider("EV", -3...3, evBias, "") { [weak self] v in self?.evBias = v; self?.applyExposure() }
+        addSlider("EV", -3...3, evBias, "") { [weak self] v in self?.evBias = v; self?.exposureChanged(.a) }
         addSlider("对焦", 0...1, focusPos, "") { [weak self] v in self?.focusPos = v; self?.applyFocus() }
         addToggle("对焦峰值", false) { [weak self] on in self?.peakOn = on; self?.peakOverlay.isHidden = !on }
         addToggle("斑马纹", false) { [weak self] on in self?.zebraOn = on; self?.zebraOverlay.isHidden = !on }
@@ -287,7 +413,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         addSeg("格式", ["JPEG", "HEIF", "RAW"], 0) { [weak self] i in self?.photoFormat = i }
         addToggle("包围曝光", false) { [weak self] on in self?.bracketMode = on }
         addToggle("间隔拍摄", false) { [weak self] on in self?.setInterval(on) }
-        addSlider("间隔秒", 1...60, Float(intervalSec), "s") { [weak self] v in self?.intervalSec = Int(v.rounded()) }
+        addSlider("间隔秒", 1...60, Float(intervalSec), "秒") { [weak self] v in self?.intervalSec = Int(v.rounded()) }
         addToggle("LOG 曲线", false) { [weak self] on in self?.logOn = on }
         addToggle("慢动作 120fps", false) { [weak self] on in self?.setSlowMo(on) }
         let presetRow = UIStackView(); presetRow.axis = .horizontal; presetRow.spacing = 10
@@ -327,7 +453,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         s.setTitleTextAttributes([.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 12)], for: .normal)
         s.setTitleTextAttributes([.foregroundColor: UIColor.black, .font: UIFont.systemFont(ofSize: 12, weight: .semibold)], for: .selected)
         s.backgroundColor = UIColor(white: 1, alpha: 0.06)
-        s.selectedSegmentTintColor = UIColor(white: 1, alpha: 0.2)
+        s.selectedSegmentTintColor = mint
         s.addAction(UIAction { [weak s] _ in change(s?.selectedSegmentIndex ?? sel) }, for: .valueChanged)
         let row = UIStackView(arrangedSubviews: [l, s])
         row.axis = .horizontal; row.spacing = 10; row.alignment = .center
@@ -338,13 +464,9 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         let l = proLabel(title, width: 64)
         let s = UISlider()
         s.minimumValue = range.lowerBound; s.maximumValue = range.upperBound; s.value = value
-        s.minimumTrackTintColor = dualYellow
+        s.minimumTrackTintColor = mint
         s.maximumTrackTintColor = UIColor(white: 1, alpha: 0.2)
-        s.addAction(UIAction { [weak s] _ in
-            guard let sv = s else { return }
-            change(sv.value)
-            sv.accessibilityValue = self.fmt(sv.value, unit)
-        }, for: .valueChanged)
+
         let v = UILabel()
         v.textColor = UIColor(white: 1, alpha: 0.6)
         v.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
@@ -352,7 +474,14 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         v.translatesAutoresizingMaskIntoConstraints = false
         v.widthAnchor.constraint(equalToConstant: 56).isActive = true
         v.text = fmt(value, unit)
-        sliderDisplays.append((s, { [weak v] val in v?.text = self.fmt(val, unit) }))
+        let display: (Float) -> Void = { [weak self, weak v] value in v?.text = self?.fmt(value, unit) }
+        sliderDisplays.append((s, display))
+        s.addAction(UIAction { [weak s, weak v] _ in
+            guard let slider = s else { return }
+            display(slider.value)
+            slider.accessibilityValue = v?.text
+            change(slider.value)
+        }, for: .valueChanged)
         let row = UIStackView(arrangedSubviews: [l, s, v])
         row.axis = .horizontal; row.spacing = 10; row.alignment = .center
         panelStack.addArrangedSubview(row)
@@ -360,7 +489,8 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     private func addToggle(_ title: String, _ on: Bool, _ change: @escaping (Bool) -> Void) {
         let l = proLabel(title, width: 110)
-        let sw = UISwitch(); sw.isOn = on; sw.onTintColor = dualYellow
+        let sw = UISwitch(); sw.isOn = on; sw.onTintColor = mint
+        if title == "间隔拍摄" { intervalSwitch = sw }
         sw.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
         sw.addAction(UIAction { [weak sw] _ in change(sw?.isOn ?? on) }, for: .valueChanged)
         let row = UIStackView(arrangedSubviews: [l, sw])
@@ -393,12 +523,13 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 try d.lockForConfiguration()
                 switch m {
                 case .p:
+                    d.setExposureTargetBias(0, completionHandler: nil)
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
                     if d.isFocusModeSupported(AVCaptureDevice.FocusMode.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
                     if d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
                 case .a:
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
-                    d.setExposureTargetBias(ev, completionHandler: nil)
+                    d.setExposureTargetBias(min(d.maxExposureTargetBias, max(d.minExposureTargetBias, ev)), completionHandler: nil)
                 case .s:
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
                         let want = CMTime(seconds: sh, preferredTimescale: 6000)
@@ -409,12 +540,12 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
                         let want = CMTime(seconds: sh, preferredTimescale: 6000)
                         let dur = (want > d.activeFormat.maxExposureDuration) ? d.activeFormat.maxExposureDuration : ((want < d.activeFormat.minExposureDuration) ? d.activeFormat.minExposureDuration : want)
-                        d.setExposureModeCustom(duration: dur, iso: isov, completionHandler: nil)
+                        d.setExposureModeCustom(duration: dur, iso: min(d.activeFormat.maxISO, max(d.activeFormat.minISO, isov)), completionHandler: nil)
                     }
-                    if d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked) { d.setFocusModeLocked(lensPosition: focus, completionHandler: nil) }
+                    if d.isLockingFocusWithCustomLensPositionSupported { d.setFocusModeLocked(lensPosition: focus, completionHandler: nil) }
                     if d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked) {
                         let g = ProModeViewController.wbGains(forKelvin: k)
-                        let gains = AVCaptureDevice.WhiteBalanceGains(redGain: g.0, greenGain: g.1, blueGain: g.2)
+                        let gains = AVCaptureDevice.WhiteBalanceGains(redGain: min(g.0, d.maxWhiteBalanceGain), greenGain: min(g.1, d.maxWhiteBalanceGain), blueGain: min(g.2, d.maxWhiteBalanceGain))
                         d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
                     }
                 }
@@ -449,6 +580,14 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         }))
     }
 
+    private func exposureChanged(_ target: Mode) {
+        if mode != target {
+            mode = target
+            tabBar.selectedSegmentIndex = mode == .m ? 3 : (mode == .s ? 2 : 1)
+            applyMode()
+        } else { applyExposure() }
+    }
+
     private func applyExposure() {
         guard let d = device else { return }
         let m = mode, ev = evBias, sh = shutter, isov = iso
@@ -457,12 +596,12 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 try d.lockForConfiguration()
                 switch m {
                 case .p, .a:
-                    d.setExposureTargetBias(ev, completionHandler: nil)
+                    d.setExposureTargetBias(min(d.maxExposureTargetBias, max(d.minExposureTargetBias, ev)), completionHandler: nil)
                 case .s, .m:
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
                         let want = CMTime(seconds: sh, preferredTimescale: 6000)
                         let dur = (want > d.activeFormat.maxExposureDuration) ? d.activeFormat.maxExposureDuration : ((want < d.activeFormat.minExposureDuration) ? d.activeFormat.minExposureDuration : want)
-                        d.setExposureModeCustom(duration: dur, iso: m == .m ? isov : AVCaptureDevice.currentISO, completionHandler: nil)
+                        d.setExposureModeCustom(duration: dur, iso: m == .m ? min(d.activeFormat.maxISO, max(d.activeFormat.minISO, isov)) : AVCaptureDevice.currentISO, completionHandler: nil)
                     }
                 }
                 d.unlockForConfiguration()
@@ -474,7 +613,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         guard let d = device else { return }
         let f = focusPos
         sessionQueue.async(execute: DispatchWorkItem(block: {
-            guard d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked) else { return }
+            guard d.isLockingFocusWithCustomLensPositionSupported else { return }
             do {
                 try d.lockForConfiguration()
                 d.setFocusModeLocked(lensPosition: max(0, min(1, f)), completionHandler: nil)
@@ -500,8 +639,9 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     private func setInterval(_ on: Bool) {
         intervalTimer?.invalidate(); intervalTimer = nil
-        intervalMode = on
-        guard on else { return }
+        intervalMode = on && mediaMode.selectedSegmentIndex == 0 && !recording && ready
+        intervalSwitch?.isOn = intervalMode
+        guard intervalMode else { return }
         let sec = max(1, intervalSec)
         intervalTimer = Timer.scheduledTimer(withTimeInterval: Double(sec), repeats: true) { [weak self] _ in
             self?.shutterTapped()
@@ -550,7 +690,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         guard let d = device else { return }
         let wbOK = d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked)
         let customOK = d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom)
-        let focusOK = d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked)
+        let focusOK = d.isLockingFocusWithCustomLensPositionSupported
         var note = ""
         if !wbOK { note += "此设备不支持手动白平衡 " }
         if !customOK { note += "不支持手动曝光 " }
@@ -583,7 +723,10 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     // MARK: - 拍照
 
     @objc private func shutterTapped() {
-        guard ready, !recording else { return }
+        guard ready else { return }
+        if recording { sessionQueue.async { self.movieOutput.stopRecording() }; return }
+        if mediaMode.selectedSegmentIndex == 1 { recordTapped(); return }
+        guard photoOutput.connection(with: .video)?.isActive == true else { return }
         if slowMo { infoLabel.text = "慢动作模式只录像：长按快门录制"; return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if bracketMode {
@@ -627,7 +770,8 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pro-\(UUID().uuidString).\(ext)")
         try? outData.write(to: tmp)
         DispatchQueue.main.async {
-            PhotoSaver.save(file: tmp, isVideo: false) { _, _ in
+            PhotoSaver.saveWithID(file: tmp, isVideo: false) { ok, msg, id in
+                if ok { DualLibrary.add(id) } else { self.panoAlert("保存失败", msg ?? "无法保存照片") }
                 try? FileManager.default.removeItem(at: tmp)
             }
         }
@@ -654,6 +798,8 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     private func recordTapped() {
         guard ready, !recording else { return }
+        setInterval(false)
+        recording = true; syncCaptureButton()
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
             if !self.session.outputs.contains(where: { $0 === self.movieOutput }) {
@@ -661,19 +807,25 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 if self.session.canAddOutput(self.movieOutput) { self.session.addOutput(self.movieOutput) }
                 self.session.commitConfiguration()
             }
+            guard let connection = self.movieOutput.connection(with: .video) else {
+                DispatchQueue.main.async { self.recording = false; self.syncCaptureButton(); self.panoAlert("无法录像", "当前相机配置不支持录像") }
+                return
+            }
+            if connection.isVideoOrientationSupported { connection.videoOrientation = .portrait }
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("pro-\(UUID().uuidString).mov")
             self.movieOutput.startRecording(to: url, recordingDelegate: self)
-            DispatchQueue.main.async { self.recording = true }
+
         }
     }
 
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: (any Error)?) {
         let u = outputFileURL
         DispatchQueue.main.async {
-            PhotoSaver.save(file: u, isVideo: true) { _, _ in
+            PhotoSaver.saveWithID(file: u, isVideo: true) { ok, msg, id in
+                if ok { DualLibrary.add(id) } else { self.panoAlert("保存失败", msg ?? "无法保存视频") }
                 try? FileManager.default.removeItem(at: u)
             }
-            self.recording = false
+            self.recording = false; self.syncCaptureButton()
         }
     }
 
@@ -785,19 +937,29 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         shutter = d["shutter"] as? Double ?? shutter
         evBias = Float(d["ev"] as? Double ?? Double(evBias))
         focusPos = Float(d["focus"] as? Double ?? Double(focusPos))
-        applyMode()
+        syncParameterSliders(); applyMode()
         infoLabel.text = "预设已载入"
+    }
+
+    private func syncParameterSliders() {
+        let values: [Float] = [Float(kelvin), tint, iso, Float(Foundation.log2(1 / max(0.00001,shutter))), evBias, focusPos]
+        for (pair, value) in zip(sliderDisplays, values) {
+            pair.0.value = value; pair.1(value)
+        }
     }
 
     private func resetAll() {
         mode = .p; tabBar.selectedSegmentIndex = 0
         kelvin = 6500; tint = 0; iso = 400; shutter = 1.0 / 60.0; evBias = 0; focusPos = 0.5
-        applyMode()
+        syncParameterSliders(); applyMode()
         infoLabel.text = "已恢复自动"
     }
 
     @objc private func closeTapped() {
-        dismiss(animated: true) { [weak self] in self?.onFinish?() }
+        guard !recording, !stopping else { return }
+        stopping = true
+        let finish = onFinish
+        dismiss(animated: true, completion: finish)
     }
 }
 

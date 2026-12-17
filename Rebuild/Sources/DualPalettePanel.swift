@@ -198,7 +198,8 @@ enum PadImage {
 }
 
 /// 二维调色盘：横向 = 颜色，纵向 = 色调（上为正）；每个预设自己的彩色底图 + 13×13 点阵（和落点同行同列的点更亮）+ 白色旋钮
-private final class PadView: UIView {
+final class PadView: UIView {
+    var onBegin: (() -> Void)?
     var onMove: ((Double, Double) -> Void)?
     var glass = false
     private var x = 0.0, y = 0.0
@@ -239,7 +240,7 @@ private final class PadView: UIView {
         if abs(nx) < 0.04 { nx = 0 }; if abs(ny) < 0.04 { ny = 0 }          // 靠近中线自动吸附到 0
         x = nx; y = ny; dots.x = x; dots.y = y; dots.setNeedsDisplay(); layoutKnob(); onMove?(x, y)
     }
-    override func touchesBegan(_ t: Set<UITouch>, with e: UIEvent?) { if let p = t.first?.location(in: self) { upd(p) } }
+    override func touchesBegan(_ t: Set<UITouch>, with e: UIEvent?) { onBegin?(); if let p = t.first?.location(in: self) { upd(p) } }
     override func touchesMoved(_ t: Set<UITouch>, with e: UIEvent?) { if let p = t.first?.location(in: self) { upd(p) } }
 }
 

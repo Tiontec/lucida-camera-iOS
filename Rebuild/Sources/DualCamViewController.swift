@@ -6,7 +6,7 @@ import os        // os_proc_available_memory()
 
 /// 原生双摄相机界面：取景（引擎合成的画面）+ 顶部 / 底部控件 + 变焦转盘 + 调色面板 + 设置 + 相册。
 final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate {
-    enum Mode { case photo, video }
+    enum Mode { case photo, video, night }
     struct Item { var kind: String; var url: URL; var saved: Bool }
 
     var startMode: Mode = .photo
@@ -15,6 +15,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private let engine = DualCamEngine()
     private let st = DualSettings.shared
     private var mode: Mode = .photo
+    private var modeIndex: Int { mode == .video ? 0 : (mode == .night ? 2 : 1) }
+    private var nightBusy = false
     private var items: [Item] = []
     private var finished = false, ready = false, reconfiguring = false
     private var saving = 0
@@ -35,7 +37,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private let shutter = UIButton(type: .custom)
     private let shutterRing = UIView()
     private let thumb = UIButton(type: .custom)
-    private let modeSlider = GlassModeSlider(items: ["视频", "照片"], selected: 1)     // 视频 / 照片：液态玻璃胶囊滑块（iPhone 相机同款）
+    private let modeSlider = GlassModeSlider(items: ["视频", "照片", "夜景"], selected: 1, itemWidth: UIScreen.main.bounds.width < 370 ? 43 : 56)     // 视频 / 照片：液态玻璃胶囊滑块（iPhone 相机同款）
     private let toastBox = DualToastView()
     private let hintStack = UIStackView()          // 取景框左上角：实况计时 + 提示条，从上往下排
     private let timerLabel = UILabel()
@@ -235,12 +237,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         view.backgroundColor = .black
         applySkin()
         view.addSubview(zoomMini)
+        engine.onOverview = { [weak self] frame, factor in self?.zoomMini.display(frame, factor: factor) }
         zoomMini.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             zoomMini.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
             zoomMini.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 96),
-            zoomMini.widthAnchor.constraint(equalToConstant: 84),
-            zoomMini.heightAnchor.constraint(equalToConstant: 56)])
+            zoomMini.widthAnchor.constraint(equalToConstant: 86),
+            zoomMini.heightAnchor.constraint(equalToConstant: 114)])
         islandView.backgroundColor = .black
         islandView.layer.borderWidth = 1
         islandView.layer.borderColor = UIColor(white: 1, alpha: 0.28).cgColor   // 黑底上的细边，看得见
@@ -455,7 +458,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         countLabel.shadowColor = UIColor(white: 0, alpha: 0.5); countLabel.shadowOffset = CGSize(width: 0, height: 2)
         countLabel.isHidden = true; countLabel.isUserInteractionEnabled = false
         view.addSubview(zoomCtl)
-        zoomCtl.onZoom = { [weak self] z in guard let self = self else { return }; self.engine.setZoom(back: self.mainIsBack, z); self.zoomMini.update(zoom: z, threshold: self.zoomFrameThreshold) }
+        zoomCtl.onZoom = { [weak self] z in guard let self = self else { return }; self.engine.setZoom(back: self.mainIsBack, z); self.zoomMini.update(zoom: self.mainIsBack ? z : 0, threshold: self.zoomFrameThreshold) }
         zoomCtl.onSettle = { [weak self] z in self?.zoomSettled(z) }
 
         // 顶部
@@ -550,7 +553,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         btnShape.frame = CGRect(x: 58, y: y0, width: 34, height: 34)
         btnTorch.frame = CGRect(x: W - 50, y: y0, width: 34, height: 34)
         btnMirror.frame = CGRect(x: W - 92, y: y0, width: 34, height: 34)
-        modeSlider.frame = CGRect(x: (W - 132) / 2, y: y0, width: 132, height: 34)
+        let width = modeSlider.intrinsicContentSize.width
+        modeSlider.frame = CGRect(x: (W - width) / 2, y: y0, width: width, height: 34)
         // 第二行：缩略图 · 快门 · 翻转
         let cy: CGFloat = 8 + 34 + 16 + 38
         shutterRing.frame = CGRect(x: W / 2 - 38, y: cy - 38, width: 76, height: 76); shutterRing.layer.cornerRadius = 38
@@ -626,7 +630,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func syncZoomRange(resetTo z: CGFloat?) {
         let (lo, hi) = engine.zoomRange(back: mainIsBack)
-        zoomCtl.setRange(lo: lo, hi: hi, current: z ?? engine.currentZoom(back: mainIsBack))
+        let current = z ?? engine.currentZoom(back: mainIsBack)
+        zoomCtl.setRange(lo: lo, hi: hi, current: current)
+        zoomMini.update(zoom: mainIsBack ? current : 0, threshold: zoomFrameThreshold)
     }
     private func syncSpecPill() {
         let fmt = st.heif ? "HEIF" : "JPEG"
@@ -646,7 +652,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         btnTorch.isEnabled = !(!engine.dual && !mainIsBack); btnTorch.alpha = btnTorch.isEnabled ? 1 : 0.4
     }
     private func syncTabs() {
-        modeSlider.select(mode == .video ? 0 : 1, animated: true)
+        modeSlider.select(modeIndex, animated: true)
         let vid = mode == .video
         UIView.animate(withDuration: 0.3) {
             self.shutter.backgroundColor = vid ? UIColor(red: 0.937, green: 0.325, blue: 0.314, alpha: 1) : .white
@@ -661,8 +667,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     // MARK: - 动作
 
     private func modeSliderChanged(_ i: Int) {
-        guard !engine.isRecording else { modeSlider.select(mode == .video ? 0 : 1, animated: true); return }     // 录像中不能切：胶囊弹回
-        mode = i == 0 ? .video : .photo
+        guard !engine.isRecording else { modeSlider.select(modeIndex, animated: true); return }     // 录像中不能切：胶囊弹回
+        mode = i == 0 ? .video : (i == 2 ? .night : .photo)
+        if mode == .night { say("夜景 · 多帧合成，请握稳手机", 2) }
         engine.liveEnabled = st.liveOn && mode == .photo
         syncTabs(); layoutBottom(); syncButtons()
     }
@@ -899,13 +906,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     /// 专业模式退出（onFinish）后再把引擎启动回来。
     private func openProMode() {
         guard !engine.isRecording, !recUI else { say("录制中无法进入专业模式", 3); return }
-        engine.stop()
-        let v = ProModeViewController()
-        v.onFinish = { [weak self] in
+        engine.stop { [weak self] in
             guard let self = self else { return }
-            self.engine.start()
+            guard self.presentedViewController == nil else { self.engine.start(); return }
+            let v = ProModeViewController()
+            v.onFinish = { [weak self] in self?.engine.start() }
+            self.present(v, animated: true)
         }
-        present(v, animated: true)
     }
 
     @objc private func openAlbum() {
@@ -1023,8 +1030,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             return
         }
         // 调色盘没开：取景框左右滑动 = 切换 视频 / 照片（iPhone 相机同款；录像中不能切，胶囊弹回）
-        let target = g.direction == .left ? 0 : 1          // 滑块上「视频」在左（0）、「照片」在右（1）；往左滑 = 切到左边的视频
-        guard target != (mode == .video ? 0 : 1) else { return }
+        let target = min(2, max(0, modeIndex + (g.direction == .left ? -1 : 1)))
+        guard target != modeIndex else { return }
         modeSliderChanged(target)
     }
 
@@ -1148,7 +1155,24 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func fireShutter() {
         guard ready, !reconfiguring, !flashBusy else { return }
-        if mode == .photo { takePhoto() }
+        if mode == .night {
+            guard !nightBusy, engine.photoPending == 0 else { say("正在处理上一张照片"); return }
+            nightBusy = true
+            view.isUserInteractionEnabled = false
+            say("夜景合成中，请保持稳定", 3)
+            let url = newFile("jpg")
+            engine.takeNight(to: url) { [weak self] count, error in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.nightBusy = false
+                    self.view.isUserInteractionEnabled = true
+                    if let message = error { self.say(message); return }
+                    self.store(url, isVideo: false)
+                    self.say(count > 1 ? "夜景 · \(count) 帧合成" : "夜景 · 单帧降噪")
+                }
+            }
+        }
+        else if mode == .photo { takePhoto() }
         else if engine.isRecording || recUI { stopRecording() }       // 录像刚启动、第一帧还没到的那几百毫秒里点停止，也算数
         else if liveTasks.contains(where: { $0.phase < 2 }) { say("还有实况在拍 / 合成，等它们完成再录像") }
         else { startRecording() }

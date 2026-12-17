@@ -223,9 +223,11 @@ final class GradeState {
     private var cubeBusy = false
     private let cubeQueue = DispatchQueue(label: "lucida.grade.cube", qos: .userInitiated)
     private let storeKey: String?
+    private let localFilter: FilterItem?
     private var saveWork: DispatchWorkItem?
 
-    init(storeKey: String? = nil) {
+    init(storeKey: String? = nil, localFilter: FilterItem? = nil) {
+        self.localFilter = localFilter
         self.storeKey = storeKey
         if let k = storeKey, let d = UserDefaults.standard.dictionary(forKey: k) {
             _preset = max(0, min(stylePresets.count - 1, (d["p"] as? Int) ?? 0))
@@ -297,7 +299,7 @@ final class GradeState {
         let p = s.preset
         let tp = texParams(tex: s.tex, tv: s.tv, gr: s.gr)
         return GradeMath(tnt: p.cast, amt: p.ca * s.str, tone: s.y * s.str * SharedGrade.toneK, sat: s.x * s.str * SharedGrade.satK, con: p.con * s.str, fade: p.fade * s.str * SharedGrade.fadeK,
-                         fp: withFilter ? FilterStore.merged(with: tp) : tp)
+                         fp: withFilter ? FilterStore.merged(with: tp, filter: localFilter) : tp)
     }
 
     /// 画面上完全没有调色（含滤镜）：引擎据此决定要不要套调色
