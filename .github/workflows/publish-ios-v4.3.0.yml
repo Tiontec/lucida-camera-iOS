@@ -1,0 +1,83 @@
+name: 发布 iOS 4.3.0
+on:
+  push:
+    branches: ['publish/ios-v4.3.0']
+    paths: ['.github/workflows/publish-ios-v4.3.0.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: lucida-ios-release-v4.3.0
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Tiontec/lucida-camera-iOS
+      RUN_ID: '50030720805'
+      TARGET_SHA: 568c2e47a6a867672c0894bec38b76feb16a4ac3
+      RELEASE_TAG: v4.3.0
+    steps:
+      - name: 核实成功构建并下载对应的三个产物
+        shell: bash
+        run: |
+          set -euo pipefail
+          git_sha="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .head_sha)"
+          result="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .conclusion)"
+          test "$git_sha" = "fd0e9b6dec74628bd14ebe20d5218c3815ce71eb"
+          test "$(gh api "repos/$GH_REPO/commits/$git_sha" --jq '.parents[0].sha')" = "$TARGET_SHA"
+          test "$result" = success
+          mkdir incoming assets
+          gh api "repos/$GH_REPO/actions/artifacts/17104312607/zip" > incoming/ipa
+          gh api "repos/$GH_REPO/actions/artifacts/17104238976/zip" > incoming/source
+          gh api "repos/$GH_REPO/actions/artifacts/17104238984/zip" > incoming/notes
+          python3 - <<'PY'
+          import io
+          import zipfile
+          from pathlib import Path
+          expected = {
+              'ipa': 'LucidaRebuild-ios-4.3.0-unsigned.ipa',
+              'source': 'LucidaRebuild-ios-4.3.0.zip',
+              'notes': 'LucidaRebuild-ios-4.3.0-CHANGES.md',
+          }
+          for key, name in expected.items():
+              payload = Path('incoming', key).read_bytes()
+              if zipfile.is_zipfile(io.BytesIO(payload)):
+                  with zipfile.ZipFile(io.BytesIO(payload)) as z:
+                      matches = [entry for entry in z.namelist() if Path(entry).name == name and not entry.endswith('/')]
+                      if len(matches) == 1:
+                          payload = z.read(matches[0])
+              if key == 'notes':
+                  assert payload.decode('utf-8-sig').startswith('# 4.3.0 更新说明')
+              else:
+                  with zipfile.ZipFile(io.BytesIO(payload)) as z:
+                      assert z.testzip() is None
+                      names = z.namelist()
+                      if key == 'ipa':
+                          assert any(n.startswith('Payload/') and n.endswith('.app/Info.plist') for n in names)
+                      else:
+                          assert any(n.endswith('/project.yml') or n == 'project.yml' for n in names)
+              Path('assets', name).write_bytes(payload)
+              print(f'Validated {name}: {len(payload)} bytes')
+          PY
+      - name: 更新发布说明并发布到 Releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes='assets/LucidaRebuild-ios-4.3.0-CHANGES.md'
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo 'v4.3.0 already exists; refusing to replace it automatically.'
+            exit 1
+          fi
+          echo "7a3ba8227bcc3defac1f6ce1a1f33759d37706b55df9281f179ed0412bf04fdc  assets/LucidaRebuild-ios-4.3.0-unsigned.ipa" | sha256sum -c -
+          echo "bc4873c626aae082d4fe1e4a698f1eb2fc125050347631216ff6fa7724bacf2f  assets/LucidaRebuild-ios-4.3.0.zip" | sha256sum -c -
+          echo "9bb2d22b5c87d4284e47b5f00a92b0eb12ea34cb4f3db65fd51f622a42bc9b5e  assets/LucidaRebuild-ios-4.3.0-CHANGES.md" | sha256sum -c -
+          gh release create "$RELEASE_TAG" --repo "$GH_REPO" --target "$TARGET_SHA" --draft \
+            --title '澄影重构版 iOS 4.3.0' --notes-file "$notes" \
+            assets/LucidaRebuild-ios-4.3.0-unsigned.ipa assets/LucidaRebuild-ios-4.3.0.zip "$notes"
+          gh release edit "$RELEASE_TAG" --repo "$GH_REPO" --draft=false --latest
+          gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft,url,assets --jq '{isDraft,url,assets:[.assets[].name]}'
+
