@@ -269,7 +269,7 @@ final class GradeState {
         guard let i = stylePresets.firstIndex(where:{ $0.sid == color.preset }),
               color.levels.count == 4, color.levels.indices.contains(color.texture) else { return }
         lock.lock()
-        _preset = i; _x = color.x; _y = color.y; _str = color.str
+        _preset = i; _x = color.x; _y = color.y; _str = color.strength
         _tex = color.texture; _tvm = color.levels; _tv = _tvm[_tex]; _gr = color.grain
         touched(); lock.unlock()
     }
