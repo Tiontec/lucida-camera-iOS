@@ -246,7 +246,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         startSplashIfOn()
-        if panoOpened { panoOpened = false; engine.start() }
+        if panoOpened { panoOpened = false; engine.start(); syncOverlays() }
     }
 
     override func viewDidLoad() {
@@ -365,7 +365,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func syncOverlays() {
         gridView.isHidden = !st.gridLines
         levelView.isHidden = !st.level
-        if st.level, motion.isDeviceMotionAvailable {
+        if !panoOpened, st.level, motion.isDeviceMotionAvailable {
             if !motion.isDeviceMotionActive {
                 motion.deviceMotionUpdateInterval = 1.0 / 30
                 motion.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
@@ -931,6 +931,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         guard !engine.isRecording, !recUI else { say("录制中无法打开 360° 全景", 3); return }
         engine.stop()                                          // 全景拍摄页要自己用相机：先把这里的相机会话停掉，回来时 viewDidAppear 再启动
         panoOpened = true
+        if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
         present(PanoListViewController(), animated: true)
     }
 

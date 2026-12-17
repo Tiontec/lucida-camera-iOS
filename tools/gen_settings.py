@@ -42,7 +42,7 @@ C = []
 
 # 2. 界面与外观 ▶
 C.append(coll("appearance", "界面与外观", "page", summary="皮肤 · 面板 · 大小 · 字体", icon="paintbrush",
-  intro="界面风格和面板样式现在可以用；皮肤、大小和字体的设置还在适配中。", groups=[
+  intro="液态玻璃、字体和控件大小可分别设置。自定义皮肤请在功能面板中导入。", groups=[
     group([item("glassStyle", "界面风格", "radio", default="plain", inline=True, icon="drop", options=[
         opt("frosted", "毛玻璃", "半透明深色 + 高光描边", short="毛玻璃"),
         opt("liquid", "液态玻璃", "iOS 26 及以上用系统原生液态玻璃；低版本自动用普通毛玻璃", short="液态玻璃", plat="ios"),

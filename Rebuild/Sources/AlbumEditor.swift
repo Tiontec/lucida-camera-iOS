@@ -73,6 +73,7 @@ final class AlbumEditor: UIViewController {
             if restoreColor {
                 editor.plan.values = ["强度":100,"浓度":100]
                 editor.plan.film = Cinema.stock[0]
+                editor.plan.secondGrade = nil; editor.plan.inset = nil; editor.plan.secondValues = nil
             }
             editor.refresh()
         }

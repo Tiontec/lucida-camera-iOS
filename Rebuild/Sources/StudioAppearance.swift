@@ -30,8 +30,8 @@ final class CameraWindow: UIWindow {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.queued = false
-            let size = CGFloat(SettingsStore.int("uiScale"))/100
-            let text = CGFloat(SettingsStore.int("fontScale"))/100
+            let size = CGFloat(max(80,min(120,SettingsStore.int("uiScale"))))/100
+            let text = CGFloat(max(80,min(135,SettingsStore.int("fontScale"))))/100
             guard text != 1 || size != 1 || self.fonts.count != 0 || self.scaled.count != 0 else { return }
             var root = self.rootViewController
             while let next = root?.presentedViewController { root = next }

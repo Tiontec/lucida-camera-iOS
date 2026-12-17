@@ -10,6 +10,9 @@ struct AlbumStroke {
 
 struct AlbumEditPlan {
     var film = Cinema.stock[0]
+    var secondGrade:GradeState?
+    var secondValues:[String:Double]?
+    var inset:[CGFloat]?
     var values: [String: Double] = [:]
     var strokes = [AlbumStroke]()
     var selection: CGImage?
@@ -78,7 +81,18 @@ struct AlbumEditPlan {
         }
         if self["降噪"] > 0 { apply("CINoiseReduction", ["inputNoiseLevel": self["降噪"]*0.001, "inputSharpness": 0.38]) }
         if self["锐度"] > 0 { apply("CISharpenLuminance", ["inputSharpness": self["锐度"]/60]) }
+        let ungraded = img
         if !grade.isNeutral { img = grade.apply(img) }
+        if let second = secondGrade, let r = inset, r.count == 5 {
+            let box = CGRect(x:rect.minX+rect.width*r[0],y:rect.minY+rect.height*r[1],width:rect.width*r[2],height:rect.height*r[3])
+            if let matte = CIFilter(name:"CIRoundedRectangleGenerator",parameters:[
+                kCIInputExtentKey:CIVector(cgRect:box), kCIInputRadiusKey:box.width*r[4],
+                kCIInputColorKey:CIColor.white])?.outputImage {
+                let region = second.isNeutral ? ungraded : second.apply(ungraded)
+                img = region.applyingFilter("CIBlendWithAlphaMask",parameters:[
+                    kCIInputBackgroundImageKey:img,kCIInputMaskImageKey:matte.cropped(to:rect)])
+            }
+        }
         if self["滤镜"] != 0 && self["浓度"] < 100 {
             img = source.applyingFilter("CIDissolveTransition", parameters: ["inputTargetImage": img,"inputTime": self["浓度"]/100])
         }

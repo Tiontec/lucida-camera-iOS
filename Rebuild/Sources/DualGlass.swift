@@ -26,7 +26,7 @@ let dualNativeGlassAvailable: Bool = {
 }()
 
 /// 现在这块玻璃是不是用系统原生在画（注意：按压的光团 + 拉伸现在对所有玻璃样式都启用，见 LiquidTouchFX）
-func dualUsesNativeGlass(_ glass: Bool) -> Bool { glass && dualGlassStyle == .liquid && dualNativeGlassAvailable }
+func dualUsesNativeGlass(_ glass: Bool) -> Bool { glass && dualGlassStyle == .liquid && dualNativeGlassAvailable && !GlassValues.custom }
 
 /// 系统玻璃效果（iOS 26 UIGlassEffect），拿不到时退回毛玻璃
 func dualGlassEffect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect {

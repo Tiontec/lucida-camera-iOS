@@ -1024,7 +1024,13 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let main = layout.backIsMain ? gradeBack : gradeFront
         let second = layout.backIsMain ? gradeFront : gradeBack
         if main.isNeutral && (!dual || second.isNeutral) && Cinema.choice == Cinema.stock[0] && !Cinema.sharp { return nil }
-        return CaptureRecipe(main,secondary:dual ? second : nil)
+        var snap = CaptureRecipe(main,secondary:dual ? second : nil)
+        if dual {
+            let r = layout.rects(canvas.width,canvas.height).second
+            snap.inset = [r.minX/canvas.width,1-r.maxY/canvas.height,r.width/canvas.width,
+                          r.height/canvas.height,layout.style == .pip ? layout.pipRadius : 0]
+        }
+        return snap
     }
     private var movieRecipe: CaptureRecipe?
     private var seriesActive = false

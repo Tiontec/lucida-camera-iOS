@@ -82,6 +82,7 @@ enum SettingsStore {
     static func int(_ id: String) -> Int { Int(get(id)) ?? Int(defaultValue(id)) ?? 0 }
 
     static func set(_ id: String, _ v: String) {
+        if id == "skin" { SkinLibrary.current = nil }
         let s = DualSettings.shared
         switch id {
         case "res":        s.res = Int(v) ?? 1080

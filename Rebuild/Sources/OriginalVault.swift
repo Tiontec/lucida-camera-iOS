@@ -7,8 +7,15 @@ struct CaptureRecipe: Codable {
     var secondary: [String:Double]?
     let film: String
     var still: Double?
+    var inset: [CGFloat]?
     var plan: AlbumEditPlan {
         var p = AlbumEditPlan(); p.values = values; p.film = film
+        if let box = inset,box.count == 5,box.allSatisfy({ $0.isFinite && (0...1).contains($0) }),
+           let values = secondary,let filter = values["滤镜"], (0..<Double(FilterStore.items.count)).contains(filter) {
+            var second = AlbumEditPlan(); second.values = values
+            p.secondGrade = second.grade(); p.inset = box
+            p.secondValues = values
+        }
         return p
     }
 
@@ -23,6 +30,7 @@ struct CaptureRecipe: Codable {
     }
     init(edit:AlbumEditPlan,still:Double? = nil) {
         values = edit.values; film = edit.film; self.still = still
+        secondary = edit.secondValues; inset = edit.inset
     }
 }
 

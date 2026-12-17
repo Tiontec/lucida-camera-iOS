@@ -89,6 +89,10 @@ struct AlbumMedia {
         plan.values = ["强度":100, "浓度":100, "模糊程度":45, "笔刷":7, "大小":100, "透明度":40, "折射":60, "日期":1, "参数":1, "扩展":20]
         media.hasOriginal = hasOriginal; media.masterMovie = masterMovie
         media.stillTime = OriginalVault.read(OriginalVault.folder(entry.id))?.still
+        if hasOriginal, let saved = OriginalVault.read(OriginalVault.folder(entry.id)) {
+            let original = saved.plan
+            plan.inset = original.inset; plan.secondGrade = original.secondGrade; plan.secondValues = original.secondValues
+        }
         if let p = recipe {
             let bounds:[String:ClosedRange<Double>] = ["风格":0...Double(stylePresets.count-1),
                 "滤镜":0...Double(FilterStore.items.count-1),"颜色":(-1)...1,"色调":(-1)...1,
@@ -161,8 +165,12 @@ struct AlbumMedia {
         let test = CIImage(color:.black).cropped(to:CGRect(origin:.zero,size:size))
         let extent = plan.render(test, grade: grade).extent
         let target = CGSize(width:max(2,floor(extent.width/2)*2), height:max(2,floor(extent.height/2)*2))
+        // Rasterize static text once for the entire clip. Glass blur and Polaroid geometry need each source frame.
+        let flat = action == .watermark && ![0,3].contains(Int(plan["版式"]))
+        let overlay = flat ? plan.finish(CIImage(color:.clear).cropped(to:extent),action:action) : nil
         let composition = AVMutableVideoComposition(asset: asset, applyingCIFiltersWithHandler: { request in
-            let result = plan.finish(plan.render(request.sourceImage, grade:grade),action:action)
+            let frame = plan.render(request.sourceImage,grade:grade)
+            let result = overlay?.composited(over:frame) ?? plan.finish(frame,action:action)
             let scale = CGAffineTransform(scaleX:target.width/result.extent.width, y:target.height/result.extent.height)
             request.finish(with:result.transformed(by:scale), context:AlbumRepair.context)
         })
@@ -177,7 +185,7 @@ struct AlbumMedia {
 
     func save(_ plan: AlbumEditPlan, action: AlbumAction) async throws -> String? {
         let palette = action == .palette
-        let restore = palette && hasOriginal && plan.grade().isNeutral && plan.film == Cinema.stock[0] && plan["锐化"] == 0
+        let restore = palette && hasOriginal && plan.secondGrade == nil && plan.grade().isNeutral && plan.film == Cinema.stock[0] && plan["锐化"] == 0
         let jpeg = data?.starts(with:[255,216]) ?? false
         let jpg = Self.temp(restore && !jpeg ? "heic" : "jpg"), mov = Self.temp("mov"), live = Self.temp("mov")
         let owner = entry.isVideo ? mov : jpg

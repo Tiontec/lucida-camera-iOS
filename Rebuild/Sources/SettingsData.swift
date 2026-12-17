@@ -100,7 +100,7 @@ extension SettingsRegistry {
             }
             groups.append(SGroup(head: "灵动岛", foot: "", items: items))
         }
-        return SCollection(id: "appearance", title: "界面与外观", kind: .page, summary: "皮肤 · 面板 · 大小 · 字体", intro: "界面风格和面板样式现在可以用；皮肤、大小和字体的设置还在适配中。", icon: "paintbrush", groups: groups)
+        return SCollection(id: "appearance", title: "界面与外观", kind: .page, summary: "皮肤 · 面板 · 大小 · 字体", intro: "液态玻璃、字体和控件大小可分别设置。自定义皮肤请在功能面板中导入。", icon: "paintbrush", groups: groups)
     }
 
     static func build_wave() -> SCollection {
