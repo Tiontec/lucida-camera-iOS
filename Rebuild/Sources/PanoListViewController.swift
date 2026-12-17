@@ -11,8 +11,16 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
     private let content = UIStackView()
     private let gridStack = UIStackView()
     private let emptyLabel = UILabel()
-    private let importPill = UIButton(type: .system)
+    private let selectPill = UIButton(type: .system)
     private var busy = false
+    private var selecting = false
+    private var selection = Set<String>()
+    private let batchBar = UIStackView()
+    private let shareButton = UIButton(type: .system)
+    private let removeButton = UIButton(type: .system)
+    private let allButton = UIButton(type: .system)
+    private weak var heroRow: UIView?
+    private weak var helpText: UIView?
     private static let maxImportBytes = 200 * 1024 * 1024
     private static let yellow = UIColor(red: 1.0, green: 0.839, blue: 0.039, alpha: 1)
     private static let bg = UIColor(red: 0.043, green: 0.043, blue: 0.051, alpha: 1)
@@ -53,21 +61,21 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
         title.text = "360° 全景"
         title.font = .systemFont(ofSize: 17, weight: .semibold); title.textColor = .white; title.textAlignment = .center
 
-        importPill.setTitle("导入", for: .normal)
-        importPill.titleLabel?.font = .systemFont(ofSize: 14)
-        importPill.tintColor = .white
-        importPill.backgroundColor = UIColor(white: 1, alpha: 0.10)
-        importPill.layer.cornerRadius = 19
-        importPill.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-        importPill.addTarget(self, action: #selector(importTapped), for: .touchUpInside)
+        selectPill.setTitle("选择", for: .normal)
+        selectPill.titleLabel?.font = .systemFont(ofSize: 14)
+        selectPill.tintColor = .white
+        selectPill.backgroundColor = UIColor(white: 1, alpha: 0.10)
+        selectPill.layer.cornerRadius = 19
+        selectPill.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        selectPill.addTarget(self, action: #selector(selectTapped), for: .touchUpInside)
 
-        for v in [back, title, importPill] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
+        for v in [back, title, selectPill] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
         let g = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             back.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 12), back.topAnchor.constraint(equalTo: g.topAnchor, constant: 8),
             back.widthAnchor.constraint(equalToConstant: 40), back.heightAnchor.constraint(equalToConstant: 40),
-            importPill.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -12), importPill.centerYAnchor.constraint(equalTo: back.centerYAnchor),
-            importPill.heightAnchor.constraint(equalToConstant: 38),
+            selectPill.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -12), selectPill.centerYAnchor.constraint(equalTo: back.centerYAnchor),
+            selectPill.heightAnchor.constraint(equalToConstant: 38),
             title.centerXAnchor.constraint(equalTo: view.centerXAnchor), title.centerYAnchor.constraint(equalTo: back.centerYAnchor),
         ])
     }
@@ -99,10 +107,24 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
         let hero = UIStackView(arrangedSubviews: [shoot, imp])
         hero.axis = .horizontal; hero.spacing = 10; hero.distribution = .fillEqually
         hero.heightAnchor.constraint(equalToConstant: 92).isActive = true
+        heroRow = hero
         content.addArrangedSubview(hero)
+        batchBar.distribution = .fillEqually
+        batchBar.spacing = 6
+        for b in [allButton, shareButton, removeButton] {
+            b.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            b.backgroundColor = UIColor(white: 1, alpha: 0.1)
+            b.layer.cornerRadius = 18
+            b.tintColor = b === removeButton ? .systemRed : .white
+            batchBar.addArrangedSubview(b)
+        }
+        allButton.addTarget(self, action: #selector(selectAll), for: .touchUpInside)
+        shareButton.addTarget(self, action: #selector(shareSelection), for: .touchUpInside)
+        removeButton.addTarget(self, action: #selector(removeSelection), for: .touchUpInside)
+        content.addArrangedSubview(batchBar)
 
         // 说明
-        let note = PanoPaddedLabel()
+        let note = PanoPaddedLabel(); helpText = note
         note.text = "数据只在本机：拍摄、拼接、导入、查看都在你的手机里完成，不会上传到任何服务器。这个列表保存在应用自己的目录里，删除应用会让它消失；想长期保存请点全景右下角「···」或查看页菜单里的「导出」，得到 .sphere 文件，存到「文件」里，随时可以重新导入（网页版澄影的 .sphere 也能导入）。"
         note.font = .systemFont(ofSize: 12.5); note.textColor = UIColor(white: 1, alpha: 0.55); note.numberOfLines = 0
         note.backgroundColor = UIColor(white: 1, alpha: 0.05)
@@ -135,6 +157,13 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
     private func refresh() {
         for v in gridStack.arrangedSubviews { gridStack.removeArrangedSubview(v); v.removeFromSuperview() }
         let items = store.list()
+        selection.formIntersection(items.map { $0.id })
+        if items.isEmpty { selecting = false }
+        selectPill.isEnabled = !items.isEmpty && !busy
+        selectPill.setTitle(selecting ? "取消" : "选择", for: .normal)
+        batchBar.isHidden = !selecting
+        heroRow?.isHidden = selecting; helpText?.isHidden = selecting
+        syncSelection(total: items.count)
         emptyLabel.isHidden = !items.isEmpty
         var i = 0
         while i < items.count {
@@ -149,9 +178,108 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
 
     private func makeCard(_ m: PanoMeta) -> UIView {
         let card = PanoCard(meta: m, thumb: store.readThumb(m.id).flatMap { UIImage(data: $0) })
+        if selecting {
+            card.showSelection(selection.contains(m.id))
+            let toggle = { [weak self, weak card] in
+                guard let self = self, !self.busy else { return }
+                if !self.selection.insert(m.id).inserted { self.selection.remove(m.id) }
+                card?.showSelection(self.selection.contains(m.id))
+                self.syncSelection(total: self.store.list().count)
+            }
+            card.onOpen = toggle
+            card.onMore = { _ in toggle() }
+            return card
+        }
         card.onOpen = { [weak self] in self?.openViewer(m) }
         card.onMore = { [weak self] src in self?.itemMenu(m, source: src) }
         return card
+    }
+
+    @objc private func selectTapped() {
+        guard !busy else { return }
+        selecting.toggle(); selection.removeAll(); refresh()
+        scroll.setContentOffset(.zero, animated: false)
+    }
+
+    private func syncSelection(total: Int) {
+        allButton.setTitle(selection.count == total ? "取消全选" : "全选", for: .normal)
+        shareButton.setTitle("导出 \(selection.count)", for: .normal)
+        removeButton.setTitle("删除", for: .normal)
+        shareButton.isEnabled = !selection.isEmpty && !busy
+        removeButton.isEnabled = shareButton.isEnabled
+    }
+
+    @objc private func selectAll() {
+        guard !busy else { return }
+        let ids = store.list().map { $0.id }
+        selection = selection.count == ids.count ? [] : Set(ids)
+        refresh()
+    }
+
+    @objc private func removeSelection() {
+        let ids = selection
+        guard !busy, !ids.isEmpty else { return }
+        let box = UIAlertController(title: "删除选中的 \(ids.count) 个全景？", message: "将移除本机全景及其原始帧，已导出的文件不受影响。此操作无法撤销。", preferredStyle: .alert)
+        box.addAction(UIAlertAction(title: "取消", style: .cancel))
+        box.addAction(UIAlertAction(title: "删除", style: .destructive) { _ in
+            var failed = 0
+            for id in ids { do { try self.store.delete(id) } catch { failed += 1 } }
+            self.selecting = failed > 0; self.refresh()
+            if failed > 0 { self.panoAlert("删除未完成", "\(failed) 个文件删除失败。") }
+        })
+        present(box, animated: true)
+    }
+
+    @objc private func shareSelection() {
+        guard !busy, !selection.isEmpty else { return }
+        let box = UIAlertController(title: "导出选中的 \(selection.count) 个全景", message: nil, preferredStyle: .actionSheet)
+        for (title, full) in [("完整工程（.sphere）", true), ("全景图片", false)] {
+            box.addAction(UIAlertAction(title: title, style: .default) { _ in self.exportSelection(full: full) })
+        }
+        box.addAction(UIAlertAction(title: "取消", style: .cancel))
+        box.popoverPresentationController?.sourceView = shareButton
+        present(box, animated: true)
+    }
+
+    private func exportSelection(full: Bool) {
+        let items = store.list().filter { selection.contains($0.id) }
+        guard !busy, !items.isEmpty else { return }
+        busy = true; view.isUserInteractionEnabled = false
+        shareButton.setTitle("准备中…", for: .normal)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let files = store
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { () throws -> [URL] in
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                return try items.enumerated().map { index, item in
+                    try autoreleasepool {
+                        let value: (Data,String)
+                        if full { value = (try files.buildExport(item.id), "sphere") }
+                        else { value = try files.readPanorama(item.id) }
+                        let url = folder.appendingPathComponent("\(index+1)-\(PanoStore.safeFile(item.name)).\(value.1)")
+                        try value.0.write(to: url, options: .atomic)
+                        return url
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                self.busy = false; self.view.isUserInteractionEnabled = true
+                self.syncSelection(total: files.list().count)
+                do {
+                    let sheet = UIActivityViewController(activityItems: try result.get(), applicationActivities: nil)
+                    sheet.popoverPresentationController?.sourceView = self.shareButton
+                    sheet.completionWithItemsHandler = { _, ok, _, _ in
+                        if ok && full { items.forEach { files.markExported($0.id) } }
+                        try? FileManager.default.removeItem(at: folder)
+                        if ok { self.selecting = false; self.selection.removeAll(); self.refresh() }
+                    }
+                    self.present(sheet, animated: true)
+                } catch {
+                    try? FileManager.default.removeItem(at: folder)
+                    self.panoAlert("导出失败", error.localizedDescription)
+                }
+            }
+        }
     }
 
     private func itemMenu(_ m: PanoMeta, source: UIView) {
@@ -194,7 +322,7 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
         s.addAction(UIAlertAction(title: "从相册选择", style: .default) { [weak self] _ in self?.presentPhotoPicker() })
         s.addAction(UIAlertAction(title: "从文件选择（.sphere / 图片）", style: .default) { [weak self] _ in self?.presentDocPicker() })
         s.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = s.popoverPresentationController { pop.sourceView = importPill; pop.sourceRect = importPill.bounds }
+        if let pop = s.popoverPresentationController { pop.sourceView = selectPill; pop.sourceRect = selectPill.bounds }
         present(s, animated: true)
     }
 
@@ -333,6 +461,15 @@ private final class PanoCard: UIControl {
     var onOpen: (() -> Void)?
     var onMore: ((UIView) -> Void)?
 
+    private weak var accessory: UIButton?
+    func showSelection(_ checked: Bool) {
+        layer.borderWidth = checked ? 2 : 0
+        layer.borderColor = UIColor.systemYellow.cgColor
+        accessory?.setTitle(nil, for: .normal)
+        accessory?.setImage(UIImage(systemName: checked ? "checkmark.circle.fill" : "circle"), for: .normal)
+        accessory?.tintColor = checked ? .systemYellow : .white
+        accessory?.accessibilityLabel = checked ? "取消选中" : "选中"
+    }
     init(meta m: PanoMeta, thumb: UIImage?) {
         super.init(frame: .zero)
         backgroundColor = UIColor(white: 1, alpha: 0.07)
@@ -353,7 +490,7 @@ private final class PanoCard: UIControl {
         tag.backgroundColor = UIColor(white: 0, alpha: 0.55)
         tag.layer.cornerRadius = 9; tag.clipsToBounds = true
         tag.insets = UIEdgeInsets(top: 2, left: 8, bottom: 2, right: 8)
-        let more = UIButton(type: .system)
+        let more = UIButton(type: .system); accessory = more
         more.setTitle("···", for: .normal); more.titleLabel?.font = .systemFont(ofSize: 18)
         more.tintColor = UIColor(white: 1, alpha: 0.7)
         more.addTarget(self, action: #selector(moreTapped(_:)), for: .touchUpInside)

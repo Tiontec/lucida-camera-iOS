@@ -72,6 +72,7 @@ struct AlbumMedia {
                 if dimensions.isEmpty, let wh = PanoStore.bounds(bytes) { dimensions = "\(wh.0) × \(wh.1)" }
                 let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString:Any]
                 let exif = props[kCGImagePropertyExifDictionary] as? [CFString:Any]
+                if CaptureOrigin.hasMarker(bytes) { lines.append("在澄影录入") }
                 var details = [String]()
                 if let f = exif?[kCGImagePropertyExifFocalLength] as? NSNumber { details.append(String(format:"%.1f mm",f.doubleValue)) }
                 if let a = exif?[kCGImagePropertyExifFNumber] as? NSNumber { details.append("ƒ/\(a)") }

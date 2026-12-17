@@ -32,6 +32,9 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     private var switchingLens = false
     private var lensButtons: [UIButton] = []
     private let lensBar = UIView()
+    private let lensThumb = DualBackdrop()
+    private var thumbLeading: NSLayoutConstraint!
+    private var trackingLens: Int?
 
     // 传感器
     private let motion = CMMotionManager()
@@ -112,6 +115,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if thumbLeading != nil { highlightLens(trackingLens ?? lens) }
         let W = view.bounds.width, H = view.bounds.height
         var w = W, h = W * 4 / 3
         if h > H { h = H; w = H * 3 / 4 }
@@ -139,7 +143,24 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         hud.backgroundColor = UIColor(white: 0, alpha: 0.55); hud.layer.cornerRadius = 16; hud.clipsToBounds = true
 
         // 镜头选择（苹果相机同款的一排胶囊按钮）：超广角 / 主摄 / 长焦
-        lensBar.backgroundColor = UIColor(white: 0, alpha: 0.45)
+        let bg = DualBackdrop()
+        bg.capsule = true; bg.apply(glass: true)
+        lensThumb.capsule = true; lensThumb.apply(glass: true, interactive: true, tint: UIColor.white.withAlphaComponent(0.2))
+        for layer in [bg, lensThumb] {
+            lensBar.addSubview(layer); layer.translatesAutoresizingMaskIntoConstraints = false
+            layer.isUserInteractionEnabled = false
+        }
+        thumbLeading = lensThumb.leadingAnchor.constraint(equalTo: lensBar.leadingAnchor)
+        NSLayoutConstraint.activate([
+            bg.leadingAnchor.constraint(equalTo: lensBar.leadingAnchor), bg.trailingAnchor.constraint(equalTo: lensBar.trailingAnchor),
+            bg.topAnchor.constraint(equalTo: lensBar.topAnchor), bg.bottomAnchor.constraint(equalTo: lensBar.bottomAnchor),
+            lensThumb.widthAnchor.constraint(equalTo: lensBar.widthAnchor, multiplier: 1.0/3),
+            lensThumb.heightAnchor.constraint(equalToConstant: 40), lensThumb.centerYAnchor.constraint(equalTo: lensBar.centerYAnchor),
+            thumbLeading
+        ])
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(slideLens(_:)))
+        hold.minimumPressDuration = 0.18; hold.allowableMovement = 28
+        lensBar.addGestureRecognizer(hold)
         lensBar.layer.cornerRadius = 18.5; lensBar.layer.cornerCurve = .continuous
         lensBar.clipsToBounds = true
         for (i, t) in Self.lensNames.enumerated() {
@@ -171,6 +192,9 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             b.setTitle(t, for: .normal); b.setTitleColor(.white, for: .normal); b.titleLabel?.font = .systemFont(ofSize: 15)
             b.backgroundColor = UIColor(white: 0, alpha: 0.4); b.layer.cornerRadius = 22
         }
+        undoBtn.setImage(UIImage(systemName: "arrow.uturn.backward"), for: .normal)
+        undoBtn.accessibilityLabel = "撤销上一张"
+        undoBtn.setTitle(" 撤销", for: .normal)
         undoBtn.addTarget(self, action: #selector(undoTapped), for: .touchUpInside)
         doneBtn.addTarget(self, action: #selector(doneTapped), for: .touchUpInside)
 
@@ -222,6 +246,32 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         resetSteady()
         refreshUi()
         notice(automatic ? "对准稳住自动拍，也可点快门" : "手动模式 · 点快门拍照")
+    }
+
+    private func highlightLens(_ index: Int) {
+        thumbLeading.constant = CGFloat(index) * lensBar.bounds.width / 3
+        for (i, b) in lensButtons.enumerated() { b.tintColor = i == index ? .systemYellow : .white }
+    }
+
+    @objc private func slideLens(_ gesture: UILongPressGestureRecognizer) {
+        let i = min(2, max(0, Int(gesture.location(in: lensBar).x * 3 / max(1, lensBar.bounds.width))))
+        switch gesture.state {
+        case .began, .changed:
+            guard !busy, cameraReady, trackingLens != i else { return }
+            resetSteady(); trackingLens = i
+            UISelectionFeedbackGenerator().selectionChanged()
+            UIView.animate(withDuration: 0.14) {
+                self.highlightLens(i); self.lensBar.layoutIfNeeded()
+                self.lensThumb.transform = CGAffineTransform(scaleX: 1.03, y: 1.08)
+            }
+        default:
+            let commit = gesture.state == .ended && trackingLens != nil
+            trackingLens = nil
+            UIView.animate(withDuration: 0.2) {
+                self.highlightLens(self.lens); self.lensBar.layoutIfNeeded(); self.lensThumb.transform = .identity
+            }
+            if commit && i != lens { lensTapped(lensButtons[i]) }
+        }
     }
 
     @objc private func lensTapped(_ sender: UIButton) {
@@ -312,12 +362,13 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     }
 
     private func refreshUi() {
+        highlightLens(trackingLens ?? lens)
         for (i, b) in lensButtons.enumerated() {
             let available = lensDevice(i) != nil
             b.isEnabled = cameraReady && !busy
             b.alpha = available ? 1 : 0.4
             b.tintColor = i == lens ? .systemYellow : .white
-            b.backgroundColor = i == lens ? UIColor(white: 1, alpha: 0.18) : .clear
+            b.backgroundColor = .clear
             b.accessibilityValue = !available ? "不可用" : (i == lens ? "当前镜头" : nil)
         }
         modeBtn.setTitle(automatic ? "自动" : "手动", for: .normal)
@@ -327,7 +378,10 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         countLabel.text = started ? "\(count)/\(guide.targets.count)" : ""
         undoBtn.isEnabled = !shots.isEmpty && !busy
         doneBtn.isEnabled = shots.count >= 3 && !busy
-        undoBtn.alpha = undoBtn.isEnabled ? 1 : 0.35
+        undoBtn.alpha = undoBtn.isEnabled ? 1 : 0.45
+        undoBtn.tintColor = .systemYellow
+        undoBtn.setTitleColor(.systemYellow, for: .normal)
+        undoBtn.backgroundColor = UIColor(white: 0.08, alpha: 0.82)
         doneBtn.alpha = doneBtn.isEnabled ? 1 : 0.35
         shutterBtn.accessibilityValue = "已拍 \(shots.count) 张，完成 \(count) 个目标"
         shutterBtn.isEnabled = haveR && cameraReady && !busy
@@ -482,7 +536,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     // MARK: - 对准与拍摄
 
     private var canShoot: Bool {
-        haveR && cameraReady && !busy && presentedViewController == nil && !isBeingDismissed
+        trackingLens == nil && haveR && cameraReady && !busy && presentedViewController == nil && !isBeingDismissed
     }
 
     private func resetSteady() {
@@ -589,7 +643,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         else { notice("已补拍 · 共 \(shots.count) 张，未占用目标圈") }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         refreshUi()
-        if guide.captured.allSatisfy({ $0 }) { doneTapped() }
+        if guide.captured.allSatisfy({ $0 }) { notice("目标已拍齐，可撤销最后一张或点完成拼接") }
     }
 
     private static func makeShot(_ d: Data, _ R: [Float], _ target: Int?) -> ShotData? {

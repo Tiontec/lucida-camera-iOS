@@ -39,6 +39,6 @@ final class NightFusion {
         let result = raw.applyingFilter("CINoiseReduction", parameters: ["inputNoiseLevel": 0.035, "inputSharpness": 0.42])
             .applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.72, "inputHighlightAmount": 0.8])
             .applyingFilter("CIExposureAdjust", parameters: ["inputEV": 0.45])
-        try context.writeJPEGRepresentation(of: result.cropped(to: raw.extent), to: url, colorSpace: CGColorSpaceCreateDeviceRGB(), options: [:])
+        try CaptureOrigin.write(result.cropped(to: raw.extent), context: context, url: url, heif: false)
     }
 }

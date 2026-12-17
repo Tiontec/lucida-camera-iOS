@@ -1037,25 +1037,8 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             autoreleasepool {
             let img = self.compose(back: back, front: f, size: self.canvas)
             do {
-                var tagged = false
-                if heif {
-                    try self.ciPhoto.writeHEIFRepresentation(of: img, to: url, format: .RGBA8, colorSpace: self.rgb,
-                                                        options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.9])
-                } else {
-                    if let cid = contentID,
-                       let cg = self.ciPhoto.createCGImage(img, from: img.extent, format: .RGBA8, colorSpace: self.rgb),
-                       let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) {
-                        let props: [String: Any] = [kCGImageDestinationLossyCompressionQuality as String: 0.93,
-                                                    kCGImagePropertyMakerAppleDictionary as String: ["17": cid]]
-                        CGImageDestinationAddImage(dest, cg, props as CFDictionary)
-                        tagged = CGImageDestinationFinalize(dest)
-                    }
-                    if !tagged {                                  // 实况标识没写成（或不是实况）：走原来的写法
-                        try self.ciPhoto.writeJPEGRepresentation(of: img, to: url, colorSpace: self.rgb,
-                                                            options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.93])
-                    }
-                }
-                completion(true, nil, tagged)
+                try CaptureOrigin.write(img, context: self.ciPhoto, url: url, heif: heif, live: contentID)
+                completion(true, nil, contentID != nil)
             } catch { completion(false, error.localizedDescription, false) }
             self.lock.lock(); self._photoPending -= 1; let idle = self._photoPending <= 0; self.lock.unlock()
             if idle { self.ciPhoto.clearCaches() }   // 连拍时 4K 调色的中间结果别越攒越多

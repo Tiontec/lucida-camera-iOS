@@ -379,8 +379,8 @@ final class AlbumEditor: UIViewController {
         busy(true)
         Task {
             do {
-                let id = try await media.save(plan,action:action)
-                DualLibrary.add(id); saved?()
+                _ = try await media.save(plan,action:action)
+                saved?()
                 let host = presentingViewController
                 dismiss(animated:true) { host?.panoAlert("副本已保存","可在相册中查看，原件已保留。") }
             } catch { busy(false); panoAlert("保存失败",error.localizedDescription) }

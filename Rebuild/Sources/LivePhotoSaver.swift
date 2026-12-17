@@ -70,7 +70,7 @@ enum LivePhotoSaver {
             var newID: String?
             PHPhotoLibrary.shared().performChanges({
                 let req = PHAssetCreationRequest.forAsset()
-                req.addResource(with: .photo, fileURL: photo, options: nil)
+                req.addResource(with: .photo, fileURL: photo, options: CaptureOrigin.options(for: photo))
                 let o = PHAssetResourceCreationOptions(); o.shouldMoveFile = false
                 req.addResource(with: .pairedVideo, fileURL: video, options: o)
                 newID = req.placeholderForCreatedAsset?.localIdentifier
@@ -95,7 +95,7 @@ enum LivePhotoSaver {
                 var newID: String?
                 PHPhotoLibrary.shared().performChanges({
                     let req = PHAssetCreationRequest.forAsset()
-                    req.addResource(with: .photo, fileURL: photoOut, options: nil)
+                    req.addResource(with: .photo, fileURL: photoOut, options: photo.lastPathComponent.hasPrefix("澄影双摄_") ? CaptureOrigin.options(for: photoOut) : nil)
                     let o = PHAssetResourceCreationOptions(); o.shouldMoveFile = false
                     req.addResource(with: .pairedVideo, fileURL: movOut, options: o)
                     newID = req.placeholderForCreatedAsset?.localIdentifier

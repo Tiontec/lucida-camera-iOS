@@ -8,7 +8,13 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "4.1.0", date: "2026-12-17", group: "new", items: [
+        UpdateEntry(version: "4.2.0", date: "2026-12-17", group: "new", items: [
+            UpdateItem(title: "照片来源", body: "新照片写入拍摄机型与澄影标记。相册根据文件名、登记记录和文件头识别旧作，给匹配的项目加橙框。"),
+            UpdateItem(title: "版本更新", body: "在设置中检查最新正式版、阅读更新说明并下载未签名 IPA。支持配置国内镜像，下载后校验并保存到文件。"),
+            UpdateItem(title: "360° 全景", body: "列表支持多选分享、导出和删除。镜头栏可点选或长按滑动，拍齐最后一个目标后也可撤销。"),
+            UpdateItem(title: "设置", body: "顶部标题精简为「设置」。"),
+        ]),
+        UpdateEntry(version: "4.1.0", date: "2026-12-17", group: "old", items: [
             UpdateItem(title: "专业模式", body: "相机交接完成后启动预览。顶部切换照片、视频和曝光模式，底部分组调节参数，保留原有变焦滑杆。"),
             UpdateItem(title: "长焦取景", body: "放大后，左上角显示裁切前的实时后摄画面，黄色框标出当前取景范围。"),
             UpdateItem(title: "夜景", body: "在主相机选择夜景，握稳手机。最多对齐合成 6 帧，并提亮暗部。"),

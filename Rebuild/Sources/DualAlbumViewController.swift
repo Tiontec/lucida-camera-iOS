@@ -33,6 +33,8 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     var onImport: (() -> Void)?
     var onClose: (() -> Void)?
 
+    private var knownIDs = Set<String>()
+    private let originReader = OriginReader()
     private var entries: [DualEntry] = []               // 新 → 旧
     private var libraryMode = false
     private var cv: UICollectionView!
@@ -118,6 +120,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     private func reload() {
+        knownIDs = Set(DualLibrary.ids)
         libraryMode = PhotoSaver.canRead
         if libraryMode { entries = DualLibrary.fetch().map { DualEntry.asset($0) } }
         else { entries = items.reversed().map { DualEntry.file($0) } }
@@ -160,13 +163,13 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         present(p, animated: true)
     }
 
-    /// 把一个临时文件存进澄影：照片库 + 记入澄影列表（之后相册里会带橙框）
+    /// 普通导入只写进照片库，不能登记为本机拍摄。
     private func importFile(_ url: URL, isVideo: Bool, done: @escaping () -> Void) {
         let dst = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + url.pathExtension)
         do { try FileManager.default.copyItem(at: url, to: dst) } catch { done(); return }
-        PhotoSaver.saveWithID(file: dst, isVideo: isVideo) { ok, _, id in
+        PhotoSaver.saveWithID(file: dst, isVideo: isVideo) { _, _, _ in
             try? FileManager.default.removeItem(at: dst)
-            if ok, let id = id { DualLibrary.add(id) }
+
             done()
         }
     }
@@ -227,7 +230,13 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         cell.iv.image = nil
         cell.set(video: e.isVideo, live: e.isLive, duration: e.duration)
         // 澄影拍的（澄影存储里的文件，或 DualLibrary.ids 里记着的系统相册项）加橙色细框
-        if case .asset(let a0) = e { cell.set(mine: DualLibrary.ids.contains(a0.localIdentifier)) } else { cell.set(mine: true) }
+        cell.set(mine: false)
+        if case .asset(let a0) = e {
+            let key = a0.localIdentifier
+            originReader.check(a0, registered: knownIDs.contains(key)) { [weak cell] mine in
+                if cell?.entryID == key { cell?.set(mine: mine) }
+            }
+        } else { cell.set(mine: true) }
         cell.set(selecting: selecting, picked: picked.contains(e.id))
         let side = floor((c.bounds.width - CGFloat(cols - 1) * 2) / CGFloat(cols))
         switch e {

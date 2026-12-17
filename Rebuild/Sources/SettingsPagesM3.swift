@@ -388,11 +388,13 @@ extension SettingsPageViewController {
     func buildVersion() {
         let c0 = m3Card()
         c0.addRow(SettingsRowView(title: "当前版本", value: "\(AppInfo.version)（build \(AppInfo.build)）"))
-        let check = SettingsRowView(title: "检查更新", sub: "点一下打开 iOS 版的 GitHub 库，去那里下载新版本", value: "去 GitHub", accessory: chevron())
-        check.onTap = {
-            if let u = URL(string: "https://github.com/Tiontec/lucida-camera-iOS") { UIApplication.shared.open(u) }
-        }
-        c0.addRow(check)
+        c0.addRow(tapRow("检查更新", sub: "查看最新正式版说明，下载未签名 IPA", accessory: chevron()) { [weak self] in
+            self?.checkCameraVersion()
+        })
+        let mirror = CameraRelease.validURL(CameraRelease.mirror)?.host ?? "未配置"
+        c0.addRow(tapRow("国内更新源", sub: mirror, accessory: chevron()) { [weak self] in
+            self?.editUpdateSource()
+        })
         m3Add(c0, after: 22)
 
         // 新版本记录：默认展开

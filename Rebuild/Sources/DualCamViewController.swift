@@ -1302,7 +1302,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             DualLibrary.add(id)
             self.updateThumb(t.photo)
             t.phase = ok ? 2 : 3; if !ok { t.note = msg ?? "" }
-            if ok, self.liveAlsoStill { PhotoSaver.save(file: t.photo, isVideo: false) { _, _ in } }
+            if ok, self.liveAlsoStill { PhotoSaver.saveWithID(file: t.photo, isVideo: false, capture: true) { _, _, id in DualLibrary.add(id) } }
             self.liveTaskEnded(t, msg: ok ? "实况照片已存入系统相册" : "实况没存进系统相册：\(msg ?? "")")
         }
     }
@@ -1438,7 +1438,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func store(_ url: URL, isVideo: Bool) {
         saving += 1
-        PhotoSaver.saveWithID(file: url, isVideo: isVideo) { [weak self] ok, msg, id in
+        PhotoSaver.saveWithID(file: url, isVideo: isVideo, capture: true) { [weak self] ok, msg, id in
             guard let self = self else { return }
             self.saving -= 1
             self.items.append(Item(kind: isVideo ? "video" : "photo", url: url, saved: ok))
@@ -1492,7 +1492,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
                     guard let self = self else { return }
                     if let u = url {
                         self.saving += 1
-                        PhotoSaver.saveWithID(file: u, isVideo: true) { ok, _, id in
+                        PhotoSaver.saveWithID(file: u, isVideo: true, capture: true) { ok, _, id in
                             self.saving -= 1; self.items.append(Item(kind: "video", url: u, saved: ok)); DualLibrary.add(id); self.finish(code: nil, msg: nil)
                         }
                     } else { self.finish(code: nil, msg: nil) }

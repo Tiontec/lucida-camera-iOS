@@ -707,7 +707,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             f.setValue(CIVector(x: p.0, y: p.1), forKey: "inputPoint\(i)")
         }
         guard let out = f.outputImage, let cs = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        return logCtx.jpegRepresentation(of: out, colorSpace: cs, options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.95])
+        return logCtx.jpegRepresentation(of: out.settingProperties(CaptureOrigin.properties()), colorSpace: cs, options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.95])
     }
 
     private func updateInfo() {
@@ -765,7 +765,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        guard error == nil, let data = photo.fileDataRepresentation() else { return }
+        guard error == nil, let data = photo.fileDataRepresentation(with: CaptureOrigin.stamp) ?? photo.fileDataRepresentation() else { return }
         // 按照片本身决定后缀：RAW 连拍时系统会同时给 RAW 和 JPEG 两张，以前两张都存成 .dng（JPEG 那张后缀是错的）
         var outData = data
         if logOn, !photo.isRawPhoto, photoFormat == 0, let logged = ProModeViewController.applyLog(data) { outData = logged }
@@ -773,7 +773,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pro-\(UUID().uuidString).\(ext)")
         try? outData.write(to: tmp)
         DispatchQueue.main.async {
-            PhotoSaver.saveWithID(file: tmp, isVideo: false) { ok, msg, id in
+            PhotoSaver.saveWithID(file: tmp, isVideo: false, capture: true) { ok, msg, id in
                 if ok { DualLibrary.add(id) } else { self.panoAlert("保存失败", msg ?? "无法保存照片") }
                 try? FileManager.default.removeItem(at: tmp)
             }
@@ -830,7 +830,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 try? FileManager.default.removeItem(at: u)
                 return
             }
-            PhotoSaver.saveWithID(file: u, isVideo: true) { ok, msg, id in
+            PhotoSaver.saveWithID(file: u, isVideo: true, capture: true) { ok, msg, id in
                 if ok { DualLibrary.add(id) } else { self.panoAlert("保存失败", msg ?? "无法保存视频") }
                 try? FileManager.default.removeItem(at: u)
             }

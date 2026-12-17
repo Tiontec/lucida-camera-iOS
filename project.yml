@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.0"
-    CURRENT_PROJECT_VERSION: "57"
+    MARKETING_VERSION: "4.2.0"
+    CURRENT_PROJECT_VERSION: "58"
     DEVELOPMENT_TEAM: ""
     ENABLE_BITCODE: NO
 targets:

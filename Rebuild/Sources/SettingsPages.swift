@@ -65,7 +65,7 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
 
     private var pageTitle: String {
         switch kind {
-        case .home: return "更多设置"
+        case .home: return "设置"
         case .collection(let id): return SettingsRegistry.collection(id)?.title ?? "设置"
         case .radio(let id): return SettingsRegistry.item(id)?.title ?? "设置"
         case .page(let dest): return m3Title(dest)
