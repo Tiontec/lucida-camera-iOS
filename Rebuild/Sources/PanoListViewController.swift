@@ -118,7 +118,7 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
             b.tintColor = b === removeButton ? .systemRed : .white
             batchBar.addArrangedSubview(b)
         }
-        allButton.addTarget(self, action: #selector(selectAll), for: .touchUpInside)
+        allButton.addTarget(self, action: #selector(toggleAllPanoramas), for: .touchUpInside)
         shareButton.addTarget(self, action: #selector(shareSelection), for: .touchUpInside)
         removeButton.addTarget(self, action: #selector(removeSelection), for: .touchUpInside)
         content.addArrangedSubview(batchBar)
@@ -209,7 +209,7 @@ final class PanoListViewController: UIViewController, UIDocumentPickerDelegate, 
         removeButton.isEnabled = shareButton.isEnabled
     }
 
-    @objc private func selectAll() {
+    @objc private func toggleAllPanoramas() {
         guard !busy else { return }
         let ids = store.list().map { $0.id }
         selection = selection.count == ids.count ? [] : Set(ids)
