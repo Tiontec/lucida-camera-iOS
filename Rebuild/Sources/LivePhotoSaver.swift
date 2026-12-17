@@ -32,7 +32,7 @@ enum LivePhotoSaver {
     }
 
     static func save(photo: URL, video: URL, duration: Double, still stillSec: Double? = nil, completion: @escaping (Bool, String?) -> Void) {
-        saveWithID(photo: photo, video: video, duration: duration, still: stillSec, photoID:photoID) { ok, msg, _ in completion(ok, msg) }
+        saveWithID(photo: photo, video: video, duration: duration, still: stillSec) { ok, msg, _ in completion(ok, msg) }
     }
 
     /// 同上，并且把新资源在系统相册里的 localIdentifier 交回来
@@ -54,7 +54,7 @@ enum LivePhotoSaver {
             let got = gate.wait(timeout: .now() + 90) == .success      // 超时也继续做（不能因为某一张卡住让后面全卡住）
             saveQ.async {
                 autoreleasepool {
-                    saveNow(photo: photo, video: video, duration: duration, still: stillSec) { ok, msg, id in
+                    saveNow(photo: photo, video: video, duration: duration, still: stillSec, photoID:photoID) { ok, msg, id in
                         if got { gate.signal() }
                         DispatchQueue.main.async { completion(ok, msg, id) }
                     }
