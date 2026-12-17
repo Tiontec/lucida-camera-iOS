@@ -808,7 +808,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         guard canShoot else { return }
         if started {
             if plan == .frames {
-                guard let i = nextCell else { notice("已拍齐，点完成拼接"); return }
+                guard let i = nextCell else { capture(nil); return }
                 guard guide.manualTarget(curR) == i else { gridHint(); notice("请\(turnHint(i))，对齐后点定位校正"); return }
                 pointAtCell(i); capture(i)
             } else { capture(guide.manualTarget(curR)) }
@@ -935,13 +935,17 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         let a = UIAlertController(title: "结束本次拍摄？", message: "已经拍了 \(shots.count) 张，可保存草稿后继续。", preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "继续拍", style: .cancel))
         a.addAction(UIAlertAction(title:"保存草稿并退出",style:.default) { _ in
-            let dir = self.directory
+            let dir = self.directory,expected = self.shots.map { $0.name }
+            self.automatic = false
             Self.io.async {
-                let saved = FileManager.default.fileExists(atPath:dir.appendingPathComponent("draft.json").path)
+                let bytes = try? Data(contentsOf:dir.appendingPathComponent("draft.json"))
+                let record = bytes.flatMap { try? JSONDecoder().decode(Draft.self,from:$0) }
+                let saved = record?.frames.map { $0.name } == expected
                 DispatchQueue.main.async { if saved { self.dismiss(animated:true) } else { self.notice("未能保存草稿") } }
             }
         })
         a.addAction(UIAlertAction(title: "放弃", style: .destructive) { _ in
+            self.automatic = false
             let dir = self.directory; Self.io.async { try? FileManager.default.removeItem(at:dir) }
             self.dismiss(animated:true)
         })

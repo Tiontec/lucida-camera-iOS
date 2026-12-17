@@ -516,6 +516,7 @@ private final class PanoCard: UIControl {
         tag.backgroundColor = UIColor(white: 0, alpha: 0.55)
         tag.layer.cornerRadius = 9; tag.clipsToBounds = true
         tag.insets = UIEdgeInsets(top: 2, left: 8, bottom: 2, right: 8)
+        addGestureRecognizer(UILongPressGestureRecognizer(target:self,action:#selector(showActions(_:))))
         let more = UIButton(type: .system); accessory = more
         more.setTitle("···", for: .normal); more.titleLabel?.font = .systemFont(ofSize: 18)
         more.tintColor = UIColor(white: 1, alpha: 0.7)
@@ -538,6 +539,7 @@ private final class PanoCard: UIControl {
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func openTapped() { onOpen?() }
+    @objc private func showActions(_ g:UILongPressGestureRecognizer) { if g.state == .began { onMore?(self) } }
     @objc private func moreTapped(_ b: UIButton) { onMore?(b) }
 
     override var isHighlighted: Bool {

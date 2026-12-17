@@ -26,9 +26,7 @@ private struct LaunchView:View {
         }.widgetURL(URL(string:"lucidacamera://slot/\(slot)"))
     }
 }
-private struct CameraSlot:Widget {
-    let slot:Int
-    var body:some WidgetConfiguration {
+private func slotConfiguration(_ slot:Int)->some WidgetConfiguration {
         StaticConfiguration(kind:"com.lucida.rebuild.ios.quick\(slot)",provider:Source()) { _ in
             if #available(iOS 17.0, *) {
                 LaunchView(slot:slot).containerBackground(for:.widget) { Color(white:0.08) }
@@ -36,13 +34,21 @@ private struct CameraSlot:Widget {
         }.configurationDisplayName("澄影 · 方案 \(slot)")
             .description("在澄影的个人方案中绑定快捷入口 \(slot)。")
             .supportedFamilies([.systemSmall,.accessoryCircular])
-    }
+}
+private struct FirstSlot:Widget {
+    var body:some WidgetConfiguration { slotConfiguration(1) }
+}
+private struct SecondSlot:Widget {
+    var body:some WidgetConfiguration { slotConfiguration(2) }
+}
+private struct ThirdSlot:Widget {
+    var body:some WidgetConfiguration { slotConfiguration(3) }
 }
 @main
 struct CameraSlots:WidgetBundle {
     var body:some Widget {
-        CameraSlot(slot:1)
-        CameraSlot(slot:2)
-        CameraSlot(slot:3)
+        FirstSlot()
+        SecondSlot()
+        ThirdSlot()
     }
 }

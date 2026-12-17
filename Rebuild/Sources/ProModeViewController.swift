@@ -49,13 +49,16 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private weak var intervalSwitch: UISwitch?
     private var seriesKind = 0
     private var seriesBusy = false
+    private var sequenceNumber = 0
     private var focusSteps = [Float]()
     private var focusID:Int64?
     private var stackExposure:LightStack?
     private var wasManual = false
     private var oldPosition:Float = 0
     private func advancedPhoto() {
-        guard !intervalMode,!bracketMode,photoFormat == 0 else { panoAlert("请先选择 JPEG","关闭间隔拍摄与包围曝光后再试。"); return }
+        guard !intervalMode,!bracketMode,photoFormat == 0 else { setInterval(false); panoAlert("请先选择 JPEG","关闭间隔拍摄与包围曝光后再试。"); return }
+        sequenceNumber += 1
+        let sessionNumber = sequenceNumber
         if seriesKind == 1 {
             guard let d = device,d.isLockingFocusWithCustomLensPositionSupported else { panoAlert("不可用","当前镜头不支持手动对焦。"); return }
             wasManual = focusManual; oldPosition = focusPos
@@ -87,7 +90,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             }
         }
         DispatchQueue.main.asyncAfter(deadline:.now()+14) { [weak self] in
-            if self?.seriesBusy == true { self?.endSequence() }
+            if self?.sequenceNumber == sessionNumber && self?.seriesBusy == true && self?.seriesKind == 1 { self?.endSequence() }
         }
     }
     private func endSequence() {
@@ -99,12 +102,13 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     }
     private func advanceFocus() {
         guard ready,!stopping,seriesBusy,let d = device,!focusSteps.isEmpty else { endSequence(); return }
-        let f = focusSteps.removeFirst()
+        let f = focusSteps.removeFirst(),sessionNumber = sequenceNumber
         sessionQueue.async {
             do {
                 try d.lockForConfiguration(); defer { d.unlockForConfiguration() }
                 d.setFocusModeLocked(lensPosition:f) { _ in
                     DispatchQueue.main.async {
+                        guard self.sequenceNumber == sessionNumber else { return }
                         guard self.seriesBusy,self.ready,!self.stopping else { self.endSequence(); return }
                         let shot = AVCapturePhotoSettings(format:[AVVideoCodecKey:AVVideoCodecType.jpeg])
                         self.focusID = shot.uniqueID; self.captureProPhoto(shot)
