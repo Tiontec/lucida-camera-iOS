@@ -1,0 +1,83 @@
+import Foundation
+
+// Linux tests link the real settings catalog. Only its convenience UI accessors need stubs.
+enum AppInfo { static let version = "test" }
+enum SettingsStore {
+    static func get(_ id:String)->String { SettingsRegistry.item(id)?.def ?? "" }
+}
+
+@main
+enum PersonalPlanTests {
+    static func main() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at:root,withIntermediateDirectories:true)
+        let suite = "LucidaPlanTests."+UUID().uuidString
+        let prefs = UserDefaults(suiteName:suite)!
+        defer { try? fm.removeItem(at:root); prefs.removePersistentDomain(forName:suite) }
+        let log = root.appendingPathComponent("lucida-log.json")
+        precondition(CameraFirstRun.shouldShow(prefs,support:root))
+        try Data().write(to:log)
+        precondition(CameraFirstRun.shouldShow(prefs,support:root)) // unfinished
+        CameraFirstRun.finish(prefs)
+        precondition(!CameraFirstRun.shouldShow(prefs,support:root))
+        prefs.removePersistentDomain(forName:suite)
+        precondition(!CameraFirstRun.shouldShow(prefs,support:root)) // upgrade
+        prefs.removePersistentDomain(forName:suite)
+        try fm.removeItem(at:log)
+        prefs.set(true,forKey:"lucida.dual2.grid")
+        precondition(!CameraFirstRun.shouldShow(prefs,support:root))
+        prefs.removePersistentDomain(forName:suite)
+        precondition(CameraFirstRun.shouldShow(prefs,support:root)) // fresh container
+        print("PASS first launch, interruption, completion, upgrade, clean reinstall")
+
+        let catalog = PersonalPlan.Catalog(styles:stylePresets.map { $0.sid },filters:["none","classic"],
+                                           tools:["pro","skin"],films:["原画面"])
+        var settings = Dictionary(uniqueKeysWithValues:PersonalPlan.keys.map { ($0,SettingsStore.get($0)) })
+        for (key,choices) in PersonalPlan.extra { settings[key] = choices.sorted().first }
+        settings["fps"] = "60"; settings["res"] = "2160"
+        let c = PersonalPlan.Color(preset:"standard",x:-0.5,y:0.35,strength:0.9,texture:2,levels:[0.2,0.3,0.4,0.5],grain:0.3)
+        let pro = PersonalPlan.Pro(mode:3,kelvin:4900,tint:6,iso:100,shutter:1.0/125,ev:0,focus:0.4,format:1,wbManual:true,focusManual:false)
+        let plan = PersonalPlan(name:"日常拍摄",settings:settings,rear:c,front:c,filter:"classic",film:"原画面",filmAmount:0.65,
+                                sharpen:true,stabilization:2,tools:catalog.tools,styles:catalog.styles,pro:pro,lutHash:nil,skinHash:nil)
+        let library = PlanLibrary(directory:root.appendingPathComponent("Plans"),catalog:catalog)
+        for (key,value) in settings { precondition(PersonalPlan.accepts(key,value),"Invalid default \(key)=\(value)") }
+        try library.save(plan)
+        let list = try library.all()
+        precondition(list.count == 1 && list[0].plan == plan)
+        var twin = plan
+        twin.name = try library.importedName(plan.name)
+        precondition(twin.name != plan.name)
+        try library.save(twin)
+        do { try library.save(plan); preconditionFailure("same-name overwrite") } catch is PlanError {}
+        var rename = plan; rename.name = "夜拍"
+        try library.save(rename,replacing:list[0])
+        let renamed = try library.all()
+        precondition(renamed.count == 2 && renamed.contains { $0.plan == rename })
+        print("PASS round-trip with \(settings.count) settings, pro, color, save, conflict, rename")
+        let input = root.appendingPathComponent("sample.json")
+        func reject(_ data:Data) throws {
+            try data.write(to:input)
+            do { _ = try PersonalPlan.read(input,catalog:catalog); preconditionFailure("bad JSON accepted") }
+            catch is PlanError {}
+        }
+        try reject(Data(repeating:0,count:PersonalPlan.byteLimit+1))
+        try reject(Data("{".utf8))
+        var bad = plan; bad.version = 99
+        try reject(bad.json())
+        var json = try JSONSerialization.jsonObject(with:plan.json()) as! [String:Any]
+        for (k,v) in [("fps","500"),("grid","-1"),("fontScale","999"),("updateURL","unknown")] {
+            var values = settings; values[k] = v
+            json["settings"] = values
+            try reject(JSONSerialization.data(withJSONObject:json))
+        }
+        json["settings"] = settings
+        json["tools"] = ["skin","skin"]
+        try reject(JSONSerialization.data(withJSONObject:json))
+        json["tools"] = catalog.tools
+        var rear = json["rear"] as! [String:Any]
+        rear["texture"] = 100; json["rear"] = rear
+        try reject(JSONSerialization.data(withJSONObject:json))
+        print("PASS bad JSON, size limit, schema, range, unknown keys, invalid order and texture")
+    }
+}

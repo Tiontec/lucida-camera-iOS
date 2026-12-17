@@ -7,6 +7,7 @@ final class DualSettingsViewController: UIViewController, UIGestureRecognizerDel
     /// reconfigure = 需要重配摄像头（片门全开改了）。任何设置改动都会回调（相机界面据此重新应用边框 / 镜像 / 玻璃等）
     var onChange: ((_ reconfigure: Bool) -> Void)?
 
+    var applyPlan:PlanApplication?
     private let ctx = SettingsContext()
     private var navVC: UINavigationController?
 
@@ -15,6 +16,7 @@ final class DualSettingsViewController: UIViewController, UIGestureRecognizerDel
         overrideUserInterfaceStyle = .dark
         view.backgroundColor = PanelPalette.pageBg
 
+        ctx.applyPlan = applyPlan
         ctx.onChange = { [weak self] recfg in self?.onChange?(recfg) }
         let home = SettingsPageViewController(ctx: ctx, kind: .home)
         let nav = UINavigationController(rootViewController: home)

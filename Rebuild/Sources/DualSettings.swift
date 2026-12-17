@@ -265,6 +265,15 @@ final class GradeState {
     }
 
     /// 整套参数照抄另一个状态（「同时更改」时用）
+    func restorePlan(_ color:PersonalPlan.Color) {
+        guard let i = stylePresets.firstIndex(where:{ $0.sid == color.preset }),
+              color.levels.count == 4, color.levels.indices.contains(color.texture) else { return }
+        lock.lock()
+        _preset = i; _x = color.x; _y = color.y; _str = color.str
+        _tex = color.texture; _tvm = color.levels; _tv = _tvm[_tex]; _gr = color.grain
+        touched(); lock.unlock()
+    }
+
     func copy(from o: GradeState) {
         let s = o.snapshot()
         lock.lock()

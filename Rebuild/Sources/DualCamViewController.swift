@@ -853,9 +853,57 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         applySpec(keepZoom: z)
     }
 
+    private func activatePlan(_ runtime:PlanRuntime,done:@escaping (Bool,String?)->Void) {
+        guard ready, !reconfiguring, !engine.isRecording, !recUI, !counting, saving == 0, engine.photoPending == 0 else {
+            done(false,"请待拍摄、保存和相机切换结束后重试。"); return
+        }
+        let oldLayout = engine.layout, oldDual = engine.dual
+        let oldPro = UserDefaults.standard.data(forKey:"lucida.pro.preset")
+        let original:PlanRuntime
+        do { original = try PlanRuntime.snapshot("应用前") }
+        catch { done(false,error.localizedDescription); return }
+        reconfiguring = true
+        if torchOn { torchOn = false; engine.setTorch(false) }
+        runtime.apply()
+        engine.dual = st.dualOn
+        var layout = oldLayout
+        layout.backIsMain = engine.dual ? st.backIsMain : !st.singleFront
+        layout.style = st.pipStyleSplit ? .split : .pip
+        layout.border = st.border; layout.mirrorFront = st.mirror
+        engine.layout = layout
+        wantUW = false; wantTele = false
+        view.setNeedsLayout(); view.layoutIfNeeded()
+        engine.reconfigure(currentSpec(),revert:{ [weak self] in
+            self?.engine.dual = oldDual; self?.engine.layout = oldLayout
+        }) { [weak self] note,error in
+            guard let self = self else { done(false,"相机已关闭"); return }
+            if error != nil {
+                original.apply()
+                UserDefaults.standard.set(oldPro,forKey:"lucida.pro.preset")
+            }
+            self.reconfiguring = false
+            self.wantUW = self.engine.spec.ultraWide; self.wantTele = self.engine.spec.tele
+            self.engine.liveEnabled = self.st.liveOn && self.mode == .photo
+            self.engine.fullRate = self.st.fullRate; self.engine.applyStabilization()
+            self.specSegs[0].select([720,1080,2160].firstIndex(of:self.st.res) ?? 1)
+            self.specSegs[1].select([24,30,60].firstIndex(of:self.st.fps) ?? 1)
+            self.specSegs[2].select(self.st.heif ? 1 : 0)
+            self.specSegs[3].select(["16:9","4:3","1:1"].firstIndex(of:self.st.ratio) ?? 0)
+            self.applySkin(); self.applyGlass(); self.syncButtons(); self.syncOverlays()
+            self.syncZoomRange(resetTo:nil); self.syncSpecPill(); self.updateIsland()
+            self.view.setNeedsLayout(); self.view.layoutIfNeeded()
+            if let failure = error { done(false,"已恢复原设置。\n"+failure) }
+            else { done(true,note.isEmpty ? nil : note) }
+        }
+    }
+
     @objc private func openSettings() {
         setSpecPanel(false)
         let v = DualSettingsViewController()
+        v.applyPlan = { [weak self] runtime,done in
+            guard let self = self else { done(false,"相机已关闭"); return }
+            self.activatePlan(runtime,done:done)
+        }
         v.onChange = { [weak self] recfg in
             guard let self = self else { return }
             var l = self.engine.layout; l.border = self.st.border; l.mirrorFront = self.st.mirror; self.engine.layout = l

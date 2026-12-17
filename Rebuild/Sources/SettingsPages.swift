@@ -7,6 +7,7 @@ import UIKit
 final class SettingsContext {
     /// 通知相机界面设置变了（Bool = 需要重新配置摄像头）
     var onChange: ((Bool) -> Void)?
+    var applyPlan:PlanApplication?
     weak var nav: UINavigationController?
     /// 玻璃 / 平面切换后，所有已打开的页面重画
     var refreshAll: () -> Void = {}
@@ -202,6 +203,23 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
     }
 
     private func buildHome() {
+        let card = SettingsCard(glass:st.glass)
+        let plans = SettingsRowView(title:"个人方案",sub:"保存当前设置 · 导入或导出 JSON",accessory:chevron())
+        plans.onTap = { [weak self] in
+            guard let self = self else { return }
+            let manager = PlanManager(style:.insetGrouped)
+            manager.applyPlan = { [weak self] runtime,completion in
+                guard let self = self,let apply = self.ctx.applyPlan else {
+                    completion(false,"请返回相机后重新打开设置。"); return
+                }
+                apply(runtime) { ok,note in
+                    self.ctx.refreshAll()
+                    completion(ok,note)
+                }
+            }
+            self.present(UINavigationController(rootViewController:manager),animated:true)
+        }
+        card.addRow(plans); stack.addArrangedSubview(card); spaceAfterLast(20)
         for s in SettingsRegistry.sections {
             // 章节标题 + 标题下的分割线，一章一块
             let t = SettingsText.heading(s.title)

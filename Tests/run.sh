@@ -5,3 +5,5 @@ tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 swiftc -swift-version 5 -O Rebuild/Sources/PanoGuide.swift Rebuild/Sources/PanoStitcher.swift Tests/PanoGuideTests.swift -o "$tmpdir/guide"
 "$tmpdir/guide"
+swiftc -swift-version 5 Rebuild/Sources/PersonalPlan.swift Rebuild/Sources/SettingsRegistry.swift Rebuild/Sources/SettingsData.swift Rebuild/Sources/SharedData.swift Tests/PersonalPlanTests.swift -o "$tmpdir/plans"
+"$tmpdir/plans"

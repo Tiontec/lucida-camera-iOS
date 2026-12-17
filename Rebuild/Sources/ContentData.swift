@@ -8,7 +8,12 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "4.3.1", date: "2026-12-18", group: "new", items: [
+        UpdateEntry(version: "4.4.0", date: "2026-12-18", group: "new", items: [
+            UpdateItem(title: "首次使用", body: "三步选择拍摄规格、取景辅助和界面风格。可随时跳过，也可直接导入 JSON 恢复方案。覆盖升级不重复引导。"),
+            UpdateItem(title: "个人方案", body: "在设置首页保存、切换、更新、重命名或删除多套方案，支持前后摄调色和专业预设。"),
+            UpdateItem(title: "导入与导出", body: "用「文件」保存或读取 JSON，支持导入预览、同名另存和参数校验。自定义 LUT 与皮肤需另行导入。"),
+        ]),
+        UpdateEntry(version: "4.3.1", date: "2026-12-18", group: "old", items: [
             UpdateItem(title: "专业模式", body: "常驻重置，修正白平衡偏绿、曝光档位、手动对焦与测光、预设恢复和控制范围。"),
             UpdateItem(title: "360° 全景", body: "稳定圆圈提示，增加重叠区域配准、角度校正与自适应羽化，减少重影。"),
             UpdateItem(title: "界面", body: "优化更新说明滚动，移除自定义玻璃滑块和三个多余入口。"),

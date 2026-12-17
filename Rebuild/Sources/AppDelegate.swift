@@ -7,6 +7,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        let support = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+        let needsSetup = CameraFirstRun.shouldShow(.standard,support:support)
         AppLog.boot()
         if SettingsStore.bool("uiReset") {
             SettingsStore.set("uiScale","100"); SettingsStore.set("fontScale","100")
@@ -14,7 +16,19 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let w = CameraWindow(frame: UIScreen.main.bounds)
         w.backgroundColor = .black
         w.overrideUserInterfaceStyle = .dark
-        w.rootViewController = DualCamViewController()
+        if needsSetup {
+            let guide = CameraSetup()
+            guide.completed = { [weak w] in
+                guard let window = w else { return }
+                UIView.transition(with:window,duration:UIAccessibility.isReduceMotionEnabled ? 0 : 0.25,
+                                  options:.transitionCrossDissolve,animations:{
+                    window.rootViewController = DualCamViewController()
+                })
+            }
+            w.rootViewController = guide
+        } else {
+            w.rootViewController = DualCamViewController()
+        }
         w.makeKeyAndVisible()
         window = w
         application.isIdleTimerDisabled = true      // 取景时不自动锁屏
