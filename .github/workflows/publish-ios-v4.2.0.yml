@@ -1,0 +1,81 @@
+name: 发布 iOS 4.2.0
+on:
+  push:
+    branches: ['publish/ios-v4.2.0']
+    paths: ['.github/workflows/publish-ios-v4.2.0.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: lucida-ios-release-v4.2.0
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Tiontec/lucida-camera-iOS
+      RUN_ID: '49974102366'
+      TARGET_SHA: fa16df51b0c77284f6616a0e8a9c486ecd966014
+      RELEASE_TAG: v4.2.0
+    steps:
+      - name: 核实成功构建并下载对应的三个产物
+        shell: bash
+        run: |
+          set -euo pipefail
+          git_sha="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .head_sha)"
+          result="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .conclusion)"
+          test "$git_sha" = "$TARGET_SHA"
+          test "$result" = success
+          mkdir incoming assets
+          gh api "repos/$GH_REPO/actions/artifacts/17078953851/zip" > incoming/ipa
+          gh api "repos/$GH_REPO/actions/artifacts/17080395098/zip" > incoming/source
+          gh api "repos/$GH_REPO/actions/artifacts/17078629735/zip" > incoming/notes
+          python3 - <<'PY'
+          import io
+          import zipfile
+          from pathlib import Path
+          expected = {
+              'ipa': 'LucidaRebuild-ios-4.2.0-unsigned.ipa',
+              'source': 'LucidaRebuild-ios-4.2.0.zip',
+              'notes': 'LucidaRebuild-ios-4.2.0-CHANGES.md',
+          }
+          for key, name in expected.items():
+              payload = Path('incoming', key).read_bytes()
+              if zipfile.is_zipfile(io.BytesIO(payload)):
+                  with zipfile.ZipFile(io.BytesIO(payload)) as z:
+                      matches = [entry for entry in z.namelist() if Path(entry).name == name and not entry.endswith('/')]
+                      if len(matches) == 1:
+                          payload = z.read(matches[0])
+              if key == 'notes':
+                  assert payload.decode('utf-8-sig').startswith('# 4.2.0 更新说明')
+              else:
+                  with zipfile.ZipFile(io.BytesIO(payload)) as z:
+                      assert z.testzip() is None
+                      names = z.namelist()
+                      if key == 'ipa':
+                          assert any(n.startswith('Payload/') and n.endswith('.app/Info.plist') for n in names)
+                      else:
+                          assert any(n.endswith('/project.yml') or n == 'project.yml' for n in names)
+              Path('assets', name).write_bytes(payload)
+              print(f'Validated {name}: {len(payload)} bytes')
+          PY
+      - name: 更新发布说明并发布到 Releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes='assets/LucidaRebuild-ios-4.2.0-CHANGES.md'
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo 'v4.2.0 already exists; refusing to replace it automatically.'
+            exit 1
+          fi
+          echo "d98c30ba0508b4b55989a40d5d9f10f846f8f16295c1fcd58b236bd92f24a853  assets/LucidaRebuild-ios-4.2.0-unsigned.ipa" | sha256sum -c -
+          echo "97d2e41b52139ad1b9054cf9135d598ce4fd924ce884c11742e0881ab7cbe6af  assets/LucidaRebuild-ios-4.2.0.zip" | sha256sum -c -
+          echo "4745464e403e71f58fa69a3bb17f38270a2b8379f9ca91b07fb4b09b471f4927  assets/LucidaRebuild-ios-4.2.0-CHANGES.md" | sha256sum -c -
+          gh release create "$RELEASE_TAG" --repo "$GH_REPO" --target "$TARGET_SHA" --draft \
+            --title '澄影重构版 iOS 4.2.0' --notes-file "$notes" \
+            assets/LucidaRebuild-ios-4.2.0-unsigned.ipa assets/LucidaRebuild-ios-4.2.0.zip "$notes"
+          gh release edit "$RELEASE_TAG" --repo "$GH_REPO" --draft=false --latest
+          gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft,url,assets --jq '{isDraft,url,assets:[.assets[].name]}'
