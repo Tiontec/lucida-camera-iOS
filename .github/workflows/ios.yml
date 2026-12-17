@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'GitHub macOS 运行器，默认 macos-26-intel，也可选 macos-26 或 macos-15'
+        description: 'GitHub macOS 运行器，默认 macos-26，也可选 macos-26-intel 或 macos-15'
         required: false
-        default: 'macos-26-intel'
+        default: 'macos-26'
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -69,7 +69,7 @@ jobs:
   unsigned-ipa:
     needs: source
     name: 未签名 IPA（可用 AltStore / Sideloadly / TrollStore 自行签名安装）
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -78,6 +78,11 @@ jobs:
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
+
+      - name: 检查 Metal 编译工具
+        run: |
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
 
       - name: 安装并校验 XcodeGen 2.49.1
         run: |
@@ -116,10 +121,21 @@ jobs:
           ls -lh "$ipa"
 
       - name: 上传未签名 IPA
+        id: upload
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           path: ${{ needs.source.outputs.base }}-unsigned.ipa
           archive: false
+          if-no-files-found: error
+
+      - name: 上传连接中断时重试
+        if: steps.upload.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ needs.source.outputs.base }}-unsigned.ipa
+          archive: false
+          overwrite: true
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
@@ -132,7 +148,7 @@ jobs:
     needs: source
     if: needs.source.outputs.signing == 'true'
     name: 已签名 IPA（填好 Secrets 才会运行）
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 45
     env:
       HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_PROFILE_BASE64 != '' }}
