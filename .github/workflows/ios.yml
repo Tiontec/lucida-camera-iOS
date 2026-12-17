@@ -2,15 +2,7 @@ name: 澄影重构版 iOS 自动打包
 
 on:
   push:
-    branches: [main, master]
-    paths-ignore: ['**.md']
-  pull_request:
-  workflow_dispatch:
-    inputs:
-      runner:
-        description: 'GitHub macOS 运行器，默认 macos-26，也可选 macos-26-intel 或 macos-15'
-        required: false
-        default: 'macos-26'
+    branches: ['build/ios-4.3.0-intel-568c2e4']
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -26,15 +18,12 @@ jobs:
     timeout-minutes: 10
     outputs:
       base: ${{ steps.package.outputs.base }}
-      signing: ${{ steps.signing.outputs.ready }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: 检查是否需要签名构建
-        id: signing
-        env:
-          READY: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_PROFILE_BASE64 != '' }}
-        run: echo "ready=$READY" >> "$GITHUB_OUTPUT"
+        with:
+          ref: 568c2e47a6a867672c0894bec38b76feb16a4ac3
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 568c2e47a6a867672c0894bec38b76feb16a4ac3
 
       - name: 从当前提交打包源码并写入更新说明
         id: package
@@ -69,10 +58,14 @@ jobs:
   unsigned-ipa:
     needs: source
     name: 未签名 IPA（可用 AltStore / Sideloadly / TrollStore 自行签名安装）
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 568c2e47a6a867672c0894bec38b76feb16a4ac3
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 568c2e47a6a867672c0894bec38b76feb16a4ac3
 
       - name: 选择最新稳定版 Xcode
         uses: maxim-lobanov/setup-xcode@v1
@@ -143,71 +136,3 @@ jobs:
         with:
           name: build-log
           path: build.log
-
-  signed-ipa:
-    needs: source
-    if: needs.source.outputs.signing == 'true'
-    name: 已签名 IPA（填好 Secrets 才会运行）
-    runs-on: ${{ inputs.runner || 'macos-26' }}
-    timeout-minutes: 45
-    env:
-      HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_PROFILE_BASE64 != '' }}
-    steps:
-      - uses: actions/checkout@v4
-        if: env.HAS_SIGNING == 'true'
-      - uses: maxim-lobanov/setup-xcode@v1
-        if: env.HAS_SIGNING == 'true'
-        with:
-          xcode-version: latest-stable
-      - name: 安装 XcodeGen 并生成工程
-        if: env.HAS_SIGNING == 'true'
-        run: brew install xcodegen && xcodegen generate
-
-      - name: 导入证书和描述文件
-        if: env.HAS_SIGNING == 'true'
-        env:
-          CERT_P12: ${{ secrets.IOS_CERT_P12_BASE64 }}
-          CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
-          PROFILE: ${{ secrets.IOS_PROFILE_BASE64 }}
-        run: |
-          KC="$RUNNER_TEMP/lucida.keychain-db"; KCP="$(uuidgen)"
-          security create-keychain -p "$KCP" "$KC"
-          security set-keychain-settings -lut 21600 "$KC"
-          security unlock-keychain -p "$KCP" "$KC"
-          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
-          security set-key-partition-list -S apple-tool:,apple: -k "$KCP" "$KC"
-          security list-keychain -d user -s "$KC" login.keychain
-          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          echo "$PROFILE" | base64 --decode > "$RUNNER_TEMP/p.mobileprovision"
-          UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$(security cms -D -i "$RUNNER_TEMP/p.mobileprovision")")
-          NAME=$(/usr/libexec/PlistBuddy -c "Print Name" /dev/stdin <<< "$(security cms -D -i "$RUNNER_TEMP/p.mobileprovision")")
-          TEAM=$(/usr/libexec/PlistBuddy -c "Print TeamIdentifier:0" /dev/stdin <<< "$(security cms -D -i "$RUNNER_TEMP/p.mobileprovision")")
-          cp "$RUNNER_TEMP/p.mobileprovision" ~/Library/MobileDevice/Provisioning\ Profiles/$UUID.mobileprovision
-          echo "PROFILE_NAME=$NAME" >> $GITHUB_ENV
-          echo "TEAM_ID=$TEAM" >> $GITHUB_ENV
-
-      - name: 归档并导出 IPA
-        if: env.HAS_SIGNING == 'true'
-        env:
-          EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'ad-hoc' }}
-        run: |
-          xcodebuild -project LucidaRebuild.xcodeproj -scheme LucidaRebuild -configuration Release \
-            -archivePath build/LucidaRebuild.xcarchive \
-            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Manual \
-            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" CODE_SIGN_IDENTITY="Apple Distribution" \
-            archive
-          P=build/ExportOptions.plist
-          /usr/libexec/PlistBuddy -c "Add :method string $EXPORT_METHOD" "$P"
-          /usr/libexec/PlistBuddy -c "Add :teamID string $TEAM_ID" "$P"
-          /usr/libexec/PlistBuddy -c "Add :signingStyle string manual" "$P"
-          /usr/libexec/PlistBuddy -c "Add :provisioningProfiles dict" "$P"
-          /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:com.lucida.rebuild.ios string $PROFILE_NAME" "$P"
-          xcodebuild -exportArchive -archivePath build/LucidaRebuild.xcarchive \
-            -exportOptionsPlist build/ExportOptions.plist -exportPath build/export
-
-      - uses: actions/upload-artifact@v4
-        if: env.HAS_SIGNING == 'true'
-        with:
-          name: LucidaRebuild-signed-ipa
-          path: build/export/*.ipa
