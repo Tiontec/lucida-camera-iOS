@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'GitHub macOS 运行器，默认 macos-26，也可选 macos-26-intel 或 macos-15'
+        description: 'GitHub macOS 运行器，默认 macos-26-intel，也可选 macos-26 或 macos-15'
         required: false
-        default: 'macos-26'
+        default: 'macos-26-intel'
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -26,8 +26,15 @@ jobs:
     timeout-minutes: 10
     outputs:
       base: ${{ steps.package.outputs.base }}
+      signing: ${{ steps.signing.outputs.ready }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: 检查是否需要签名构建
+        id: signing
+        env:
+          READY: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_PROFILE_BASE64 != '' }}
+        run: echo "ready=$READY" >> "$GITHUB_OUTPUT"
 
       - name: 从当前提交打包源码并写入更新说明
         id: package
@@ -62,7 +69,7 @@ jobs:
   unsigned-ipa:
     needs: source
     name: 未签名 IPA（可用 AltStore / Sideloadly / TrollStore 自行签名安装）
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -72,8 +79,14 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: 安装 XcodeGen
-        run: brew install xcodegen
+      - name: 安装并校验 XcodeGen 2.49.1
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --retry 3 --fail --location --silent --show-error -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: 生成 Xcode 工程
         run: xcodegen generate
@@ -86,7 +99,7 @@ jobs:
             -configuration Release -sdk iphoneos \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build | tee build.log | tail -n 60
+            build 2>&1 | tee build.log | awk '/error:|BUILD SUCCEEDED|BUILD FAILED/ { print; fflush() }'
 
       - name: 打包为 IPA
         run: |
@@ -116,8 +129,10 @@ jobs:
           path: build.log
 
   signed-ipa:
+    needs: source
+    if: needs.source.outputs.signing == 'true'
     name: 已签名 IPA（填好 Secrets 才会运行）
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 45
     env:
       HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_PROFILE_BASE64 != '' }}

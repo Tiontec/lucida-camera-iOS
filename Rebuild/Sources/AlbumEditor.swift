@@ -79,7 +79,7 @@ final class AlbumEditor: UIViewController {
             self?.comparing = false; self?.render()
         }, for:[.touchCancel,.touchUpInside,.touchUpOutside])
         let actions = UIStackView(arrangedSubviews:[undoButton,redoButton,reset,compare])
-        actions.distribution = .fillEqually
+        actions.distribution = .fillEqually; actions.spacing = 4
         actions.heightAnchor.constraint(equalToConstant:38).isActive = true
         body.addArrangedSubview(actions)
         panel.axis = .vertical; panel.spacing = 5
@@ -127,7 +127,7 @@ final class AlbumEditor: UIViewController {
             if let self = self { handler(self) }
         })
         b.configuration = c
-        b.setContentCompressionResistancePriority(.required, for:.horizontal)
+        b.titleLabel?.adjustsFontSizeToFitWidth = true; b.titleLabel?.minimumScaleFactor = 0.8
         return b
     }
 

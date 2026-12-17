@@ -16,6 +16,7 @@ enum AlbumRepair {
         ("Data/com.apple.CoreML/weights/weight.bin", "8b696ff75c01c902cf210a0d42355760587179ad43da22a8dee3470e80c06588")
     ]
 
+    @available(iOS 18.0, *)
     static func install() async throws {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mlpackage")

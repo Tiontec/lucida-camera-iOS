@@ -153,7 +153,9 @@ private final class AlbumNavButton: UIButton {
         setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), for: .normal)
         tintColor = tint
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: UIScreen.main.bounds.width < 360 ? 38 : 44).isActive = true
+        let width = widthAnchor.constraint(equalToConstant: UIScreen.main.bounds.width < 360 ? 38 : 44)
+        width.priority = UILayoutPriority(999)
+        width.isActive = true
         heightAnchor.constraint(equalToConstant: 44).isActive = true
         addTarget(self, action: #selector(tapped), for: .touchUpInside)
     }

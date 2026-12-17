@@ -700,12 +700,11 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     /// LOG 近似：用色调曲线把暗部抬起、高光压下，留出后期空间。只作用于拍照的 JPEG（取景和视频未接入）。
     static func applyLog(_ data: Data) -> Data? {
-        guard let ci = CIImage(data: data), let f = CIFilter(name: "CIToneCurve") else { return nil }
+        guard let ci = CIImage(data: data, options: [.applyOrientationProperty: true]), let f = CIFilter(name: "CIToneCurve") else { return nil }
         f.setValue(ci, forKey: kCIInputImageKey)
         let pts: [(CGFloat, CGFloat)] = [(0, 0.10), (0.25, 0.36), (0.5, 0.56), (0.75, 0.74), (1, 0.90)]
         for (i, p) in pts.enumerated() {
-            f.setValue(CIVector(x: p.0, y: p.0), forKey: "inputPoint\(i)")
-            f.setValue(CIVector(x: p.0, y: p.1), forKey: "inputPoint\(i)".replacingOccurrences(of: "input", with: "output"))
+            f.setValue(CIVector(x: p.0, y: p.1), forKey: "inputPoint\(i)")
         }
         guard let out = f.outputImage, let cs = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return logCtx.jpegRepresentation(of: out, colorSpace: cs, options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.95])
@@ -729,6 +728,10 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         guard photoOutput.connection(with: .video)?.isActive == true else { return }
         if slowMo { infoLabel.text = "慢动作模式只录像：长按快门录制"; return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if photoFormat == 1 && !photoOutput.availablePhotoCodecTypes.contains(.hevc) {
+            infoLabel.text = "当前配置不支持 HEIF，请选择 JPEG"
+            return
+        }
         if bracketMode {
             // 包围曝光：一次快门连拍 -2 / 0 / +2 三张。只能在自动曝光下做（P / A 档）；RAW 下不做。
             if mode == .m || mode == .s {
@@ -821,6 +824,12 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: (any Error)?) {
         let u = outputFileURL
         DispatchQueue.main.async {
+            if let failure = error as NSError?, failure.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool != true {
+                self.recording = false; self.syncCaptureButton()
+                self.panoAlert("录像失败", failure.localizedDescription)
+                try? FileManager.default.removeItem(at: u)
+                return
+            }
             PhotoSaver.saveWithID(file: u, isVideo: true) { ok, msg, id in
                 if ok { DualLibrary.add(id) } else { self.panoAlert("保存失败", msg ?? "无法保存视频") }
                 try? FileManager.default.removeItem(at: u)

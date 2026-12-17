@@ -18,7 +18,7 @@ final class DualZoomMiniView: UIView {
         image.contentMode = .scaleAspectFill
         addSubview(image)
         box.layer.borderWidth = 1.5
-        box.layer.borderColor = dualYellow.cgColor
+        box.layer.borderColor = UIColor(red: 1, green: 0.84, blue: 0.04, alpha: 1).cgColor
         box.layer.cornerRadius = 2
         addSubview(box)
         isHidden = true
