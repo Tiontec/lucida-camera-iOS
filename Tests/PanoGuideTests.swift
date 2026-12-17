@@ -10,7 +10,47 @@ enum PanoGuideTests {
         return [c, -s*v, -s*u, 0, u, -v, s, c*v, c*u].map { Float($0) }
     }
 
+    static func alignment() throws {
+        let fov = 72.0, w = 240,h = 320
+        let tanL = tan(fov*Double.pi/360)
+        func frame(_ actual:Double,_ offset:Double) -> PanoShot {
+            var pixels = [UInt8](repeating:255,count:w*h*4)
+            for j in 0..<h {
+                for i in 0..<w {
+                    let x = (Double(i)/Double(w-1)*2-1)*tanL*0.75
+                    let y = (1-Double(j)/Double(h-1)*2)*tanL
+                    let lon = actual+atan(x), lat = atan(y/sqrt(1+x*x))
+                    let u = sin(lon*93+lat*29)+cos(lon*39-lat*81)
+                    let v = sin(lon*144-lat*63)*cos(lat*126+lon*43)
+                    let value = UInt8(128+33*u+44*v)
+                    for c in 0..<3 { pixels[(j*w+i)*4+c] = value }
+                }
+            }
+            return PanoShot(w:w,h:h,rgba:pixels,R:pose(actual+offset,0))
+        }
+        let error = 1.5*Double.pi/180
+        let shots = [frame(0,0),frame(0.51,error),frame(1.02,-error)]
+        let aligned = try SphereAlignment.refine(shots,tanL,{ _,_ in })
+        for i in 1...2 {
+            let r = aligned[i].R
+            let residual = abs(atan2(Double(-r[2]),Double(r[8]))-Double(i)*0.51)*180/Double.pi
+            print("yaw residual (degrees)",residual)
+            precondition(residual < 0.7)
+        }
+        let flat = PanoShot(w:100,h:140,rgba:Array(repeating:120,count:100*140*4),R:pose(0.03,0))
+        let same = try SphereAlignment.refine([flat,flat],tanL,{ _,_ in })
+        precondition(same[1].R == flat.R)
+        let black = PanoShot(w:100,h:140,rgba:Array(repeating:0,count:100*140*4),R:flat.R)
+        let res = try PanoStitcher.stitch([flat,black],fovLongDeg:fov,outW:256,progress:nil)
+        precondition(res.rgba[(64*256+128)*4] > 100)
+        do {
+            _ = try PanoStitcher.stitch(shots,fovLongDeg:fov,outW:256) { _,_ in false }
+            preconditionFailure()
+        } catch is PanoStitchCancelled {}
+        print("PASS alignment, textureless fallback, ghost rejection, cancellation")
+    }
     static func main() throws {
+        try alignment()
         let level = pose(0, 0)
         var g = PanoGuide(fovLong: 72, lon0: 0)
         precondition(g.targets.count == 26)

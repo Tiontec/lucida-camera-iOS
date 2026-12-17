@@ -33,39 +33,25 @@ extension DualCamEngine {
         let wb: (Float, Float)? = d.maxWhiteBalanceGain > 1.01 ? (1, Float(d.maxWhiteBalanceGain)) : nil
         // 色温换算：gain = 4800/K 附近的近似（iOS 白平衡 gain ≈ RGB 增益，色温用 activeFormat 的 fieldOfView 无关）。
         // 直接给开尔文范围：设备不暴露，用业界常见 2000K~8000K，界面按 gain 夹取。
-        let lens = d.isLockingFocusWithCustomLensPositionSupported || d.focusMode == AVCaptureDevice.FocusMode.locked || d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked)
-        let lp: (Float, Float)? = lens ? (Float(d.minAvailableVideoZoomFactor), 1) : nil   // lensPosition 是 0~1，范围恒定
+        let lens = d.isLockingFocusWithCustomLensPositionSupported
+        let lp: (Float, Float)? = lens ? (0, 1) : nil   // lensPosition 是 0~1，范围恒定
         return ProCapabilities(wbSupported: wb != nil && d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked),
                                isoRange: iso, durationRange: dur, biasRange: biasRange(back: back),
-                               lensPosSupported: d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked), lensPosRange: lp, wbRange: wb,
+                               lensPosSupported: lens, lensPosRange: lp, wbRange: wb,
                                hasLockableAE: d.isExposureModeSupported(AVCaptureDevice.ExposureMode.locked), hasLockableAF: d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked))
     }
 
     // MARK: - 手动白平衡（色温 → RGB 增益）
 
-    /// 色温（开尔文，2000~8000）→ RGB 增益。近似曲线：6500K = (1,1,1)；往下偏暖（红增蓝减），往上偏冷。
-    fileprivate func wbGains(forKelvin k: Double) -> (Float, Float, Float) {
-        let t = max(2000, min(8000, k))
-        // 相对 6500K 归一：r = 6500/t 的 0.62 次幂近似，b 反向
-        let r = pow(6500 / t, 0.62)
-        let b = pow(t / 6500, 0.62)
-        let g: Float = 1
-        return (Float(max(1, r * 1.0)), g, Float(max(1, b * 1.0)))
-    }
-
-    /// 设置手动白平衡。tint = 色调（-1 冷偏绿 ~ +1 暖偏品红），叠加在色温上微调 G/B。
     func proSetWhiteBalance(back: Bool, kelvin: Double, tint: Float) {
         sessionQueue.async(execute: DispatchWorkItem(block: {
             guard let d = self.proDevice(back), d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked) else { return }
-            let (r, g, b) = self.wbGains(forKelvin: kelvin)
-            // tint：+ = 偏品红（B+ G-），- = 偏绿（G+ B-）
-            let gg = max(1, g * (1 - tint * 0.18))
-            let bb = max(1, b * (1 + tint * 0.18))
             do {
                 try d.lockForConfiguration()
-                let gains = AVCaptureDevice.WhiteBalanceGains(redGain: min(d.maxWhiteBalanceGain, r),
-                                                              greenGain: min(d.maxWhiteBalanceGain, gg),
-                                                              blueGain: min(d.maxWhiteBalanceGain, bb))
+                let value = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature:Float(min(8000,max(2000,kelvin))),tint:min(100,max(-100,tint*100)))
+                let g = d.deviceWhiteBalanceGains(for:value)
+                func limited(_ x:Float)->Float { min(d.maxWhiteBalanceGain,max(1,x)) }
+                let gains = AVCaptureDevice.WhiteBalanceGains(redGain:limited(g.redGain),greenGain:limited(g.greenGain),blueGain:limited(g.blueGain))
                 d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
                 d.unlockForConfiguration()
             } catch {}
@@ -117,7 +103,7 @@ extension DualCamEngine {
     func proSetFocusLensPosition(back: Bool, _ v: Float) {
         sessionQueue.async(execute: DispatchWorkItem(block: {
             guard let d = self.proDevice(back) else { return }
-            guard d.isFocusModeSupported(AVCaptureDevice.FocusMode.locked) else { return }
+            guard d.isLockingFocusWithCustomLensPositionSupported else { return }
             do {
                 try d.lockForConfiguration()
                 d.setFocusModeLocked(lensPosition: max(0, min(1, v)), completionHandler: nil)
@@ -133,10 +119,8 @@ extension DualCamEngine {
     func proCurrentWBKelvin(back: Bool) -> Double? {
         guard let d = proDevice(back), d.whiteBalanceMode == AVCaptureDevice.WhiteBalanceMode.locked else { return nil }
         let g = d.deviceWhiteBalanceGains
-        guard g.blueGain > 0 else { return nil }
-        // 反推色温：k = 6500 · (b/r)^(1/0.62·2) 的简化——用 b 增益反推
-        let ratio = Double(g.blueGain)
-        return max(2000, min(8000, 6500 * pow(max(0.01, ratio), 1 / 0.62)))
+        guard [g.redGain,g.greenGain,g.blueGain].allSatisfy({ $0 >= 1 && $0 <= d.maxWhiteBalanceGain }) else { return nil }
+        return Double(d.temperatureAndTintValues(for:g).temperature)
     }
 
     func proCurrentISO(back: Bool) -> Float? { proDevice(back).map { Float($0.iso) } }

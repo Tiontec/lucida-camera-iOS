@@ -9,8 +9,7 @@ enum AlbumAction: String {
 }
 
 final class AlbumNavBar: UIView {
-    var video = false { didSet { spatialButton.isHidden = video } }
-    private let spatialButton = AlbumNavButton(symbol: "cube", tint: .white)
+    var video = false
     var onAction: ((AlbumAction) -> Void)?
 
     /// 删除是否可点（和原来 `DualPhotoViewer.trash.isHidden` 一样的规则：只有系统相册资源能删，其它入口禁用但仍显示）
@@ -43,7 +42,7 @@ final class AlbumNavBar: UIView {
         let palette = AlbumNavButton(symbol: "paintpalette", tint: .white)
         let filter = AlbumNavButton(symbol: "camera.filters", tint: .white)
         let about = AlbumNavButton(symbol: "info.circle", tint: .white)
-        for (btn, action) in [(edit, AlbumAction.edit), (palette, .palette), (filter, .filter), (spatialButton, .spatial), (about, .about)] {
+        for (btn, action) in [(edit, AlbumAction.edit), (palette, .palette), (filter, .filter), (about, .about)] {
             btn.accessibilityLabel = action.rawValue
             btn.addAction { [weak self] in self?.onAction?(action) }
             stack.addArrangedSubview(btn)

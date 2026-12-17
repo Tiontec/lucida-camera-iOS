@@ -1,17 +1,6 @@
 import UIKit
 import UniformTypeIdentifiers
 
-extension Notification.Name {
-    static let glassTuning = Notification.Name("lucida.glass.tuning")
-}
-
-enum GlassValues {
-    static var clear: CGFloat { CGFloat(SettingsStore.int("glassClear")) / 100 }
-    static var power: CGFloat { CGFloat(SettingsStore.int("glassPower")) / 100 }
-    static var width: CGFloat { CGFloat(SettingsStore.int("glassWidth")) / 100 }
-    static var custom: Bool { clear != 0.55 || power != 0.5 || width != 0.6 }
-}
-
 /// Transform controls, never the camera, its touch plane, or system pickers.
 final class CameraWindow: UIWindow {
     private let fonts = NSMapTable<UILabel,UIFont>.weakToStrongObjects()

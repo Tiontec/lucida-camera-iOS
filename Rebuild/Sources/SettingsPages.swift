@@ -353,7 +353,6 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
         s.onChange = { [weak row] v in
             let text = String(Int(v.rounded()))
             SettingsStore.set(id,text); row?.reading?.text = text + "%"
-            if id.hasPrefix("glass") { NotificationCenter.default.post(name: .glassTuning,object:nil) }
             (row?.window as? CameraWindow)?.scheduleScale()
         }
         return row

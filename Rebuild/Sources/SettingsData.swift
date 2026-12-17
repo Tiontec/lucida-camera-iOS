@@ -48,22 +48,6 @@ extension SettingsRegistry {
             var items: [SItem] = []
             do {
                 var opts: [SOption] = []
-                items.append(SItem(id: "glassClear", title: "透明度", sub: "", type: .slider, scope: .both, status: .live, def: "55", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "drop", min: 0, max: 100))
-            }
-            do {
-                var opts: [SOption] = []
-                items.append(SItem(id: "glassPower", title: "折射强度", sub: "", type: .slider, scope: .both, status: .live, def: "50", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "sun.max", min: 0, max: 100))
-            }
-            do {
-                var opts: [SOption] = []
-                items.append(SItem(id: "glassWidth", title: "折射宽度", sub: "", type: .slider, scope: .both, status: .live, def: "60", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "circle.dashed", min: 5, max: 100))
-            }
-            groups.append(SGroup(head: "液态玻璃", foot: "选择液态玻璃后生效。相机小控件使用画面折射，其余表面调节透光与边缘高光。", items: items))
-        }
-        do {
-            var items: [SItem] = []
-            do {
-                var opts: [SOption] = []
                 items.append(SItem(id: "uiScale", title: "界面大小", sub: "", type: .slider, scope: .both, status: .live, def: "100", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "arrow.up.left.and.arrow.down.right", min: 80, max: 115))
             }
             do {
@@ -100,7 +84,7 @@ extension SettingsRegistry {
             }
             groups.append(SGroup(head: "灵动岛", foot: "", items: items))
         }
-        return SCollection(id: "appearance", title: "界面与外观", kind: .page, summary: "皮肤 · 面板 · 大小 · 字体", intro: "液态玻璃、字体和控件大小可分别设置。自定义皮肤请在功能面板中导入。", icon: "paintbrush", groups: groups)
+        return SCollection(id: "appearance", title: "界面与外观", kind: .page, summary: "皮肤 · 面板 · 大小 · 字体", intro: "系统支持时优先使用原生液态玻璃。字体和控件大小可分别设置。自定义皮肤请在功能面板中导入。", icon: "paintbrush", groups: groups)
     }
 
     static func build_wave() -> SCollection {

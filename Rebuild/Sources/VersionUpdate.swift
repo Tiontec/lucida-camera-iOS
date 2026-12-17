@@ -118,12 +118,11 @@ extension SettingsPageViewController {
                     try Task.checkCancellation()
                     wait.dismiss(animated:true) {
                         let title = (new ? "发现新版本 " : "已经是最新版本 · ") + release.version
-                        let body = (release.body ?? "").replacingOccurrences(of:"#",with:"").replacingOccurrences(of:"**",with:"")
-                        let box = UIAlertController(title:title,message:body.isEmpty ? "此版本未填写更新说明。" : body,preferredStyle:.alert)
-                        box.addAction(UIAlertAction(title:new ? "稍后更新" : "知道了",style:.cancel))
-                        if new {
-                            box.addAction(UIAlertAction(title:"立即更新",style:.default) { _ in self.downloadRelease(release,url) })
-                        }
+                        let body = (release.body ?? "").split(separator:"\n").map(String.init)
+                        let box = ReadingSheet()
+                        box.heading = title
+                        box.lines = body.isEmpty ? ["此版本未填写更新说明。"] : body
+                        if new { box.update = { [weak self] in self?.downloadRelease(release,url) } }
                         self.present(box,animated:true)
                     }
                 } catch {
@@ -150,5 +149,53 @@ extension SettingsPageViewController {
             }
             wait.addAction(UIAlertAction(title:"取消",style:.cancel) { _ in task.cancel() })
         }
+    }
+}
+
+/// Keep the actions stationary. Only visible paragraphs need cells during scrolling.
+final class ReadingSheet: UIViewController, UITableViewDataSource {
+    var heading = ""
+    var lines: [String] = []
+    var update: (() -> Void)?
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        let titleLabel = UILabel()
+        titleLabel.text = heading; titleLabel.font = .preferredFont(forTextStyle:.title2)
+        titleLabel.numberOfLines = 0
+        let list = UITableView(frame:.zero,style:.plain)
+        list.separatorStyle = .none; list.estimatedRowHeight = 64
+        list.rowHeight = UITableView.automaticDimension; list.dataSource = self
+        let buttons = UIStackView()
+        buttons.distribution = .fillEqually; buttons.spacing = 12
+        let close = UIButton(configuration:.tinted(),primaryAction:UIAction(title:update == nil ? "知道了" : "稍后更新") { [weak self] _ in self?.dismiss(animated:true) })
+        buttons.addArrangedSubview(close)
+        if let go = update {
+            buttons.addArrangedSubview(UIButton(configuration:.filled(),primaryAction:UIAction(title:"立即更新") { [weak self] _ in
+                self?.dismiss(animated:true,completion:go)
+            }))
+        }
+        let stack = UIStackView(arrangedSubviews:[titleLabel,list,buttons])
+        stack.axis = .vertical; stack.spacing = 12
+        view.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
+        let g = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo:g.topAnchor,constant:24),
+            stack.bottomAnchor.constraint(equalTo:g.bottomAnchor,constant:-14),
+            stack.leadingAnchor.constraint(equalTo:g.leadingAnchor,constant:18),
+            stack.trailingAnchor.constraint(equalTo:g.trailingAnchor,constant:-18),
+            buttons.heightAnchor.constraint(greaterThanOrEqualToConstant:46)])
+    }
+    func tableView(_ tableView:UITableView,numberOfRowsInSection section:Int)->Int { lines.count }
+    func tableView(_ tableView:UITableView,cellForRowAt indexPath:IndexPath)->UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier:"text") ?? UITableViewCell(style:.default,reuseIdentifier:"text")
+        let line = lines[indexPath.row]
+        var cfg = cell.defaultContentConfiguration()
+        cfg.text = line.trimmingCharacters(in:CharacterSet(charactersIn:"# ")).replacingOccurrences(of:"**",with:"")
+        cfg.textProperties.font = .preferredFont(forTextStyle:line.hasPrefix("#") ? .headline : .body)
+        cfg.textProperties.numberOfLines = 0
+        cfg.directionalLayoutMargins = NSDirectionalEdgeInsets(top:8,leading:0,bottom:8,trailing:0)
+        cell.contentConfiguration = cfg; cell.selectionStyle = .none
+        return cell
     }
 }

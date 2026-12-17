@@ -129,6 +129,55 @@ struct AlbumMedia {
             }
         }
         lines += [dimensions, position]
+        if action == .about {
+            lines += ["## 文件信息", "文件类型  " + (filename as NSString).pathExtension.uppercased()]
+            if let bytes = data, let src = CGImageSourceCreateWithData(bytes as CFData,nil) {
+                if let type = CGImageSourceGetType(src) { lines.append("格式  " + (type as String)) }
+                if let props = CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any] {
+                    if let wh = PanoStore.bounds(bytes) {
+                        let w = wh.0, h = wh.1
+                        var a = w,b = h
+                        while b != 0 { (a,b) = (b,a % b) }
+                        if a > 0 { lines.append(String(format:"像素  %.2f MP    比例  %d ∶ %d",Double(w)*Double(h)/1e6,w/a,h/a)) }
+                    }
+                    if let model = props[kCGImagePropertyColorModel] as? String { lines.append("颜色模型  " + model) }
+                    if let depth = props[kCGImagePropertyDepth] as? NSNumber { lines.append("位深  \(depth) bit / 通道") }
+                    if let alpha = props[kCGImagePropertyHasAlpha] as? Bool { lines.append("透明通道  " + (alpha ? "有" : "无")) }
+                    if let dpi = props[kCGImagePropertyDPIWidth] as? NSNumber { lines.append("水平分辨率  \(dpi) DPI") }
+                    if let t = props[kCGImagePropertyTIFFDictionary] as? [CFString:Any] {
+                        if let name = t[kCGImagePropertyTIFFMake] as? String { lines.append("制造商  " + name) }
+                        if let app = t[kCGImagePropertyTIFFSoftware] as? String { lines.append("软件  " + app) }
+                    }
+                    if let e = props[kCGImagePropertyExifDictionary] as? [CFString:Any] {
+                        if let time = e[kCGImagePropertyExifDateTimeOriginal] as? String { lines.append("原始拍摄时间  " + time) }
+                        if let mm = e[kCGImagePropertyExifFocalLenIn35mmFilm] as? NSNumber { lines.append("等效焦距  \(mm) mm") }
+                        if let wb = e[kCGImagePropertyExifWhiteBalance] as? NSNumber { lines.append("白平衡  " + (wb.intValue == 0 ? "自动" : "手动")) }
+                        if let flash = e[kCGImagePropertyExifFlash] as? NSNumber { lines.append("闪光灯  " + (flash.intValue & 1 == 1 ? "已闪光" : "未闪光")) }
+                    }
+                }
+            }
+            if let clip = video, let track = clip.tracks(withMediaType:.video).first {
+                lines.append(String(format:"帧率  %.2f fps",track.nominalFrameRate))
+                lines.append(String(format:"视频码率  %.2f Mbps",track.estimatedDataRate/1e6))
+                lines.append("音轨  \(clip.tracks(withMediaType:.audio).count)")
+                if let file = (clip as? AVURLAsset)?.url, let size = try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize {
+                    lines.append(String(format:"视频大小  %.2f MB",Double(size)/1e6))
+                }
+            }
+            if case .asset(let asset) = entry {
+                lines.append("## 系统相册")
+                if asset.mediaSubtypes.contains(.photoScreenshot) { lines.append("屏幕截图") }
+                if asset.mediaSubtypes.contains(.photoHDR) { lines.append("HDR 照片") }
+                if asset.mediaSubtypes.contains(.photoPanorama) { lines.append("全景照片") }
+                if asset.mediaSubtypes.contains(.videoHighFrameRate) { lines.append("高帧率视频") }
+                lines.append(asset.isFavorite ? "已收藏" : "未收藏")
+                if let modified = asset.modificationDate { lines.append("修改时间  " + DateFormatter.localizedString(from:modified,dateStyle:.medium,timeStyle:.medium)) }
+                for resource in PHAssetResource.assetResources(for:asset) where resource.type == .pairedVideo {
+                    lines.append("配对视频  " + resource.originalFilename)
+                }
+            }
+            if OriginalVault.read(OriginalVault.folder(entry.id)) != nil { lines.append("已记录本机调色参数") }
+        }
         media.info = lines.filter { !$0.isEmpty }
         if action == .spatial {
             let request = VNGenerateAttentionBasedSaliencyImageRequest()
@@ -250,7 +299,11 @@ extension DualPhotoViewer {
                     }
                     return
                 }
-                if action == .about { panoAlert("关于",media.info.joined(separator:"\n")); return }
+                if action == .about {
+                    let sheet = ReadingSheet()
+                    sheet.heading = "关于"; sheet.lines = media.info
+                    present(sheet,animated:true); return
+                }
                 if action == .share {
                     let item: Any
                     var temp: URL?
@@ -290,21 +343,71 @@ extension UIViewController {
             })
         } else if #available(iOS 18, *) {
             box.addAction(UIAlertAction(title:"下载并校验",style:.default) { _ in
-                let progress = UIAlertController(title:"正在下载并编译模型…", message:nil, preferredStyle:.alert)
+                let progress = ModelProgressSheet()
                 self.present(progress,animated:true) {
-                    let job = Task {
+                    progress.job = Task { [weak progress] in
                         do {
-                            try await AlbumRepair.install()
-                            progress.dismiss(animated:true) { self.panoAlert("安装完成","修复时将自动使用 MI-GAN。") }
+                            try await AlbumRepair.install { [weak progress] bytes,total,step in
+                                progress?.report(bytes,total,step)
+                            }
+                            guard !Task.isCancelled else { return }
+                            progress?.dismiss(animated:true) { self.panoAlert("安装完成","修复时将自动使用 MI-GAN。") }
                         } catch {
-                            if !Task.isCancelled { progress.dismiss(animated:true) { self.panoAlert("安装失败",error.localizedDescription) } }
+                            if !Task.isCancelled { progress?.dismiss(animated:true) { self.panoAlert("安装失败",error.localizedDescription) } }
                         }
                     }
-                    progress.addAction(UIAlertAction(title:"取消",style:.cancel) { _ in job.cancel() })
                 }
             })
         }
         box.addAction(UIAlertAction(title:"关闭",style:.cancel))
         present(box,animated:true)
+    }
+}
+
+final class ModelProgressSheet: UIViewController {
+    var job: Task<Void,Never>?
+    private let stage = UILabel(), detail = UILabel(), remaining = UILabel()
+    private let bar = UIProgressView(progressViewStyle:.default)
+    private let start = ProcessInfo.processInfo.systemUptime
+    private var previous = 0, previousTime:Double = 0, rate = 0.0
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        isModalInPresentation = true
+        sheetPresentationController?.detents = [.medium(),.large()]
+        view.backgroundColor = .systemBackground
+        stage.font = .preferredFont(forTextStyle:.headline)
+        stage.text = "准备下载 MI-GAN"
+        detail.font = .monospacedDigitSystemFont(ofSize:16,weight:.medium)
+        remaining.textColor = .secondaryLabel
+        let cancel = UIButton(configuration:.tinted(),primaryAction:UIAction(title:"取消") { [weak self] _ in
+            self?.job?.cancel(); self?.dismiss(animated:true)
+        })
+        for label in [stage,detail,remaining] { label.numberOfLines = 0; label.textAlignment = .center }
+        let stack = UIStackView(arrangedSubviews:[stage,bar,detail,remaining,cancel])
+        stack.axis = .vertical; stack.spacing = 18; stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.leadingAnchor,constant:24),
+            stack.trailingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.trailingAnchor,constant:-24),
+            stack.centerYAnchor.constraint(equalTo:view.safeAreaLayoutGuide.centerYAnchor),
+            cancel.heightAnchor.constraint(greaterThanOrEqualToConstant:44)])
+    }
+    func report(_ bytes:Int,_ total:Int,_ step:String) {
+        let time = ProcessInfo.processInfo.systemUptime-start
+        let delta = time-previousTime
+        if delta > 0.15 && bytes > previous {
+            let now = Double(bytes-previous)/delta
+            rate = rate == 0 ? now : rate*0.75+now*0.25
+            previousTime = time; previous = bytes
+        }
+        let fraction = Double(bytes)/Double(total)
+        stage.text = step; bar.setProgress(Float(fraction),animated:true)
+        detail.text = String(format:"%.2f / %.2f MB   %.1f%%",Double(bytes)/1e6,Double(total)/1e6,fraction*100)
+        if bytes == total { remaining.text = "下载已完成，校验和编译用时取决于设备" }
+        else if rate > 0 {
+            let sec = Int(ceil(Double(total-bytes)/rate))
+            remaining.text = String(format:"%.2f MB/s   预计还需 %d 分 %d 秒",rate/1e6,sec/60,sec%60)
+        } else { remaining.text = "正在估算剩余时间…" }
     }
 }

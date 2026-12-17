@@ -42,7 +42,7 @@ C = []
 
 # 2. 界面与外观 ▶
 C.append(coll("appearance", "界面与外观", "page", summary="皮肤 · 面板 · 大小 · 字体", icon="paintbrush",
-  intro="液态玻璃、字体和控件大小可分别设置。自定义皮肤请在功能面板中导入。", groups=[
+  intro="系统支持时优先使用原生液态玻璃。字体和控件大小可分别设置。自定义皮肤请在功能面板中导入。", groups=[
     group([item("glassStyle", "界面风格", "radio", default="plain", inline=True, icon="drop", options=[
         opt("frosted", "毛玻璃", "半透明深色 + 高光描边", short="毛玻璃"),
         opt("liquid", "液态玻璃", "iOS 26 及以上用系统原生液态玻璃；低版本自动用普通毛玻璃", short="液态玻璃", plat="ios"),
@@ -61,10 +61,6 @@ C.append(coll("appearance", "界面与外观", "page", summary="皮肤 · 面板
                  opt("light", "白色面板 UI", "纯白色面板，去掉玻璃和模糊，更省性能")],
         notes=["选中纯色面板后所有界面改成纯色，去掉玻璃和模糊，更省性能，适合老设备。选默认就是玻璃效果。"])],
         head="面板"),
-    group([item("glassClear", "透明度", "slider", default="55", min=0, max=100, icon="drop"),
-           item("glassPower", "折射强度", "slider", default="50", min=0, max=100, icon="sun.max"),
-           item("glassWidth", "折射宽度", "slider", default="60", min=5, max=100, icon="circle.dashed")],
-           head="液态玻璃",foot="选择液态玻璃后生效。相机小控件使用画面折射，其余表面调节透光与边缘高光。"),
     group([item("uiScale", "界面大小", "slider", default="100", min=80, max=115, icon="arrow.up.left.and.arrow.down.right"),
            item("fontScale", "字体大小", "slider", default="100", min=80, max=135, icon="textformat.size")], head="大小与字体"),
     group([item("uiReset", "每次启动恢复标准大小", "switch", default="0", icon="arrow.counterclockwise"),

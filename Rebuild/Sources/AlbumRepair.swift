@@ -17,12 +17,34 @@ enum AlbumRepair {
     ]
 
     @available(iOS 18.0, *)
-    static func install() async throws {
+    static func install(progress: @escaping @MainActor (Int, Int, String) -> Void) async throws {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mlpackage")
         defer { try? fm.removeItem(at: tmp) }
-        for (part, hash) in parts {
-            let (data, response) = try await URLSession.shared.data(from: URL(string: remote + part)!)
+        // The pinned revision and digest fix all three byte counts, even with chunked responses.
+        let sizes = [617,194581,13954944], total = sizes.reduce(0,+)
+        var received = 0, last = ProcessInfo.processInfo.systemUptime
+        await progress(0,total,"连接模型服务器…")
+        for (index,partInfo) in parts.enumerated() {
+            try Task.checkCancellation()
+            let (part,hash) = partInfo
+            let (bytes,response) = try await URLSession.shared.bytes(from:URL(string:remote+part)!)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw PanoError.message("模型服务器未返回文件。") }
+            var data = Data(); data.reserveCapacity(sizes[index])
+            for try await byte in bytes {
+                guard data.count < sizes[index] else { throw PanoError.message("模型文件大小不符。") }
+                data.append(byte)
+                if data.count % 16384 == 0 {
+                    try Task.checkCancellation()
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now-last >= 0.18 {
+                        await progress(received+data.count,total,"下载模型 · \(index+1)/3")
+                        last = now
+                    }
+                }
+            }
+            received += data.count
+            await progress(received,total,"校验文件 · \(index+1)/3")
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == hash else {
                 throw PanoError.message("下载不完整或文件校验失败，请检查网络后重试。")
@@ -32,6 +54,7 @@ enum AlbumRepair {
             try data.write(to: file, options: .atomic)
         }
         try Task.checkCancellation()
+        await progress(total,total,"下载完成，正在本机编译…")
         let compiled = try await MLModel.compileModel(at: tmp)
         defer { try? fm.removeItem(at: compiled) }
         _ = try MLModel(contentsOf: compiled)

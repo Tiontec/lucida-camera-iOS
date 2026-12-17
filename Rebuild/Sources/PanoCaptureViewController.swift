@@ -1,6 +1,7 @@
 import UIKit
 import AVFoundation
 import CoreMotion
+import simd
 
 /// 360° 全景拍摄。首张确定起点，之后可以随时点快门，自动模式还会在对准并稳定后拍摄。
 /// 拍满后自动拼接，也可手动完成。每组照片使用同一镜头、曝光和白平衡。
@@ -11,7 +12,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     /// 拼接并保存成功：(新全景, 提示)。在本页关闭之后调用
     var onFinished: ((PanoMeta, String?) -> Void)?
 
-    private static let speedDegS = 10.0, steadyMs = 450.0
+    private static let speedDegS = 5.0, steadyMs = 550.0
     private static let keepLong = 1280                      // 保存 / 拼接用的照片长边像素
 
     private struct ShotData { var jpg: Data; var w: Int; var h: Int; var R: [Float]; var target: Int? }
@@ -65,6 +66,8 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         hud.text = "第 \(i+1)/\(guide.targets.count) 格 · \(msg)\n画面漂移时请对准实景后点「定位」"
     }
     private var curR: [Float] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    private var measuredPose:[Float]?
+    private var filtered:simd_quatf?
     private var haveR = false
     private var ref2dev: Bool? = nil                        // CoreMotion 的矩阵方向（运行时判断）
     private var prevFwd: [Float]? = nil
@@ -533,6 +536,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
 
     private func startMotion() {
         guard motion.isDeviceMotionAvailable else { fail("这台设备没有可用的陀螺仪，无法引导拍摄全景。仍可导入全景图查看。"); return }
+        measuredPose = nil; filtered = nil; prevTs = 0; prevFwd = nil
         motion.deviceMotionUpdateInterval = 1.0 / 30.0
         motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] dm, _ in
             if let dm = dm { self?.onMotion(dm) }
@@ -555,7 +559,17 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         if ref2dev == true { d2r = [M[0], M[3], M[6], M[1], M[4], M[7], M[2], M[5], M[8]] }
         // 换成网页版的世界坐标：(x, y, z) → (x, z, −y)
         let v: [Float] = [d2r[0], d2r[1], d2r[2], d2r[6], d2r[7], d2r[8], -d2r[3], -d2r[4], -d2r[5]]
-        curR = v
+        measuredPose = v
+        // Smooth only the viewfinder. Exposure metadata uses the unfiltered pose.
+        let sample = simd_quatf(simd_float3x3(rows:[
+            SIMD3(v[0],v[1],v[2]),SIMD3(v[3],v[4],v[5]),SIMD3(v[6],v[7],v[8])]))
+        if let previous = filtered, dm.timestamp-prevTs < 0.25 {
+            let distance = simd_length(previous.act(SIMD3<Float>(0,0,-1))-sample.act(SIMD3<Float>(0,0,-1)))
+            let alpha = min(Float(0.94),0.18+distance*11)
+            filtered = simd_slerp(previous,sample,alpha)
+        } else { filtered = sample }
+        let mat = simd_float3x3(filtered ?? sample)
+        curR = (0..<9).map { mat[$0%3][$0/3] }
         let f: [Float] = [-v[2], -v[5], -v[8]]
         let now = dm.timestamp
         if let p = prevFwd, prevTs > 0 {
@@ -586,7 +600,8 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
 
     private func checkAlign() {
         guard let aim = guide.nearest(curR) else { hud.text = "  目标已拍全，可点完成重新拼接  "; return }
-        let aligned = aim.angle < guide.autoTolerance
+        let tolerance = guide.autoTolerance*(steadyTarget == aim.index ? 1.12 : 0.8)
+        let aligned = aim.angle < tolerance
         if !aligned || aim.index != undoneTarget { undoneTarget = nil }
         let auto = automatic && undoneTarget == nil
         if Date() >= noticeUntil {
@@ -649,11 +664,18 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             return
         }
         capturing = true
-        pendingR = curR; pendingTarget = target; pendingData = nil
+        pendingR = plan == .frames ? curR : (measuredPose ?? curR); pendingTarget = target; pendingData = nil
         refreshUi()
         if c.isVideoOrientationSupported { c.videoOrientation = .portrait }
         let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
         photoOutput.capturePhoto(with: settings, delegate: self)
+    }
+
+    func photoOutput(_ output:AVCapturePhotoOutput,willCapturePhotoFor resolvedSettings:AVCaptureResolvedPhotoSettings) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.capturing, self.plan != .frames, let r = self.measuredPose else { return }
+            self.pendingR = r
+        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
@@ -867,8 +889,8 @@ private final class PanoShootOverlay: UIView {
         var centers: [CGPoint] = []
         for m in markers {
             let r: CGFloat = 16
-            let x = cx + CGFloat(m.x) * (cx - (m.edge ? 24 : 0))
-            let y = cy + CGFloat(m.y) * (cy - (m.edge ? 24 : 0))
+            let x = min(bounds.width-24,max(24,cx+CGFloat(m.x)*cx))
+            let y = min(bounds.height-24,max(24,cy+CGFloat(m.y)*cy))
             if m.edge && m.index != nearest && centers.contains(where: { hypot($0.x - x, $0.y - y) < 44 }) { continue }
             centers.append(CGPoint(x: x, y: y))
             let circle = CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)

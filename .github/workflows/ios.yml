@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'GitHub macOS 运行器，默认 macos-26，也可选 macos-26-intel 或 macos-15'
+        description: 'GitHub macOS 运行器，默认 macos-26-intel，也可选 macos-26 或 macos-15'
         required: false
-        default: 'macos-26'
+        default: 'macos-26-intel'
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -69,7 +69,7 @@ jobs:
   unsigned-ipa:
     needs: source
     name: 未签名 IPA（可用 AltStore / Sideloadly / TrollStore 自行签名安装）
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -148,7 +148,7 @@ jobs:
     needs: source
     if: needs.source.outputs.signing == 'true'
     name: 已签名 IPA（填好 Secrets 才会运行）
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 45
     env:
       HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_PROFILE_BASE64 != '' }}
@@ -211,3 +211,22 @@ jobs:
         with:
           name: LucidaRebuild-signed-ipa
           path: build/export/*.ipa
+
+  release:
+    name: 发布 IPA、完整工程和更新说明至 Releases 资产
+    needs: [source, unsigned-ipa]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 验证版本、提交号和 SHA-256 后公开资产
+        run: python3 tools/release_assets.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

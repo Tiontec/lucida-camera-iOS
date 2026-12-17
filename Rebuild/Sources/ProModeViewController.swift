@@ -43,7 +43,6 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private var logOn = false
     private var micDB: Float = -120                    // 麦克风电平（dBFS），由音频输出回调更新
     private var micText = ""
-    private var originalFormat: AVCaptureDevice.Format?   // 慢动作前的格式，关闭慢动作时恢复
     private let audioOutput = AVCaptureAudioDataOutput()
     private static let logCtx = CIContext()
     private var slowMo = false
@@ -82,7 +81,15 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private let shutterRing = UIView()
     private let closeBtn = UIButton(type: .system)
     private var sliderDisplays: [(UISlider, (Float) -> Void)] = []
-    private var segActions: [(UISegmentedControl, (Int) -> Void)] = []
+    private var segments = [String:UISegmentedControl]()
+    private var switches = [String:UISwitch]()
+    private var wbManual = false, focusManual = false
+    private var metering = 0
+    private var lastISOTime: TimeInterval = 0
+    private var captureOptions = [Int64:(Int,Bool)]()
+    private let optionLock = NSLock()
+    private let resetButton = UIButton(type:.system)
+    private var configuringRate = false
 
     override var prefersStatusBarHidden: Bool { true }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }
@@ -260,7 +267,9 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         }
         tabBar.addTarget(self, action: #selector(modeChanged), for: .valueChanged)
         mediaMode.addAction(UIAction { [weak self] _ in
-            self?.setInterval(false); self?.syncCaptureButton()
+            guard let self = self else { return }
+            if self.mediaMode.selectedSegmentIndex == 0 && self.slowMo { self.setSlowMo(false) }
+            self.setInterval(false); self.syncCaptureButton()
         }, for: .valueChanged)
         infoLabel.textColor = .white
         infoLabel.text = "正在启动专业相机…"
@@ -273,6 +282,15 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         pitchLabel.backgroundColor = UIColor(white: 0, alpha: 0.4)
         pitchLabel.layer.cornerRadius = 10; pitchLabel.clipsToBounds = true
         stage.addSubview(pitchLabel)
+        resetButton.setTitle("↺ 重置",for:.normal)
+        resetButton.accessibilityLabel = "重置全部专业参数"
+        resetButton.backgroundColor = UIColor(white:0,alpha:0.65)
+        resetButton.tintColor = .white; resetButton.layer.cornerRadius = 20
+        resetButton.addAction(UIAction { [weak self] _ in self?.resetAll() },for:.touchUpInside)
+        stage.addSubview(resetButton)
+        let meterTap = UITapGestureRecognizer(target:self,action:#selector(pointMeter(_:)))
+        meterTap.cancelsTouchesInView = false
+        stage.addGestureRecognizer(meterTap)
         toolsBar.distribution = .fillEqually
         let labels = ["对焦", "白平衡", "曝光", "辅助", "拍摄"]
         let icons = ["viewfinder", "thermometer.sun", "plusminus.circle", "chart.bar.xaxis", "camera.aperture"]
@@ -300,7 +318,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         panelStack.translatesAutoresizingMaskIntoConstraints = false
         panelScroll.addSubview(panelStack)
         buildPanel()
-        let groups = [5,1,1,2,2,2,0,0,3,3,3,3,3,4,4,4,4,4,4,5]
+        let groups = [2,1,1,2,2,2,0,0,3,3,3,3,3,4,4,4,4,4,4,5,1,0,2]
         for (row, group) in zip(panelStack.arrangedSubviews, groups) {
             toolRows[group, default: []].append(row)
         }
@@ -369,12 +387,21 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         panelScroll.contentOffset = .zero
         proZoom.isHidden = openGroup != nil
         pitchLabel.isHidden = openGroup != nil
-        if let open = openGroup, open == 2 { infoLabel.text = "M 调 ISO 与快门 · S 调快门 · EV 调曝光补偿" }
+        if openGroup == 2 { updateInfo() }
     }
 
     private func syncCaptureButton() {
         intervalSwitch?.isEnabled = !recording && mediaMode.selectedSegmentIndex == 0
-        mediaMode.isEnabled = !recording
+        mediaMode.isEnabled = !recording && !configuringRate
+        resetButton.isEnabled = ready && !recording && !configuringRate
+        shutterBtn.isEnabled = !configuringRate
+        let photo = mediaMode.selectedSegmentIndex == 0 && !recording
+        segments["格式"]?.isEnabled = photo
+        switches["包围曝光"]?.isEnabled = photo && photoFormat != 2 && mode != .m && mode != .s && photoOutput.maxBracketedCapturePhotoCount >= 3
+        switches["照片 LOG"]?.isEnabled = photo && photoFormat == 0
+        switches["120 fps"]?.isEnabled = !recording && !configuringRate
+        if switches["包围曝光"]?.isEnabled == false { bracketMode = false; switches["包围曝光"]?.isOn = false }
+        if switches["照片 LOG"]?.isEnabled == false { logOn = false; switches["照片 LOG"]?.isOn = false }
         shutterBtn.backgroundColor = mediaMode.selectedSegmentIndex == 1 || recording ? .systemRed : .white
         shutterBtn.layer.cornerRadius = recording ? 12 : 27
     }
@@ -386,6 +413,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         previewLayer?.frame = stage.bounds
         CATransaction.commit()
         for v in [zebraOverlay, peakOverlay, gridOverlay] as [UIView] { v.frame = stage.bounds }
+        resetButton.frame = CGRect(x:w-94,y:10,width:84,height:42)
         histogramView.frame = CGRect(x: 10, y: 10, width: min(132, w * 0.36), height: 75)
         proZoom.frame = CGRect(x: 0, y: max(0, h - 160), width: w, height: 160)
         pitchLabel.frame = CGRect(x: (w - 150)/2, y: h - 85, width: 150, height: 21)
@@ -394,9 +422,9 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     // MARK: - 面板控件
 
     private func buildPanel() {
-        addSeg("测光", ["中央", "矩阵", "点测"], 0) { [weak self] i in self?.setMeter(i) }
+        addSeg("测光", ["中央", "点按取景"], 0) { [weak self] i in self?.setMeter(i) }
         addSlider("色温", 2000...8000, Float(kelvin), "K") { [weak self] v in self?.kelvin = Double(v); self?.applyWB() }
-        addSlider("色调", -1...1, tint, "") { [weak self] v in self?.tint = v; self?.applyWB() }
+        addSlider("色调", -100...100, tint, "") { [weak self] v in self?.tint = v; self?.applyWB() }
         addSlider("ISO", 50...4000, iso, "") { [weak self] v in self?.iso = v; self?.exposureChanged(.m) }
         let shutterIdx = shutter > 0 ? Float(Foundation.log2(1 / shutter)) : 0
         addSlider("快门", 0...10, shutterIdx, "s") { [weak self] v in
@@ -410,12 +438,12 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         addSeg("直方图", ["亮度", "RGB"], 0) { [weak self] i in self?.histogramKind = i }
         addToggle("网格线", false) { [weak self] on in self?.gridOverlay.isHidden = !on }
         addToggle("过曝闪烁", false) { [weak self] on in self?.blinkOn = on; if !on { self?.blinkFrames = 0 } }
-        addSeg("格式", ["JPEG", "HEIF", "RAW"], 0) { [weak self] i in self?.photoFormat = i }
+        addSeg("格式", ["JPEG", "HEIF", "RAW"], 0) { [weak self] i in self?.photoFormat = i; self?.syncCaptureButton() }
         addToggle("包围曝光", false) { [weak self] on in self?.bracketMode = on }
         addToggle("间隔拍摄", false) { [weak self] on in self?.setInterval(on) }
-        addSlider("间隔秒", 1...60, Float(intervalSec), "秒") { [weak self] v in self?.intervalSec = Int(v.rounded()) }
-        addToggle("LOG 曲线", false) { [weak self] on in self?.logOn = on }
-        addToggle("慢动作 120fps", false) { [weak self] on in self?.setSlowMo(on) }
+        addSlider("间隔秒", 1...60, Float(intervalSec), "秒") { [weak self] v in self?.intervalSec = Int(v.rounded()); if self?.intervalMode == true { self?.setInterval(true) } }
+        addToggle("照片 LOG", false) { [weak self] on in self?.logOn = on }
+        addToggle("120 fps", false) { [weak self] on in self?.setSlowMo(on) }
         let presetRow = UIStackView(); presetRow.axis = .horizontal; presetRow.spacing = 10
         let saveBtn = proButton("存预设") { [weak self] in self?.savePreset() }
         let loadBtn = proButton("载预设") { [weak self] in self?.loadPreset() }
@@ -425,6 +453,12 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             b.heightAnchor.constraint(equalToConstant: 36).isActive = true
         }
         panelStack.addArrangedSubview(presetRow)
+        panelStack.addArrangedSubview(proButton("自动白平衡") { [weak self] in self?.restoreAuto(wb:true,focus:false) })
+        panelStack.addArrangedSubview(proButton("自动对焦") { [weak self] in self?.restoreAuto(wb:false,focus:true) })
+        let help = UILabel()
+        help.font = .systemFont(ofSize:12); help.numberOfLines = 0; help.textColor = mint
+        help.text = "P 自动曝光   EV 调补偿   S 固定快门、自动 ISO   M 手调快门与 ISO"
+        panelStack.addArrangedSubview(help)
     }
 
     private func proButton(_ title: String, _ action: @escaping () -> Void) -> UIButton {
@@ -449,6 +483,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private func addSeg(_ title: String, _ items: [String], _ sel: Int, _ change: @escaping (Int) -> Void) {
         let l = proLabel(title, width: 64)
         let s = UISegmentedControl(items: items)
+        segments[title] = s
         s.selectedSegmentIndex = sel
         s.setTitleTextAttributes([.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 12)], for: .normal)
         s.setTitleTextAttributes([.foregroundColor: UIColor.black, .font: UIFont.systemFont(ofSize: 12, weight: .semibold)], for: .selected)
@@ -490,6 +525,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private func addToggle(_ title: String, _ on: Bool, _ change: @escaping (Bool) -> Void) {
         let l = proLabel(title, width: 110)
         let sw = UISwitch(); sw.isOn = on; sw.onTintColor = mint
+        switches[title] = sw
         if title == "间隔拍摄" { intervalSwitch = sw }
         sw.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
         sw.addAction(UIAction { [weak sw] _ in change(sw?.isOn ?? on) }, for: .valueChanged)
@@ -517,75 +553,47 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     private func applyMode() {
         guard ready, let d = device else { return }
-        let m = mode, ev = evBias, sh = shutter, isov = iso, focus = focusPos, k = kelvin
-        sessionQueue.async(execute: DispatchWorkItem(block: {
-            do {
-                try d.lockForConfiguration()
-                switch m {
-                case .p:
-                    d.setExposureTargetBias(0, completionHandler: nil)
-                    if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
-                    if d.isFocusModeSupported(AVCaptureDevice.FocusMode.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
-                    if d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
-                case .a:
-                    if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
-                    d.setExposureTargetBias(min(d.maxExposureTargetBias, max(d.minExposureTargetBias, ev)), completionHandler: nil)
-                case .s:
-                    if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
-                        let want = CMTime(seconds: sh, preferredTimescale: 6000)
-                        let dur = (want > d.activeFormat.maxExposureDuration) ? d.activeFormat.maxExposureDuration : ((want < d.activeFormat.minExposureDuration) ? d.activeFormat.minExposureDuration : want)
-                        d.setExposureModeCustom(duration: dur, iso: AVCaptureDevice.currentISO, completionHandler: nil)
-                    }
-                case .m:
-                    if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
-                        let want = CMTime(seconds: sh, preferredTimescale: 6000)
-                        let dur = (want > d.activeFormat.maxExposureDuration) ? d.activeFormat.maxExposureDuration : ((want < d.activeFormat.minExposureDuration) ? d.activeFormat.minExposureDuration : want)
-                        d.setExposureModeCustom(duration: dur, iso: min(d.activeFormat.maxISO, max(d.activeFormat.minISO, isov)), completionHandler: nil)
-                    }
-                    if d.isLockingFocusWithCustomLensPositionSupported { d.setFocusModeLocked(lensPosition: focus, completionHandler: nil) }
-                    if d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked) {
-                        let g = ProModeViewController.wbGains(forKelvin: k)
-                        let gains = AVCaptureDevice.WhiteBalanceGains(redGain: min(g.0, d.maxWhiteBalanceGain), greenGain: min(g.1, d.maxWhiteBalanceGain), blueGain: min(g.2, d.maxWhiteBalanceGain))
-                        d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
-                    }
-                }
-                d.unlockForConfiguration()
-            } catch {}
-        }))
+        if mode != .a { evBias = 0 }
+        if mode == .m || mode == .s { iso = d.iso }
+        syncParameterSliders()
+        syncCapabilities()
+        applyExposure()
     }
 
-    private static func wbGains(forKelvin k: Double) -> (Float, Float, Float) {
-        let t = max(2000, min(8000, k))
-        let r = Float(pow(6500 / t, 0.62))
-        let b = Float(pow(t / 6500, 0.62))
-        return (max(1, r), 1, max(1, b))
+    private func restoreAuto(wb:Bool,focus:Bool) {
+        guard let d = device else { return }
+        if wb { wbManual = false }
+        if focus { focusManual = false }
+        sessionQueue.async {
+            guard (try? d.lockForConfiguration()) != nil else { return }
+            defer { d.unlockForConfiguration() }
+            if wb && d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
+            if focus && d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+        }
     }
 
     private func applyWB() {
-        guard let d = device else { return }
-        let k = kelvin, t = tint
-        sessionQueue.async(execute: DispatchWorkItem(block: {
-            guard d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked) else { return }
-            let g = ProModeViewController.wbGains(forKelvin: k)
-            let gg = max(1, g.1 * (1 - t * 0.18))
-            let bb = max(1, g.2 * (1 + t * 0.18))
-            do {
-                try d.lockForConfiguration()
-                let gains = AVCaptureDevice.WhiteBalanceGains(redGain: min(d.maxWhiteBalanceGain, g.0),
-                                                              greenGain: min(d.maxWhiteBalanceGain, gg),
-                                                              blueGain: min(d.maxWhiteBalanceGain, bb))
-                d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
-                d.unlockForConfiguration()
-            } catch {}
-        }))
+        guard let d = device, d.isWhiteBalanceModeSupported(.locked) else { return }
+        wbManual = true
+        let value = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature:Float(kelvin),tint:tint)
+        sessionQueue.async {
+            guard (try? d.lockForConfiguration()) != nil else { return }
+            defer { d.unlockForConfiguration() }
+            let gains = d.deviceWhiteBalanceGains(for:value)
+            guard gains.redGain.isFinite,gains.greenGain.isFinite,gains.blueGain.isFinite else { return }
+            func clip(_ x:Float)->Float { min(d.maxWhiteBalanceGain,max(1,x)) }
+            let safe = AVCaptureDevice.WhiteBalanceGains(redGain:clip(gains.redGain),greenGain:clip(gains.greenGain),blueGain:clip(gains.blueGain))
+            d.setWhiteBalanceModeLocked(with:safe,completionHandler:nil)
+        }
     }
 
     private func exposureChanged(_ target: Mode) {
         if mode != target {
             mode = target
             tabBar.selectedSegmentIndex = mode == .m ? 3 : (mode == .s ? 2 : 1)
-            applyMode()
-        } else { applyExposure() }
+            syncCapabilities()
+        }
+        applyExposure()
     }
 
     private func applyExposure() {
@@ -596,12 +604,13 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 try d.lockForConfiguration()
                 switch m {
                 case .p, .a:
+                    if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
                     d.setExposureTargetBias(min(d.maxExposureTargetBias, max(d.minExposureTargetBias, ev)), completionHandler: nil)
                 case .s, .m:
                     if d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom) {
-                        let want = CMTime(seconds: sh, preferredTimescale: 6000)
+                        let want = CMTime(seconds: sh, preferredTimescale: 1000000000)
                         let dur = (want > d.activeFormat.maxExposureDuration) ? d.activeFormat.maxExposureDuration : ((want < d.activeFormat.minExposureDuration) ? d.activeFormat.minExposureDuration : want)
-                        d.setExposureModeCustom(duration: dur, iso: m == .m ? min(d.activeFormat.maxISO, max(d.activeFormat.minISO, isov)) : AVCaptureDevice.currentISO, completionHandler: nil)
+                        d.setExposureModeCustom(duration: dur, iso: min(d.activeFormat.maxISO, max(d.activeFormat.minISO, isov)), completionHandler: nil)
                     }
                 }
                 d.unlockForConfiguration()
@@ -611,6 +620,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     private func applyFocus() {
         guard let d = device else { return }
+        focusManual = true
         let f = focusPos
         sessionQueue.async(execute: DispatchWorkItem(block: {
             guard d.isLockingFocusWithCustomLensPositionSupported else { return }
@@ -622,19 +632,28 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         }))
     }
 
-    private func setMeter(_ i: Int) {
+    @objc private func pointMeter(_ tap:UITapGestureRecognizer) {
+        let p = tap.location(in:stage)
+        guard (mode == .p || mode == .a), metering == 1, !resetButton.frame.contains(p), let preview = previewLayer else { return }
+        let normalized = preview.captureDevicePointConverted(fromLayerPoint:p)
+        setMeter(1,point:normalized)
+        let box = UIView(frame:CGRect(x:p.x-23,y:p.y-23,width:46,height:46))
+        box.layer.borderColor = mint.cgColor; box.layer.borderWidth = 1.5
+        box.isUserInteractionEnabled = false
+        stage.addSubview(box)
+        UIView.animate(withDuration:0.55,delay:0.4,options:[],animations:{ box.alpha = 0 },completion:{ _ in box.removeFromSuperview() })
+    }
+
+    private func setMeter(_ i:Int,point:CGPoint = CGPoint(x:0.5,y:0.5)) {
         guard let d = device else { return }
-        sessionQueue.async(execute: DispatchWorkItem(block: {
-            do {
-                try d.lockForConfiguration()
-                switch i {
-                case 1: d.exposureMode = AVCaptureDevice.ExposureMode.continuousAutoExposure        // 矩阵：系统评价
-                case 2: d.exposureMode = AVCaptureDevice.ExposureMode.autoExpose                    // 点测：配合点按测光点（这里给居中）
-                default: d.exposureMode = AVCaptureDevice.ExposureMode.continuousAutoExposure
-                }
-                d.unlockForConfiguration()
-            } catch {}
-        }))
+        metering = i
+        if mode == .s || mode == .m { mode = .p; tabBar.selectedSegmentIndex = 0; applyMode() }
+        sessionQueue.async {
+            guard d.isExposurePointOfInterestSupported, (try? d.lockForConfiguration()) != nil else { return }
+            defer { d.unlockForConfiguration() }
+            d.exposurePointOfInterest = point
+            if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+        }
     }
 
     private func setInterval(_ on: Bool) {
@@ -651,39 +670,33 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     /// 慢动作 120fps：选 1080p 且支持 120fps 的格式。这种格式要求会话预设为 .inputPriority（.photo 预设会覆盖格式），
     /// 所以开启时切到 .inputPriority，关闭时切回 .photo 并恢复原来的格式。开启期间拍照不可用，只录像（长按快门）。
     private func setSlowMo(_ on: Bool) {
-        slowMo = on
-        sessionQueue.async(execute: DispatchWorkItem(block: { [weak self] in
-            guard let self = self, let dev = self.device else { return }
-            if on {
-                let cands = dev.formats.filter { f in
-                    let dim = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
-                    return dim.width == 1920 && dim.height == 1080 && f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 120 }
-                }
-                guard let fmt = cands.first else {
-                    self.slowMo = false
-                    DispatchQueue.main.async { [weak self] in
-                        self?.infoLabel.text = "此机型没有 1080p 120fps 格式，慢动作不可用"
-                    }
-                    return
-                }
-                if self.originalFormat == nil { self.originalFormat = dev.activeFormat }
-                self.session.beginConfiguration()
-                self.session.sessionPreset = .inputPriority
-                do {
-                    try dev.lockForConfiguration()
-                    dev.activeFormat = fmt
-                    dev.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 120)
-                    dev.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 120)
-                    dev.unlockForConfiguration()
-                } catch {}
-                self.session.commitConfiguration()
-            } else {
-                self.session.beginConfiguration()
-                self.session.sessionPreset = .photo          // 预设回到 .photo 时会自动恢复常规格式与帧率
-                self.session.commitConfiguration()
-                self.originalFormat = nil
+        guard !recording, !configuringRate, let d = device else { return }
+        configuringRate = true; setInterval(false); syncCaptureButton()
+        sessionQueue.async {
+            let candidate = d.formats.first { f in
+                let size = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+                return size.width == 1920 && size.height == 1080 && f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 120 && $0.maxFrameRate >= 120 }
             }
-        }))
+            self.session.beginConfiguration()
+            var enabled = false
+            if on, let fmt = candidate, self.session.canSetSessionPreset(.inputPriority), (try? d.lockForConfiguration()) != nil {
+                self.session.sessionPreset = .inputPriority
+                d.activeFormat = fmt
+                d.activeVideoMinFrameDuration = CMTime(value:1,timescale:120)
+                d.activeVideoMaxFrameDuration = CMTime(value:1,timescale:120)
+                d.unlockForConfiguration()
+                enabled = true
+            } else if self.session.canSetSessionPreset(.photo) { self.session.sessionPreset = .photo }
+            self.session.commitConfiguration()
+            let highRate = enabled
+            DispatchQueue.main.async {
+                self.configuringRate = false; self.slowMo = highRate
+                self.switches["120 fps"]?.isOn = highRate
+                if highRate { self.mediaMode.selectedSegmentIndex = 1 }
+                self.syncCapabilities(); self.applyExposure()
+                if on && !highRate { self.panoAlert("当前规格不可用","此机型或当前相机配置不支持 1080p 120 fps。") }
+            }
+        }
     }
 
     private func syncCapabilities() {
@@ -691,11 +704,25 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         let wbOK = d.isWhiteBalanceModeSupported(AVCaptureDevice.WhiteBalanceMode.locked)
         let customOK = d.isExposureModeSupported(AVCaptureDevice.ExposureMode.custom)
         let focusOK = d.isLockingFocusWithCustomLensPositionSupported
-        var note = ""
-        if !wbOK { note += "此设备不支持手动白平衡 " }
-        if !customOK { note += "不支持手动曝光 " }
-        if !focusOK { note += "不支持手动对焦" }
-        if !note.isEmpty { infoLabel.text = note }
+        let fmt = d.activeFormat
+        let controls = sliderDisplays.map { $0.0 }
+        let maximum = max(fmt.minExposureDuration.seconds,min(fmt.maxExposureDuration.seconds,slowMo ? 1.0/120 : 1))
+        controls[2].minimumValue = fmt.minISO; controls[2].maximumValue = fmt.maxISO
+        controls[3].minimumValue = Float(Foundation.log2(1/maximum))
+        controls[3].maximumValue = Float(Foundation.log2(1/max(0.000001,fmt.minExposureDuration.seconds)))
+        controls[4].minimumValue = max(-4,d.minExposureTargetBias)
+        controls[4].maximumValue = min(4,d.maxExposureTargetBias)
+        iso = min(fmt.maxISO,max(fmt.minISO,iso))
+        shutter = min(maximum,max(fmt.minExposureDuration.seconds,shutter))
+        for i in [2,3] { tabBar.setEnabled(customOK,forSegmentAt:i) }
+        for (i,ok) in [wbOK,wbOK,customOK && mode == .m,customOK && (mode == .m || mode == .s),mode == .a,focusOK].enumerated() {
+            controls[i].isEnabled = ok
+            controls[i].superview?.alpha = ok ? 1 : 0.54
+        }
+        segments["格式"]?.setEnabled(photoOutput.availablePhotoCodecTypes.contains(.hevc),forSegmentAt:1)
+        segments["格式"]?.setEnabled(!photoOutput.availableRawPhotoPixelFormatTypes.isEmpty,forSegmentAt:2)
+        segments["测光"]?.isEnabled = d.isExposurePointOfInterestSupported && (mode == .p || mode == .a)
+        syncParameterSliders(); syncCaptureButton()
     }
 
     /// LOG 近似：用色调曲线把暗部抬起、高光压下，留出后期空间。只作用于拍照的 JPEG（取景和视频未接入）。
@@ -712,10 +739,46 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     private func updateInfo() {
         guard let d = device else { return }
+        guard ready else { return }
+        // Automatic values are live readouts. Never rewrite a slider under the user's finger.
+        func display(_ i:Int,_ v:Float) {
+            let (s,show) = sliderDisplays[i]
+            if !s.isTracking && v.isFinite { s.value = v; show(v) }
+        }
+        if !wbManual && d.maxWhiteBalanceGain > 1 {
+            let g = d.deviceWhiteBalanceGains
+            if [g.redGain,g.greenGain,g.blueGain].allSatisfy({ $0 >= 1 && $0 <= d.maxWhiteBalanceGain }) {
+                let actual = d.temperatureAndTintValues(for:g)
+                if actual.temperature.isFinite && actual.tint.isFinite {
+                    kelvin = Double(min(8000,max(2000,actual.temperature))); tint = min(100,max(-100,actual.tint))
+                    display(0,Float(kelvin)); display(1,tint)
+                }
+            }
+        }
+        if !focusManual { focusPos = d.lensPosition; display(5,focusPos) }
+        if mode == .p || mode == .a {
+            iso = d.iso; display(2,iso)
+            if d.exposureDuration.seconds > 0 {
+                shutter = d.exposureDuration.seconds; display(3,Float(Foundation.log2(1/shutter)))
+            }
+        } else if mode == .s {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now-lastISOTime > 0.28 && d.exposureMode == .custom {
+                lastISOTime = now
+                let offset = d.exposureTargetOffset
+                if offset.isFinite && abs(offset) > 0.12 {
+                    let factor = powf(2,min(0.7,max(-0.7,-offset*0.65)))
+                    let next = min(d.activeFormat.maxISO,max(d.activeFormat.minISO,d.iso*factor))
+                    if abs(next-d.iso) > 1 { iso = next; applyExposure() }
+                }
+            }
+            display(2,d.iso)
+        }
         let isoT = String(format: "ISO %d", Int(d.iso))
         let sh = d.exposureDuration.seconds
         let shT = sh > 0 && sh < 1 ? String(format: "1/%.0fs", 1 / sh) : String(format: "%.1fs", sh)
         let wbT = d.whiteBalanceMode == AVCaptureDevice.WhiteBalanceMode.locked ? String(format: "%.0fK", kelvin) : "AWB"
+        if blinkOn && blinkFrames >= 2 { infoLabel.text = "画面大面积过曝，请降低曝光"; return }
         infoLabel.text = "\(isoT)  \(shT)  \(wbT)" + (micText.isEmpty ? "" : "  \(micText)")
     }
 
@@ -735,7 +798,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         if bracketMode {
             // 包围曝光：一次快门连拍 -2 / 0 / +2 三张。只能在自动曝光下做（P / A 档）；RAW 下不做。
             if mode == .m || mode == .s {
-                infoLabel.text = "包围曝光需要 P 或 A 档（M / S 档曝光不自动），已单张拍"
+                infoLabel.text = "包围曝光需要 P 或 EV 档（M / S 档曝光不自动），已单张拍"
             } else if photoFormat == 2 {
                 infoLabel.text = "包围曝光暂不支持 RAW，已单张拍"
             } else if photoOutput.maxBracketedCapturePhotoCount < 3 {
@@ -745,7 +808,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 let bracketed = biases.map { AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: $0) }
                 let codec: AVVideoCodecType = photoFormat == 1 ? .hevc : .jpeg
                 let bs = AVCapturePhotoBracketSettings(rawPixelFormatType: 0, processedFormat: [AVVideoCodecKey: codec], bracketedSettings: bracketed)
-                photoOutput.capturePhoto(with: bs, delegate: self)
+                captureProPhoto(bs)
                 return
             }
         }
@@ -761,15 +824,28 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             }
         default: settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
         }
-        photoOutput.capturePhoto(with: settings, delegate: self)
+        captureProPhoto(settings)
+    }
+
+    private func captureProPhoto(_ settings:AVCapturePhotoSettings) {
+        optionLock.lock()
+        captureOptions[settings.uniqueID] = (photoFormat,logOn)
+        optionLock.unlock()
+        photoOutput.capturePhoto(with:settings,delegate:self)
+    }
+
+    func photoOutput(_ output:AVCapturePhotoOutput,didFinishCaptureFor resolvedSettings:AVCaptureResolvedPhotoSettings,error:Error?) {
+        optionLock.lock(); captureOptions[resolvedSettings.uniqueID] = nil; optionLock.unlock()
+        if let e = error { DispatchQueue.main.async { self.panoAlert("拍摄失败",e.localizedDescription) } }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         guard error == nil, let data = photo.fileDataRepresentation(with: CaptureOrigin.stamp) ?? photo.fileDataRepresentation() else { return }
         // 按照片本身决定后缀：RAW 连拍时系统会同时给 RAW 和 JPEG 两张，以前两张都存成 .dng（JPEG 那张后缀是错的）
         var outData = data
-        if logOn, !photo.isRawPhoto, photoFormat == 0, let logged = ProModeViewController.applyLog(data) { outData = logged }
-        let ext = photo.isRawPhoto ? "dng" : (photoFormat == 1 ? "heic" : "jpg")
+        optionLock.lock(); let options = captureOptions[photo.resolvedSettings.uniqueID]; optionLock.unlock()
+        if options?.1 == true, !photo.isRawPhoto, options?.0 == 0, let logged = ProModeViewController.applyLog(data) { outData = logged }
+        let ext = photo.isRawPhoto ? "dng" : (options?.0 == 1 ? "heic" : "jpg")
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pro-\(UUID().uuidString).\(ext)")
         try? outData.write(to: tmp)
         DispatchQueue.main.async {
@@ -927,7 +1003,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     private func savePreset() {
         let d: [String: Any] = ["mode": tabBar.selectedSegmentIndex, "kelvin": kelvin, "tint": tint, "iso": iso,
-                                "shutter": shutter, "ev": evBias, "focus": focusPos, "hevc": photoFormat == 1]
+                                "shutter": shutter, "ev": evBias, "focus": focusPos, "format":photoFormat, "wbManual":wbManual, "focusManual":focusManual]
         if let data = try? JSONSerialization.data(withJSONObject: d) {
             UserDefaults.standard.set(data, forKey: "lucida.pro.preset")
             infoLabel.text = "预设已保存"
@@ -946,21 +1022,45 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         shutter = d["shutter"] as? Double ?? shutter
         evBias = Float(d["ev"] as? Double ?? Double(evBias))
         focusPos = Float(d["focus"] as? Double ?? Double(focusPos))
-        syncParameterSliders(); applyMode()
+        let saved = d["format"] as? Int ?? ((d["hevc"] as? Bool) == true ? 1 : 0)
+        if (0...2).contains(saved), let formats = segments["格式"] {
+            photoFormat = formats.isEnabledForSegment(at:saved) ? saved : 0
+            formats.selectedSegmentIndex = photoFormat
+        }
+        let wb = d["wbManual"] as? Bool ?? false, focus = d["focusManual"] as? Bool ?? false
+        restoreAuto(wb:!wb,focus:!focus)
+        if wb { applyWB() }
+        if focus { applyFocus() }
+        syncCapabilities(); applyExposure()
         infoLabel.text = "预设已载入"
     }
 
     private func syncParameterSliders() {
         let values: [Float] = [Float(kelvin), tint, iso, Float(Foundation.log2(1 / max(0.00001,shutter))), evBias, focusPos]
         for (pair, value) in zip(sliderDisplays, values) {
-            pair.0.value = value; pair.1(value)
+            pair.0.value = value; pair.1(pair.0.value)
         }
     }
 
     private func resetAll() {
+        guard ready, !recording, !configuringRate, let d = device else { return }
+        setInterval(false)
+        if slowMo { setSlowMo(false) }
+        for sw in switches.values { sw.isOn = false }
+        for control in segments.values { control.selectedSegmentIndex = 0 }
+        bracketMode = false; logOn = false; photoFormat = 0; intervalSec = 5
+        sliderDisplays[6].0.value = 5; sliderDisplays[6].1(5)
+        peakOn = false; zebraOn = false; histogramOn = false; blinkOn = false
+        blinkFrames = 0; histogramKind = 0
+        for v in [zebraOverlay,peakOverlay,gridOverlay,histogramView] as [UIView] { v.isHidden = true }
         mode = .p; tabBar.selectedSegmentIndex = 0
-        kelvin = 6500; tint = 0; iso = 400; shutter = 1.0 / 60.0; evBias = 0; focusPos = 0.5
-        syncParameterSliders(); applyMode()
+        evBias = 0; restoreAuto(wb:true,focus:true); setMeter(0)
+        proZoom.setRange(lo:1,hi:max(1,min(30,d.maxAvailableVideoZoomFactor)),current:1)
+        sessionQueue.async {
+            guard (try? d.lockForConfiguration()) != nil else { return }
+            d.videoZoomFactor = max(1,d.minAvailableVideoZoomFactor); d.unlockForConfiguration()
+        }
+        applyMode()
         infoLabel.text = "已恢复自动"
     }
 

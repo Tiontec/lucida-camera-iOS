@@ -1,9 +1,6 @@
 import Foundation
 
-/// 球形全景拼接引擎（3.6.0）。移植自网页版澄影的 makeStitcher，和安卓的 PanoStitcher.java 是同一套算法（坐标约定、覆盖范围、
-/// 融合权重、曝光增益、补洞都一样）。安卓那边的纯 Java 版本在电脑上用合成场景跑过验证（水平一圈误差 0.4/255、完整球面 100% 覆盖、
-/// 东北天姿态换算 + 起点对齐的端到端误差 0.3/255）；这里是逐行对照的 Swift 版本。
-///
+/// 球形全景拼接，使用纹理配准、球面姿态优化和按颜色差异自适应的羽化。
 /// 约定：
 ///  - 输出是 2:1 等距柱状图 outW × (outW/2)；像素 (x, y) 的 lon = (x+0.5)/W·2π − π，lat = π/2 − (y+0.5)/H·π；
 ///    方向 d = (cos lat·sin lon, sin lat, −cos lat·cos lon)（x 向右，y 向上，相机默认朝 −z）。
@@ -28,92 +25,12 @@ struct PanoStitchResult {
 struct PanoStitchCancelled: Error {}
 
 extension PanoStitcher {
-    /// 真正的 360° 拼接（3.11.0）：水平一圈 + 可选的天顶 / 天底两张。
-    /// 水平照片还是走原来的 stitch；天顶 / 天底照片单独按「极冠」贴到等距柱状图的最上 / 最下一条带里，
-    /// 与水平部分的重叠处按融合权重混合（和 stitch 内部同一套加权平均）。
-    /// 天顶 / 天底传 nil（没拍）时那两块由 stitch 原有的补洞逻辑用周围颜色填上。
+    /// Include poles in the same registration and exposure solve, exactly once.
     static func stitchSpherical(_ horizon: [PanoShot], fovLongDeg: Double, zenith: PanoShot?, nadir: PanoShot?, outW: Int, progress: ((Float, String) -> Bool)?) throws -> PanoStitchResult {
         var all = horizon
         if zenith != nil { all.append(zenith!) }
         if nadir != nil { all.append(nadir!) }
-        var res = try stitch(all, fovLongDeg: fovLongDeg, outW: outW) { f, m in
-            if let p = progress { return p(f, m) }
-            return true
-        }
-        // 没有上下照片就不用再处理（补洞已经把没拍到的填了）
-        guard zenith != nil || nadir != nil else { return res }
-        let W = res.w, H = res.h
-        let tanL = tan(fovLongDeg * Double.pi / 360)
-        // 极冠半径（像素）：上下照片在短边方向只能覆盖到 atan(tanL·短/长)（圆内切半径），接缝取它的 98%，
-        // 保证接缝内侧全部在上下照片的覆盖之内（否则 pixel() 返回 nil，会在接缝处留下硬边）。
-        // 等距柱状图里行数与纬度线性对应：角度 → 行数 = 角度 / π · H。
-        var r0 = H / 2
-        if let z = zenith {
-            let tShort = tanL * Double(min(z.w, z.h)) / Double(max(z.w, z.h))
-            r0 = Int((atan(tShort) / Double.pi) * Double(H) * 0.98)
-        }
-        r0 = max(2, min(H / 2, r0))
-        let zenithRows = zenith != nil ? r0 : 0
-        let nadirStart = H - (nadir != nil ? r0 : 0)
-        // 混合（修正：权重方向曾经反了）：接缝处 t = 0，完全用水平结果，与外面无缝衔接；
-        // 越靠近极点 t 越大，极点处 t = 1，完全用上下照片。t 用平滑曲线过渡，没有明显的线。
-        @inline(__always) func clampU8(_ v: Float) -> UInt8 { UInt8(max(0, min(255, Int(v.rounded())))) }
-        for y in 0..<H {
-            let inZenith = y < zenithRows, inNadir = y >= nadirStart
-            guard inZenith || inNadir else { continue }
-            let shot = inZenith ? zenith! : nadir!
-            let dSeam = inZenith ? Double(zenithRows - 1 - y) : Double(y - nadirStart)
-            let lin = Float(max(0, min(1, dSeam / Double(max(1, r0 - 1)))))
-            let t = lin * lin * (3 - 2 * lin)                      // smoothstep
-            let lat = Double.pi / 2 - (Double(y) + 0.5) / Double(H) * Double.pi
-            for x in 0..<W {
-                let p = y * W + x
-                let lon = (Double(x) + 0.5) / Double(W) * 2 * Double.pi - Double.pi
-                guard let c = pixel(of: shot, lon: lon, lat: lat, tanL: tanL) else { continue }
-                if res.known[p] {
-                    if t <= 0 { continue }                          // 接缝上：保持水平结果不动
-                    let hr = Float(res.rgba[p * 4]), hg = Float(res.rgba[p * 4 + 1]), hb = Float(res.rgba[p * 4 + 2])
-                    res.rgba[p * 4] = clampU8(t * c.0 + (1 - t) * hr)
-                    res.rgba[p * 4 + 1] = clampU8(t * c.1 + (1 - t) * hg)
-                    res.rgba[p * 4 + 2] = clampU8(t * c.2 + (1 - t) * hb)
-                } else {
-                    // 水平没拍到的像素（补洞前的空缺）：直接用上下照片的值
-                    res.rgba[p * 4] = clampU8(c.0)
-                    res.rgba[p * 4 + 1] = clampU8(c.1)
-                    res.rgba[p * 4 + 2] = clampU8(c.2)
-                }
-            }
-        }
-        return res
-    }
-
-    /// 在等距柱状图的 (lon, lat) 处从一张照片取双线性插值颜色（照片姿态 R：相机 → 世界）
-    private static func pixel(of s: PanoShot, lon: Double, lat: Double, tanL: Double) -> (Float, Float, Float)? {
-        let cl = cos(lat)
-        let dx = Float(cl * sin(lon)), dy = Float(sin(lat)), dz = Float(-cl * cos(lon))
-        let R = s.R
-        let zc = R[2] * dx + R[5] * dy + R[8] * dz
-        if zc >= -1e-6 { return nil }
-        let fw = s.w, fh = s.h
-        let tx = fw >= fh ? tanL : tanL * Double(fw) / Double(fh)
-        let ty = fw >= fh ? tanL * Double(fh) / Double(fw) : tanL
-        let nx = R[0] * dx + R[3] * dy + R[6] * dz
-        let ny = R[1] * dx + R[4] * dy + R[7] * dz
-        let ix = Float(Double(nx) / Double(-zc) / tx), iy = Float(Double(ny) / Double(-zc) / ty)
-        if ix <= -1 || ix >= 1 || iy <= -1 || iy >= 1 { return nil }
-        let px = (ix + 1) * Float(fw - 1) * 0.5, py = (1 - iy) * Float(fh - 1) * 0.5
-        var x0 = Int(px), y0 = Int(py)
-        if x0 >= fw - 1 { x0 = fw - 2 }
-        if y0 >= fh - 1 { y0 = fh - 2 }
-        if x0 < 0 { x0 = 0 }
-        if y0 < 0 { y0 = 0 }
-        let fx = px - Float(x0), fy = py - Float(y0)
-        let i = (y0 * fw + x0) * 4, j = i + fw * 4
-        let a = (1 - fx) * (1 - fy), b = fx * (1 - fy), c2 = (1 - fx) * fy, e = fx * fy
-        let r = Float(s.rgba[i]) * a + Float(s.rgba[i + 4]) * b + Float(s.rgba[j]) * c2 + Float(s.rgba[j + 4]) * e
-        let g = Float(s.rgba[i + 1]) * a + Float(s.rgba[i + 5]) * b + Float(s.rgba[j + 1]) * c2 + Float(s.rgba[j + 5]) * e
-        let bl = Float(s.rgba[i + 2]) * a + Float(s.rgba[i + 6]) * b + Float(s.rgba[j + 2]) * c2 + Float(s.rgba[j + 6]) * e
-        return (r, g, bl)
+        return try stitch(all,fovLongDeg:fovLongDeg,outW:outW,progress:progress)
     }
 }
 
@@ -224,8 +141,8 @@ enum PanoStitcher {
     }
 
     /// 拼接。fovLongDeg = 照片长边视角（度）；outW = 输出宽度（高度 = 宽度 / 2）。progress 返回 false = 取消（抛出 PanoStitchCancelled）
-    static func stitch(_ shots: [PanoShot], fovLongDeg: Double, outW: Int, progress: ((Float, String) -> Bool)?) throws -> PanoStitchResult {
-        let n = shots.count, outH = outW / 2
+    static func stitch(_ input: [PanoShot], fovLongDeg: Double, outW: Int, progress: ((Float, String) -> Bool)?) throws -> PanoStitchResult {
+        let n = input.count, outH = outW / 2
         if n == 0 { throw PanoError.message("没有照片") }
         let tanL = tan(fovLongDeg * Double.pi / 360)
         let check: (Float, String) throws -> Void = { f, m in
@@ -233,6 +150,7 @@ enum PanoStitcher {
         }
         try check(0.02, "准备拼接…")
 
+        let shots = try SphereAlignment.refine(input,tanL,check)
         // 1) 曝光 / 白平衡增益（低分辨率）
         let gains = try solveGains(shots, tanL, check)
 
@@ -242,12 +160,28 @@ enum PanoStitcher {
         var known = [Bool](repeating: false, count: outW * outH)
         let strip = max(16, min(128, 4_000_000 / outW))
         var sR = [Float](repeating: 0, count: outW * strip), sG = sR, sB = sR, sW = sR
+        var strongest = sR, hero = [SIMD3<Float>](repeating:.zero,count:outW*strip)
         var knownCount = 0
         var knownArea = 0.0
         var ys = 0
         while ys < outH {
             let ye = min(outH, ys + strip), rows = ye - ys, base = ys * outW
-            for q in 0..<(rows * outW) { sR[q] = 0; sG[q] = 0; sB[q] = 0; sW[q] = 0 }
+            for q in 0..<(rows * outW) { sR[q] = 0; sG[q] = 0; sB[q] = 0; sW[q] = 0; strongest[q] = 0 }
+            // Establish a deterministic best view before feathering. A moving subject
+            // or parallax edge must not be averaged equally with a conflicting view.
+            for i in 0..<n {
+                let s = shots[i]
+                s.rgba.withUnsafeBufferPointer { d in
+                    cover(s,tanL,T,ys,ye-1) { idx,px,py,w in
+                        let q = idx-base
+                        if w > strongest[q] {
+                            let c = sample(d,s.w,s.h,px,py)
+                            strongest[q] = w
+                            hero[q] = SIMD3(c.0*gains[3*i],c.1*gains[3*i+1],c.2*gains[3*i+2])
+                        }
+                    }
+                }
+            }
             for i in 0..<n {
                 let s = shots[i]
                 let gr = gains[i * 3], gg = gains[i * 3 + 1], gb = gains[i * 3 + 2]
@@ -255,7 +189,12 @@ enum PanoStitcher {
                     cover(s, tanL, T, ys, ye - 1) { idx, px, py, w in
                         let c = sample(d, s.w, s.h, px, py)
                         let q = idx - base
-                        sR[q] += w * gr * c.0; sG[q] += w * gg * c.1; sB[q] += w * gb * c.2; sW[q] += w
+                        let color = SIMD3(gr*c.0,gg*c.1,gb*c.2)
+                        let diff = color-hero[q]
+                        let residual = (diff.x*diff.x+diff.y*diff.y+diff.z*diff.z)/675
+                        let ratio = w/max(1e-12,strongest[q])
+                        let blend = ratio/(1+residual*residual)
+                        sR[q] += blend*color.x; sG[q] += blend*color.y; sB[q] += blend*color.z; sW[q] += blend
                     }
                 }
             }
@@ -310,7 +249,7 @@ enum PanoStitcher {
                 }
             }
             idxs[i] = ii; ws[i] = ww; vs[i] = [v0, v1, v2]
-            try check(0.02 + 0.2 * Float(i + 1) / Float(n), "匹配曝光 / 白平衡…")
+            try check(0.15 + 0.09 * Float(i + 1) / Float(n), "匹配曝光 / 白平衡…")
         }
         for c in 0..<3 {
             var g = [Float](repeating: 1, count: n)
@@ -321,6 +260,7 @@ enum PanoStitcher {
                     let id = idxs[i], w = ws[i], v = vs[i][c]
                     for k in 0..<id.count {
                         let p = id[k]
+                        if v[k] < 9 || v[k] > 246 { continue }
                         num[p] += w[k] * g[i] * v[k]; den[p] += w[k]
                         if cnt[p] < 255 { cnt[p] += 1 }
                     }
@@ -331,6 +271,7 @@ enum PanoStitcher {
                     var a = 0.0, b = 0.0
                     for k in 0..<id.count {
                         let p = id[k]
+                        if v[k] < 9 || v[k] > 246 { continue }
                         if cnt[p] < 2 { continue }
                         let m = Double(num[p] / den[p])
                         a += Double(w[k]) * m
@@ -406,6 +347,165 @@ enum PanoStitcher {
                     out[p * 4 + c] = UInt8(max(0, min(255, v)))
                 }
             }
+        }
+    }
+}
+
+/// Match patches in overlapping camera planes, then distribute the angular error
+/// across the whole sphere. Each measurement is a pair of unit rays in world space.
+enum SphereAlignment {
+    typealias Ray = SIMD3<Double>
+    typealias Point = SIMD2<Double>
+    static func dot(_ a:Ray,_ b:Ray)->Double { a.x*b.x+a.y*b.y+a.z*b.z }
+    static func cross(_ a:Ray,_ b:Ray)->Ray {
+        Ray(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x)
+    }
+    static func norm(_ v:Ray)->Double { sqrt(dot(v,v)) }
+    static func rotate(_ v:Ray,_ w:Ray)->Ray {
+        let t = norm(w)
+        guard t > 1e-10 else { return v }
+        let axis = w/t
+        return v*cos(t) + cross(axis,v)*sin(t) + axis*(dot(axis,v)*(1-cos(t)))
+    }
+    private struct Plane {
+        let w:Int,h:Int, f:Double
+        let x:Ray,y:Ray,z:Ray
+        var luma:[Double]
+        init(_ s:PanoShot,_ tanL:Double) {
+            func col(_ i:Int)->Ray { Ray(Double(s.R[i]),Double(s.R[i+3]),Double(s.R[i+6])) }
+            x = col(0); y = col(1); z = col(2)
+            let step = max(1,Int(ceil(Double(max(s.w,s.h))/360)))
+            w = s.w/step; h = s.h/step; f = Double(max(w,h)-1)/(2*tanL)
+            var values = [Double](); values.reserveCapacity(w*h)
+            for j in 0..<h {
+                for i in 0..<w {
+                    var sum = 0
+                    for dy in 0..<step {
+                        var p = ((j*step+dy)*s.w+i*step)*4
+                        for _ in 0..<step {
+                            sum += Int(s.rgba[p])+2*Int(s.rgba[p+1])+Int(s.rgba[p+2]); p += 4
+                        }
+                    }
+                    values.append(Double(sum)/Double(4*step*step))
+                }
+            }
+            luma = values
+        }
+        func ray(_ p:Point)->Ray {
+            let d = x*(p.x-Double(w-1)*0.5) + y*(Double(h-1)*0.5-p.y) - z*f
+            return d/norm(d)
+        }
+        func project(_ d:Ray)->Point? {
+            let depth = -dot(z,d)
+            guard depth > 0.05 else { return nil }
+            let p = Point(Double(w-1)*0.5+dot(x,d)*f/depth,Double(h-1)*0.5-dot(y,d)*f/depth)
+            return p.x >= 0 && p.x < Double(w-1) && p.y >= 0 && p.y < Double(h-1) ? p : nil
+        }
+        func value(_ p:Point)->Double {
+            let i = Int(p.x), j = Int(p.y), k = j*w+i
+            let a = p.x-Double(i), b = p.y-Double(j)
+            let u = (1-a)*luma[k]+a*luma[k+1], v = (1-a)*luma[k+w]+a*luma[k+w+1]
+            return u*(1-b)+v*b
+        }
+    }
+    private struct Match {
+        let i:Int,j:Int,a:Ray,b:Ray
+    }
+    // Sample in the second plane, reproject the entire patch into the first.
+    // Normalized correlation removes local brightness and contrast differences.
+    private static func match(_ p:Point,_ a:Plane,_ b:Plane)->Point? {
+        var ref = [Double](), taps = [Point]()
+        for v in -3...3 {
+            for u in -3...3 {
+                let q = p+Point(Double(u)*1.6,Double(v)*1.6)
+                guard let source = a.project(b.ray(q)) else { return nil }
+                ref.append(a.value(source)); taps.append(q)
+            }
+        }
+        let count = Double(ref.count), mean = ref.reduce(0,+)/count
+        var power = 0.0
+        for i in ref.indices { ref[i] -= mean; power += ref[i]*ref[i] }
+        if power < 25*count { return nil }
+        func score(_ delta:Point)->Double {
+            if p.x+delta.x < 5 || p.y+delta.y < 5 || p.x+delta.x >= Double(b.w-6) || p.y+delta.y >= Double(b.h-6) { return -1 }
+            var sum = 0.0, sq = 0.0, cov = 0.0
+            for k in taps.indices {
+                let t = b.value(taps[k]+delta)
+                sum += t; sq += t*t; cov += ref[k]*t
+            }
+            let variance = sq-sum*sum/count
+            return variance > 12*count ? cov/sqrt(variance*power) : -1
+        }
+        var best = Point.zero, peak = -1.0
+        var candidates = [(Point,Double)]()
+        for v in -6...6 {
+            for u in -6...6 {
+                let d = Point(Double(2*u),Double(2*v)), r = score(d)
+                if r > peak { peak = r; best = d }
+                if r > 0.6 { candidates.append((d,r)) }
+            }
+        }
+        guard peak > 0.65 else { return nil }
+        for step in [1.0,0.5,0.25] {
+            let center = best
+            for v in -1...1 {
+                for u in -1...1 where u != 0 || v != 0 {
+                    let q = center+Point(Double(u)*step,Double(v)*step), s = score(q)
+                    if s > peak { peak = s; best = q }
+                }
+            }
+        }
+        if peak < 0.87 { return nil }
+        for (q,r) in candidates where r > peak-0.045 && max(abs(q.x-best.x),abs(q.y-best.y)) > 3 { return nil }
+        return p+best
+    }
+    static func refine(_ shots:[PanoShot],_ tanL:Double,_ check:(Float,String)throws->Void) throws -> [PanoShot] {
+        guard shots.count > 1,shots.allSatisfy({ min($0.w,$0.h) >= 64 }) else { return shots }
+        let planes = shots.map { Plane($0,tanL) }
+        let n = planes.count
+        var links = [Match]()
+        for i in planes.indices {
+            try check(0.02+0.13*Float(i)/Float(n),"分析重叠纹理与相机角度…")
+            let a = planes[i]
+            let candidates = ((i+1)..<n).filter { dot(a.z,planes[$0].z) > cos(2*atan(tanL*1.22)) }
+                .sorted { dot(a.z,planes[$0].z) > dot(a.z,planes[$1].z) }
+            for j in candidates.prefix(10) {
+                let b = planes[j]
+                var pairs = [Match]()
+                for v in 1...9 {
+                    for u in 1...7 {
+                        let p = Point(Double(b.w*u)/8,Double(b.h*v)/10)
+                        guard a.project(b.ray(p)) != nil,let q = match(p,a,b) else { continue }
+                        pairs.append(Match(i:i,j:j,a:b.ray(p),b:b.ray(q)))
+                    }
+                }
+                if pairs.count >= 3 { links.append(contentsOf:pairs) }
+            }
+        }
+        if links.isEmpty { return shots }
+        // Robust small-angle iteration. Keep the first pose fixed to avoid global drift.
+        var corrections = [Ray](repeating:.zero,count:n)
+        let maxCorrection = min(0.095,0.18*tanL)
+        for pass in 0..<65 {
+            var sum = [Ray](repeating:.zero,count:n), weights = [Double](repeating:0,count:n)
+            let cutoff = max(0.001, min(0.025, tanL*(pass < 9 ? 0.035 : 0.009)))
+            for l in links {
+                let e = cross(rotate(l.a,corrections[l.i]),rotate(l.b,corrections[l.j]))
+                let weight = 1/(1+dot(e,e)/(cutoff*cutoff))
+                sum[l.i] += e*weight; sum[l.j] -= e*weight
+                weights[l.i] += weight; weights[l.j] += weight
+            }
+            for i in 1..<n where weights[i] > 0.3 {
+                corrections[i] += (sum[i]-corrections[i]*0.015)*(0.66/weights[i])
+                let size = norm(corrections[i])
+                if size > maxCorrection { corrections[i] *= maxCorrection/size }
+            }
+        }
+        return shots.indices.map { i in
+            let p = planes[i], s = shots[i]
+            let columns = [p.x,p.y,p.z].map { rotate($0,corrections[i]) }
+            let matrix = (0..<9).map { Float(columns[$0%3][$0/3]) }
+            return PanoShot(w:s.w,h:s.h,rgba:s.rgba,R:matrix)
         }
     }
 }

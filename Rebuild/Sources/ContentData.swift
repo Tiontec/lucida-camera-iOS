@@ -8,7 +8,13 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "4.3.0", date: "2026-12-17", group: "new", items: [
+        UpdateEntry(version: "4.3.1", date: "2026-12-18", group: "new", items: [
+            UpdateItem(title: "专业模式", body: "常驻重置，修正白平衡偏绿、曝光档位、手动对焦与测光、预设恢复和控制范围。"),
+            UpdateItem(title: "360° 全景", body: "稳定圆圈提示，增加重叠区域配准、角度校正与自适应羽化，减少重影。"),
+            UpdateItem(title: "界面", body: "优化更新说明滚动，移除自定义玻璃滑块和三个多余入口。"),
+            UpdateItem(title: "相册", body: "扩充关于信息。模型下载显示进度条、MB、速率和预计剩余时间。"),
+        ]),
+        UpdateEntry(version: "4.3.0", date: "2026-12-17", group: "old", items: [
             UpdateItem(title: "全景", body: "新增黄色边框空间定格、无需陀螺仪的白框分格与橙框定格，可校正定位。"),
             UpdateItem(title: "拍摄", body: "电影影调、LUT 导入、智能锐化、运动防抖、长按快门智能选片。实况最高 1080p60，依设备和规格而定。"),
             UpdateItem(title: "原色还原", body: "调色盘从保留的原件改色。调色 JPEG 含可提取的未调色原图，分享前请留意。视频、HEIC 及实况动态原件保存在本机。"),

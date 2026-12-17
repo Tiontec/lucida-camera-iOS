@@ -24,9 +24,9 @@ enum PanelRegistry {
         PanelItem(id: "timer", title: "倒计时", symbols: ["timer"], state: .enabled, action: .cycleTimer),
         PanelItem(id: "pano", title: "360° 全景", symbols: ["globe"], state: .enabled, action: .openPano),
         PanelItem(id: "dual", title: "前后双摄", symbols: ["rectangle.inset.filled.on.rectangle", "rectangle.on.rectangle"], state: .enabled, action: .toggleDual),
-        PanelItem(id: "space", title: "空间重构", symbols: ["cube", "shippingbox"], state: .soon, action: .none),
+
         PanelItem(id: "skin", title: "皮肤", symbols: ["fish", "paintbrush"], state: .enabled, action: .openSkins),
-        PanelItem(id: "aiext", title: "AI 扩图", symbols: ["wand.and.stars", "sparkles"], state: .soon, action: .none),
+
         PanelItem(id: "pro", title: "专业模式", symbols: ["dial.medium", "camera.aperture"], state: .enabled, action: .openPro),
         PanelItem(id: "cine", title: "电影模式", symbols: ["film"], state: .enabled, action: .openFilm),
     ]
