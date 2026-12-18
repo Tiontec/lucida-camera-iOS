@@ -8,7 +8,12 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.0.1", date: "2026-12-18", group: "new", items: [
+        UpdateEntry(version: "6.0.2", date: "2026-12-18", group: "new", items: [
+            UpdateItem(title: "调色盘", body: "保留基础调色板、底色、质感、颗粒和重置，在面板右上角增加「高级」。新增调色独立叠加，可以单独清空。"),
+            UpdateItem(title: "实况", body: "轻点全屏照片左上角的橙黄色实况图标或文字重播，保留按住播放和翻页自动播放。可在拍摄工作室选择标记位置。"),
+            UpdateItem(title: "玻璃", body: "在系统材质之外提供 5.0 经典折射选项，默认仍优先使用系统效果。"),
+        ]),
+        UpdateEntry(version: "6.0.1", date: "2026-12-18", group: "old", items: [
             UpdateItem(title: "玻璃", body: "删除旧的截图折射路径，预览显示当前可用材质。原生液态玻璃按钮使用系统按压效果。"),
             UpdateItem(title: "辅助功能", body: "改进降低透明度、减弱动态效果、退出极简取景和左手浮钮布局。"),
             UpdateItem(title: "实况与作品", body: "进度按所选快门前时长显示，方案作品相册单独标记。"),

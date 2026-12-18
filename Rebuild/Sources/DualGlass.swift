@@ -26,18 +26,25 @@ let dualNativeGlassAvailable: Bool = {
 }()
 
 /// 现在这块玻璃是不是用系统原生在画
-func dualUsesNativeGlass(_ glass: Bool) -> Bool { glass && dualGlassStyle == .liquid && dualNativeGlassAvailable }
+func dualUsesNativeGlass(_ glass: Bool) -> Bool { glass && dualGlassStyle == .liquid && dualNativeGlassAvailable && !dualClassicGlass }
+var dualClassicGlass:Bool {
+    dualGlassStyle == .liquid && StudioProfile.current["玻璃效果"] == 1 && !UIAccessibility.isReduceTransparencyEnabled
+}
 
 /// 系统玻璃效果（iOS 26 UIGlassEffect），拿不到时退回毛玻璃
 func dualGlassEffect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect {
-    return StudioProfile.current.material(liquid:dualGlassStyle == .liquid,interactive:interactive,tint:tint)
+    return StudioProfile.current.material(liquid:dualUsesNativeGlass(true),interactive:interactive,tint:tint)
 }
 
 /// 给任意视图垫一层玻璃（或平面）背景。
-/// 使用 UIKit 原生材质。较旧的系统使用标准毛玻璃。
+/// 四种样子：平面 / 毛玻璃（模糊 + 高光描边）/ 系统液态玻璃 / 自绘折射液态玻璃（小控件拿取景画面做折射，大面板用毛玻璃 + 高光）。
 final class DualBackdrop: UIVisualEffectView {
+    enum Mode { case flat, frosted, native, refract }
+    private(set) var mode: Mode = .flat
     private var radius: CGFloat = 0
+    private let refractLayer = CALayer()      // 折射画面（只有 .refract 且小控件才有）
     private let rim = GlassRim()              // 高光描边
+    private(set) var refractReady = false     // 已经有折射画面在显示
 
     init(radius: CGFloat = 0) {
         super.init(effect: nil)
@@ -45,33 +52,74 @@ final class DualBackdrop: UIVisualEffectView {
         isUserInteractionEnabled = false
         clipsToBounds = true
         layer.cornerCurve = .continuous
+        refractLayer.isHidden = true
+        refractLayer.contentsGravity = .resize
+        contentView.layer.addSublayer(refractLayer)
         rim.isHidden = true
         contentView.layer.addSublayer(rim)
     }
     required init?(coder: NSCoder) { fatalError() }
+    deinit { GlassRefractHub.shared.unregister(self) }
 
     /// radius < 0 = 胶囊
     var capsule = false { didSet { setNeedsLayout() } }
 
     func apply(glass: Bool, flat: UIColor = UIColor(white: 1, alpha: 0.12), interactive: Bool = false, tint: UIColor? = nil) {
+        refractReady = false; refractLayer.contents = nil; refractLayer.isHidden = true
         if glass && dualPanelTheme != .glass {     // 设置 → 面板样式 选了纯色：相机界面的玻璃改成深色纯色（白色面板的文字适配排在后面，这里统一用深色）
-            effect = nil; backgroundColor = tint ?? UIColor(white: 0.10, alpha: 0.96); rim.isHidden = true
-            setNeedsLayout(); return
+            mode = .flat; effect = nil; backgroundColor = tint ?? UIColor(white: 0.10, alpha: 0.96); rim.isHidden = true
+            GlassRefractHub.shared.unregister(self); setNeedsLayout(); return
         }
         if UIAccessibility.isReduceTransparencyEnabled {
-            effect = nil; backgroundColor = UIColor(white:0.13,alpha:1); rim.isHidden = true
+            mode = .flat; effect = nil; backgroundColor = UIColor(white:0.13,alpha:1); rim.isHidden = true
+            GlassRefractHub.shared.unregister(self)
         } else if !glass {
-            effect = nil; backgroundColor = flat; rim.isHidden = true
-        } else if dualGlassStyle == .liquid && dualNativeGlassAvailable {
-            effect = dualGlassEffect(interactive: interactive, tint: tint); backgroundColor = nil; rim.isHidden = true
+            mode = .flat; effect = nil; backgroundColor = flat; rim.isHidden = true
+            GlassRefractHub.shared.unregister(self)
+        } else if dualUsesNativeGlass(glass) {
+            mode = .native; effect = dualGlassEffect(interactive: interactive, tint: tint); backgroundColor = nil; rim.isHidden = true
+            GlassRefractHub.shared.unregister(self)
+        } else if dualClassicGlass {
+            mode = .refract
+            effect = UIBlurEffect(style: .systemUltraThinMaterialDark)     // 还没拿到取景画面（或控件太大）时的底
+            backgroundColor = tint ?? UIColor(white: 1, alpha: 0.05)
+            rim.isHidden = false
+            if window != nil { GlassRefractHub.shared.register(self) }
         } else {
+            mode = .frosted
             effect = StudioProfile.current.material(liquid:false)
             backgroundColor = tint ?? UIColor(white: 1, alpha: 0.05)
             rim.isHidden = false
+            GlassRefractHub.shared.unregister(self)
         }
         setNeedsLayout()
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if mode == .refract { if window != nil { GlassRefractHub.shared.register(self) } else { showRefraction(nil); GlassRefractHub.shared.unregister(self) } }
+    }
+
+    /// 折射画面送来了（nil = 现在不折射，露出底下的模糊）
+    func showRefraction(_ img: CGImage?) {
+        guard mode == .refract else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        refractLayer.contents = img
+        refractLayer.isHidden = img == nil
+        CATransaction.commit()
+        refractReady = img != nil
+    }
+
+    /// 外部直接指定折射画面（设置页标题罩「实时显示下方内容」用）：
+    /// 绕过 GlassRefractHub 的大控件限制（>90pt 只给模糊），画面由调用方自己保证新鲜。
+    func showRefractionCustom(_ img: CGImage?) {
+        guard mode == .refract else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        refractLayer.contents = img
+        refractLayer.isHidden = img == nil
+        CATransaction.commit()
+        refractReady = img != nil
+    }
 
     var cornerRadiusNow: CGFloat { capsule ? min(bounds.width, bounds.height) / 2 : radius }
 
@@ -79,6 +127,7 @@ final class DualBackdrop: UIVisualEffectView {
         super.layoutSubviews()
         layer.cornerRadius = cornerRadiusNow
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        refractLayer.frame = bounds
         rim.frame = bounds
         rim.update(radius: cornerRadiusNow)
         CATransaction.commit()

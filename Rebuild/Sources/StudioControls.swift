@@ -32,7 +32,7 @@ private struct MaterialSample:UIViewRepresentable {
     func makeUIView(context:Context)->UIVisualEffectView { UIVisualEffectView() }
     func updateUIView(_ view:UIVisualEffectView,context:Context) {
         let active = !UIAccessibility.isReduceTransparencyEnabled && DualSettings.shared.glass && dualPanelTheme == .glass
-        view.effect = active ? draft.material(liquid:dualGlassStyle == .liquid):nil
+        view.effect = active ? draft.material(liquid:dualGlassStyle == .liquid && draft["玻璃效果"] == 0):nil
         view.backgroundColor = active ? nil:UIColor(white:0.14,alpha:1)
     }
 }
@@ -90,7 +90,8 @@ private struct StudioForm:View {
         case 1:
             if UIAccessibility.isReduceTransparencyEnabled { return "系统已开启降低透明度，使用实色背景。" }
             if !DualSettings.shared.glass || dualPanelTheme != .glass { return "当前使用平面样式，在界面风格中开启玻璃后生效。" }
-            return dualUsesNativeGlass(true) ? "正在使用系统液态玻璃，可更改色调。折射和模糊由 iOS 调整。" : "正在使用系统毛玻璃，可调节材质厚度。液态玻璃色调需要 iOS 26 和液态玻璃样式。"
+            if draft["玻璃效果"] == 1 && dualGlassStyle == .liquid { return "预览仅显示底层材质。应用后，经典折射会在取景控件与设置页标题上显示；只在本机处理。" }
+            return dualNativeGlassAvailable && dualGlassStyle == .liquid ? "正在使用系统液态玻璃，可更改色调。折射和模糊由 iOS 调整。" : "正在使用系统毛玻璃，可调节材质厚度。液态玻璃色调需要 iOS 26 和液态玻璃样式。"
         case 2: return "智能与精细使用多帧配准，适合静止场景。实况优先单帧。原色单帧保留相机原始色彩，非 RAW。"
         case 3: return "上限受镜头、设备和温度影响。120 fps 仅用于支持的单摄视频回溯。高帧率、长时段或超高清请用视频输出。"
         case 6: return "天空和肤色按颜色近似选取。人物和背景在相册静态图中用 Vision 分割。"
@@ -202,8 +203,9 @@ private struct StudioForm:View {
 
 enum StudioLimits {
     static func supports(_ key:String,_ option:Int,_ p:StudioProfile)->Bool {
-        if key == "玻璃色调" { return dualUsesNativeGlass(true) }
-        if key == "材质厚度" { return !dualUsesNativeGlass(true) }
+        let native = dualNativeGlassAvailable && dualGlassStyle == .liquid && p["玻璃效果"] == 0
+        if key == "玻璃色调" { return native }
+        if key == "材质厚度" { return !native }
         if key == "实况编码",option == 1 { return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) && AVAssetExportSession.allExportPresets().contains(AVAssetExportPresetHEVCHighestQuality) }
         if key == "实况规格",option >= 3 { return !DualSettings.shared.dualOn && ProcessInfo.processInfo.physicalMemory >= 4_000_000_000 }
         if key == "实况帧率",option == 4 { return !DualSettings.shared.dualOn && p["输出"] >= 2 && p.edge <= 1920 && has120 }

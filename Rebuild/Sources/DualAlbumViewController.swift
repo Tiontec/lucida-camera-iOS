@@ -426,7 +426,9 @@ private final class AlbumCell: UICollectionViewCell {
         contentView.addSubview(iv)
         badge.tintColor = .white; badge.frame = CGRect(x: 8, y: frame.height - 32, width: 24, height: 24); badge.autoresizingMask = [.flexibleTopMargin]
         contentView.addSubview(badge); badge.isHidden = true
-        live.tintColor = .white; live.frame = CGRect(x: 8, y: 8, width: 20, height: 20); live.isHidden = true
+        live.tintColor = livePhotoAccent; live.layer.shadowColor = UIColor.black.cgColor
+        live.layer.shadowOpacity = 0.85; live.layer.shadowRadius = 2; live.layer.shadowOffset = .zero
+        live.frame = CGRect(x: 8, y: 8, width: 20, height: 20); live.isHidden = true
         contentView.addSubview(live)
         dur.textColor = .white; dur.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold); dur.textAlignment = .right
         dur.frame = CGRect(x: frame.width - 58, y: frame.height - 26, width: 50, height: 18)
@@ -470,14 +472,15 @@ private final class AlbumCell: UICollectionViewCell {
     }
 }
 
-/// 全屏查看：左右翻页，双指缩放，双击放大 / 还原；实况按住播放（翻到时自动播一次）；视频点中间播放；右上角可删除
+private let livePhotoAccent = UIColor(red:1,green:0.72,blue:0.07,alpha:1)
+
+/// 全屏查看：左右翻页，双指缩放，双击放大 / 还原；实况轻点标记或按住画面播放（翻到时自动播一次）；视频点中间播放；右上角可删除
 final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     var entries: [DualEntry] = []
     var start = 0
     var onDeleted: (() -> Void)?
     private var cv: UICollectionView!
     private var didScroll = false
-    private var playIndex = -1
     private let dock = AlbumNavBar()
 
     override func viewDidLoad() {
@@ -526,8 +529,6 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         let i = currentIndex()
         if case .asset = entries[i] { dock.deleteEnabled = true } else { dock.deleteEnabled = false }
         dock.video = entries[i].isVideo
-        guard i != playIndex else { return }
-        playIndex = i
         for c in cv.visibleCells {
             guard let z = c as? ZoomCell, let ip = cv.indexPath(for: c) else { continue }
             z.setCurrent(ip.item == i)
@@ -543,7 +544,6 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
             self.entries.remove(at: idx)
             self.onDeleted?()
             if self.entries.isEmpty { self.dismiss(animated: true); return }
-            self.playIndex = -1
             self.cv.deleteItems(at: [IndexPath(item: idx, section: 0)])
             self.syncPage()
         }
@@ -572,6 +572,9 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         }
         return cell
     }
+    func collectionView(_ c:UICollectionView,willDisplay cell:UICollectionViewCell,forItemAt ip:IndexPath) {
+        (cell as? ZoomCell)?.setCurrent(didScroll && currentIndex() == ip.item)
+    }
     func collectionView(_ c: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt ip: IndexPath) {
         (cell as? ZoomCell)?.setCurrent(false)
     }
@@ -580,7 +583,11 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
 private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
     private let sv = UIScrollView(), iv = UIImageView(), lpv = PHLivePhotoView()
     private let play = UIButton(type: .system)
-    private let liveTag = UILabel()
+    private let liveTag = UIButton(type:.system)
+    private var liveAsset:PHAsset?
+    private var liveRequest:PHImageRequestID?
+    private var liveGeneration = 0
+    private let placement = StudioProfile.current["实况标记位置"]
     private var onPlay: (() -> Void)?
     private var assetID: String?
     private var isCurrent = false
@@ -599,9 +606,12 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
         play.setImage(UIImage(systemName: "play.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 64)), for: .normal)
         play.tintColor = .white; play.addTarget(self, action: #selector(tapPlay), for: .touchUpInside)
         contentView.addSubview(play)
-        liveTag.text = "  ◉ 实况 · 按住画面播放  "; liveTag.textColor = .white; liveTag.font = .systemFont(ofSize: 12, weight: .semibold)
-        liveTag.backgroundColor = UIColor(white: 0, alpha: 0.45); liveTag.layer.cornerRadius = 11; liveTag.clipsToBounds = true
-        liveTag.textAlignment = .center; liveTag.isHidden = true
+        liveTag.tintColor = livePhotoAccent
+        liveTag.accessibilityLabel = "播放实况照片"
+        liveTag.accessibilityHint = "轻点标记，或按住照片播放"
+        liveTag.addTarget(self,action:#selector(tapLive),for:.touchUpInside)
+        liveTag.isHidden = true
+        updateTag()
         contentView.addSubview(liveTag)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -609,10 +619,23 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
         super.layoutSubviews()
         if sv.zoomScale == 1 { iv.frame = sv.bounds; lpv.frame = sv.bounds }
         play.frame = CGRect(x: bounds.midX - 40, y: bounds.midY - 40, width: 80, height: 80)
-        liveTag.frame = CGRect(x: bounds.midX - 80, y: safeAreaInsets.top + 14, width: 160, height: 22)
+        let w:CGFloat = placement == 4 ? 190:90
+        let area = window.map { contentView.convert($0.safeAreaLayoutGuide.layoutFrame,from:$0) } ?? contentView.safeAreaLayoutGuide.layoutFrame
+        let top = max(0,area.minY)+4
+        let x:CGFloat
+        // Keep the badge anchored to this page, including during a horizontal swipe.
+        let inset = window?.safeAreaInsets ?? safeAreaInsets
+        switch placement {
+        case 0: x = max(inset.left+10,64)
+        case 2: x = bounds.width-inset.right-w-14
+        default: x = (bounds.width-w)/2
+        }
+        let y = placement == 3 ? max(top,area.maxY-AlbumNavBar.barHeight-64):top
+        liveTag.frame = CGRect(x:x,y:y,width:w,height:44)
     }
 
     func show(_ e: DualEntry, current: Bool, onPlay: @escaping () -> Void) {
+        resetLive()
         self.onPlay = onPlay
         isCurrent = current
         sv.zoomScale = 1
@@ -634,20 +657,76 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
             PHImageManager.default().requestImage(for: a, targetSize: CGSize(width: big, height: big), contentMode: .aspectFit, options: o) { im, _ in
                 if self.assetID == e.id, let im = im, self.lpv.isHidden { self.iv.image = im }
             }
-            if DualLibrary.isLive(a) {
-                let lo = PHLivePhotoRequestOptions(); lo.deliveryMode = .highQualityFormat; lo.isNetworkAccessAllowed = true
-                PHImageManager.default().requestLivePhoto(for: a, targetSize: CGSize(width: 1600, height: 1600), contentMode: .aspectFit, options: lo) { lp, _ in
-                    guard self.assetID == e.id, let lp = lp else { return }
-                    self.lpv.livePhoto = lp; self.lpv.isHidden = false; self.iv.isHidden = true
-                    self.setNeedsLayout()
-                    if self.isCurrent { self.lpv.startPlayback(with: .full) }
-                }
+            if e.isLive {
+                liveAsset = a
+                requestLive()
             }
         }
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        resetLive()
+        isCurrent = false; assetID = nil; onPlay = nil
+        lpv.stopPlayback(); lpv.livePhoto = nil; lpv.isHidden = true
+        liveTag.isHidden = true
+    }
+    private func updateTag(_ status:String? = nil) {
+        var style = UIButton.Configuration.filled()
+        style.title = status ?? (placement == 4 ? "实况 · 按住画面播放":"实况")
+        style.image = UIImage(systemName:"livephoto",withConfiguration:UIImage.SymbolConfiguration(pointSize:17,weight:.semibold))
+        style.imagePadding = 5; style.cornerStyle = .capsule
+        style.baseBackgroundColor = UIColor(white:0.045,alpha:0.77)
+        style.baseForegroundColor = livePhotoAccent
+        style.contentInsets = NSDirectionalEdgeInsets(top:0,leading:5,bottom:0,trailing:5)
+        style.background.backgroundInsets = NSDirectionalEdgeInsets(top:5,leading:0,bottom:5,trailing:0)
+        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { original in
+            var attributes = original
+            attributes.font = UIFont.systemFont(ofSize:14,weight:.semibold)
+            return attributes
+        }
+        liveTag.configuration = style
+        liveTag.accessibilityValue = status
+    }
+    private func resetLive() {
+        liveGeneration += 1
+        if let id = liveRequest { PHImageManager.default().cancelImageRequest(id) }
+        liveRequest = nil; liveAsset = nil; updateTag()
+    }
+    private func requestLive() {
+        guard let asset = liveAsset,liveRequest == nil else { return }
+        liveGeneration += 1
+        let generation = liveGeneration
+        let options = PHLivePhotoRequestOptions()
+        options.deliveryMode = .highQualityFormat; options.isNetworkAccessAllowed = true
+        liveRequest = PHImageManager.default().requestLivePhoto(for:asset,targetSize:CGSize(width:1600,height:1600),contentMode:.aspectFit,options:options) { [weak self] photo,info in
+            let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
+            DispatchQueue.main.async {
+                guard let self = self,generation == self.liveGeneration,!degraded else { return }
+                self.liveRequest = nil
+                guard let photo = photo else { self.updateTag("重试"); return }
+                self.updateTag()
+                self.sv.setZoomScale(1,animated:false)
+                self.lpv.livePhoto = photo; self.lpv.isHidden = false; self.iv.isHidden = true
+                self.setNeedsLayout()
+                if self.isCurrent { self.lpv.startPlayback(with:.full) }
+            }
+        }
+    }
+    @objc private func tapLive() {
+        guard isCurrent,liveAsset != nil else { return }
+        guard lpv.livePhoto != nil else {
+            updateTag("载入中")
+            requestLive()
+            return
+        }
+        lpv.stopPlayback()
+        lpv.startPlayback(with:.full)
+    }
+
     /// 翻到这一页 = 自动播一次实况；翻走 = 停
     func setCurrent(_ on: Bool) {
+        guard isCurrent != on else { return }
         isCurrent = on
         if on { if !lpv.isHidden { lpv.startPlayback(with: .full) } } else { lpv.stopPlayback() }
     }

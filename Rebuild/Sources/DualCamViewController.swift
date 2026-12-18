@@ -476,6 +476,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         stage.backgroundColor = .black; stage.clipsToBounds = true
         stage.layer.addSublayer(engine.previewLayer)
         view.addSubview(stage)
+        GlassRefractHub.shared.stage = stage
+        GlassRefractHub.shared.preview = { [weak self] in self?.engine.snapshotPreview() }
         // 灵动岛贴在取景框上方：必须等取景框加入视图之后才能激活（否则启动即崩溃）
         NSLayoutConstraint.activate([
             islandView.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
@@ -583,6 +585,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         palette.onShutter = { [weak self] in self?.shutterTapped() }
         palette.onChange = { [weak self] in self?.paletteChanged() }
         view.addSubview(palette)
+        installAdvancedColor()
         syncSpecPill(); syncButtons(); syncTabs()
     }
 
@@ -1118,7 +1121,40 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let s = shownGrade.snapshot()
         btnPalette.setImage(PaletteGlyph.image(size: 26, x: s.x, y: s.y), for: .normal)
     }
+    // Extra entry in the unused margin. Leave the base panel, preset pad and tabs intact.
+    private let advancedColor = UIButton(type:.system)
+    private func installAdvancedColor() {
+        advancedColor.setTitle("高级",for:.normal)
+        advancedColor.titleLabel?.font = .systemFont(ofSize:14,weight:.semibold)
+        advancedColor.accessibilityLabel = "高级调色"
+        advancedColor.accessibilityHint = "在原有调色之后叠加，适用于合成后的整幅画面"
+        advancedColor.addTarget(self,action:#selector(openAdvancedColor),for:.touchUpInside)
+        advancedColor.translatesAutoresizingMaskIntoConstraints = false
+        palette.addSubview(advancedColor)
+        let width = advancedColor.widthAnchor.constraint(equalToConstant:46)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([width,advancedColor.heightAnchor.constraint(equalToConstant:44),
+            advancedColor.topAnchor.constraint(equalTo:palette.topAnchor,constant:8),
+            advancedColor.leadingAnchor.constraint(greaterThanOrEqualTo:palette.centerXAnchor,constant:110),
+            advancedColor.trailingAnchor.constraint(equalTo:palette.trailingAnchor,constant:-4)])
+    }
+    @objc private func openAdvancedColor() {
+        guard !recUI,!reconfiguring,saving == 0 else { say("请等拍摄和保存结束"); return }
+        advancedColor.isEnabled = false
+        engine.palettePreview { [weak self] base in
+            guard let self = self else { return }
+            self.advancedColor.isEnabled = true
+            guard self.paletteOpen,self.presentedViewController == nil,!self.recUI,self.saving == 0 else { return }
+            self.studio(StudioProfile.current.look,image:base) { [weak self] look in
+                var profile = StudioProfile.current
+                profile.replaceLook(look)
+                StudioProfile.current = profile
+                self?.paletteChanged()
+            }
+        }
+    }
     private func paletteChanged() {
+        advancedColor.tintColor = StudioProfile.current.look.values.isEmpty ? .white:dualYellow
         let s = shownGrade.snapshot()
         readout.text = "色调 \(Self.sgn(s.y))   颜色 \(Self.sgn(s.x))   调色盘 \(Int((s.str * 100).rounded()))"
         let i = shownGrade.presetIndex

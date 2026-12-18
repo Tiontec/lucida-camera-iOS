@@ -16,6 +16,14 @@ enum PersonalPlanTests {
         profile["快门颜色"] = 999
         precondition(profile.valid && profile["快门颜色"] == 2 && profile.fps == 120)
         precondition(profile.look["快门颜色"] == 0 && StudioCube(profile).rgb(0.5,0.2,0.8)[0] > 0.5)
+        precondition(profile["玻璃效果"] == 0 && profile["实况标记位置"] == 0)
+        profile["玻璃效果"] = 1; profile["实况标记位置"] = 3
+        precondition(profile.look["玻璃效果"] == 0 && profile.look["实况标记位置"] == 0)
+        var cleared = profile
+        cleared.replaceLook(StudioProfile())
+        precondition(cleared.look.values.isEmpty && cleared["玻璃效果"] == 1 && cleared["实况标记位置"] == 3)
+        precondition(cleared["快门颜色"] == 2 && cleared.fps == 120 && profile["红中间调"] == 20)
+        print("PASS advanced look isolation, Live badge position and classic glass")
         let restored = try JSONDecoder().decode(StudioProfile.self,from:JSONEncoder().encode(profile))
         precondition(profile == restored)
         let unsafe = try JSONDecoder().decode(StudioProfile.self,from:Data(#"{"values":{"快门颜色":999}}"#.utf8))

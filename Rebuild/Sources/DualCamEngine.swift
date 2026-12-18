@@ -982,7 +982,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     /// base：已经算好的主画面层（只在画中画时用）；不给就从头算
-    func compose(back: CVPixelBuffer, front: CVPixelBuffer?, size: CGSize, base: CIImage? = nil, raw: Bool = false) -> CIImage {
+    func compose(back: CVPixelBuffer, front: CVPixelBuffer?, size: CGSize, base: CIImage? = nil, raw: Bool = false, includeStudio: Bool = true) -> CIImage {
         let L = layout, W = size.width, H = size.height
         let bk = digitalCrop(CIImage(cvPixelBuffer: back), backDigital)
         let ft = front.map { CIImage(cvPixelBuffer: $0) }
@@ -1022,7 +1022,26 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         let image = out.cropped(to: CGRect(origin: .zero, size: size))
         if raw { return image }
-        return StudioColor.process(Cinema.process(image,name:Cinema.choice,amount:Cinema.amount,sharpen:Cinema.sharp),StudioProfile.current)
+        let baseColor = Cinema.process(image,name:Cinema.choice,amount:Cinema.amount,sharpen:Cinema.sharp)
+        return includeStudio ? StudioColor.process(baseColor,StudioProfile.current) : baseColor
+    }
+
+    /// Keep the original per-lens palette in the preview. The editor applies its own look once.
+    func palettePreview(_ completed:@escaping (UIImage?)->Void) {
+        dataQueue.async {
+            self.lock.lock()
+            let b = self.lastBack, f = self.lastFront
+            self.lock.unlock()
+            let size = self.pvSize
+            guard let back = b,size.width > 0,size.height > 0 else {
+                DispatchQueue.main.async { completed(nil) }; return
+            }
+            let frame = self.compose(back:back,front:self.dual ? f:nil,size:size,includeStudio:false)
+            let k = min(1,540/max(size.width,size.height))
+            let small = frame.transformed(by:CGAffineTransform(scaleX:k,y:k))
+            let cg = self.ci.createCGImage(small,from:small.extent.integral)
+            DispatchQueue.main.async { completed(cg.map { UIImage(cgImage:$0) }) }
+        }
     }
 
     private var recipe: CaptureRecipe? {
