@@ -147,7 +147,7 @@ final class FunctionsViewController: UIViewController {
         guard !shown else { return }
         shown = true
         computeMetrics()
-        if let srcFn = sourceRect, !UIAccessibility.isReduceMotionEnabled {
+        if let srcFn = sourceRect, !StudioProfile.current.reduced {
             // 面板先按最终位置排好版，再用 transform 把它「贴」到按钮上，然后弹性放大到位（不动布局，只动变换和圆角）
             let src = srcFn()
             setHeight(hMin)
@@ -253,7 +253,7 @@ final class FunctionsViewController: UIViewController {
     private func dismissPanel(overlap: Bool = false, then: (() -> Void)? = nil) {
         if closing { return }
         closing = true
-        if let srcFn = sourceRect, !UIAccessibility.isReduceMotionEnabled {
+        if let srcFn = sourceRect, !StudioProfile.current.reduced {
             // 缩回「现在」的按钮位置（关闭时重新取，转屏 / 滚动后按钮可能挪了）；先缓后快，没有回弹
             let src = srcFn()
             var thenFired = false

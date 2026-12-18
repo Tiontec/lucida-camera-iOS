@@ -59,6 +59,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     // 实况连拍：每张各自一行进度（取景框左上角），全部拍完 / 存完后一起消失
     private final class LiveTask {
         let output = StudioProfile.current["输出"]
+        let before = StudioProfile.current.before
         let n: Int, t0 = Date(), total: Double, photo: URL
         let cid = UUID().uuidString        // 实况标识：拍照和合成视频时就写进去（存相册时不用再加工）
         var actualDur = 0.0                // 实际录到的秒数（写 Live Photo 元数据用，比请求的时长更准）
@@ -378,8 +379,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     /// 按设置显示 / 隐藏网格线和水平仪（水平仪开着才读陀螺仪）
     private func syncOverlays() {
-        gridView.isHidden = !st.gridLines
-        levelView.isHidden = !st.level
+        gridView.isHidden = minimal || !st.gridLines
+        levelView.isHidden = minimal || !st.level
         if !panoOpened, st.level, motion.isDeviceMotionAvailable {
             if !motion.isDeviceMotionActive {
                 motion.deviceMotionUpdateInterval = 1.0 / 30
@@ -474,7 +475,6 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func buildUI() {
         stage.backgroundColor = .black; stage.clipsToBounds = true
         stage.layer.addSublayer(engine.previewLayer)
-        GlassRefractHub.shared.stage = stage
         view.addSubview(stage)
         // 灵动岛贴在取景框上方：必须等取景框加入视图之后才能激活（否则启动即崩溃）
         NSLayoutConstraint.activate([
@@ -692,13 +692,14 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         btnLayout.setSymbol(engine.layout.style == .pip ? "rectangle.split.1x2" : "pip", size: 34)
         btnShape.isEnabled = engine.layout.style == .pip; btnShape.alpha = btnShape.isEnabled ? 1 : 0.4
         // 单摄时没有布局 / 小窗形状可调；前置单摄没有手电筒
-        btnLayout.isHidden = !engine.dual; btnShape.isHidden = !engine.dual
+        btnLayout.isHidden = minimal || !engine.dual; btnShape.isHidden = minimal || !engine.dual
         btnTorch.isEnabled = !(!engine.dual && !mainIsBack); btnTorch.alpha = btnTorch.isEnabled ? 1 : 0.4
     }
     private func syncTabs() {
-        modeSlider.select(modeIndex, animated: true)
+        let reduced = StudioProfile.current.reduced
+        modeSlider.select(modeIndex, animated: !reduced)
         let vid = mode == .video
-        UIView.animate(withDuration: 0.3) {
+        UIView.animate(withDuration: reduced ? 0:0.3) {
             self.shutter.backgroundColor = vid ? UIColor(red: 0.937, green: 0.325, blue: 0.314, alpha: 1) : StudioProfile.current.shutterColor
             self.shutterRing.backgroundColor = vid ? UIColor(white: 0.11, alpha: 0.92) : .clear
         }
@@ -1058,7 +1059,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         }
         paletteMove = nil; paletteFade = nil
 
-        if UIAccessibility.isReduceMotionEnabled {                      // 减少动态效果：直接切换
+        if StudioProfile.current.reduced {                      // 减少动态效果：直接切换
             for v in slide + fadeOnly { v.isHidden = !on; v.transform = .identity; v.alpha = 1 }
             for v in bars { v.isHidden = on; v.alpha = 1 }
             return
@@ -1257,7 +1258,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private let repeatGuide = RepeatOverlay()
     private let stats = UILabel()
     private var monitor:Timer?
+    @objc private func accessibilityChanged() {
+        applyGlass(); refreshStudio()
+    }
     private func installCaptureTools() {
+        for name in [UIAccessibility.reduceMotionStatusDidChangeNotification,UIAccessibility.reduceTransparencyStatusDidChangeNotification] {
+            NotificationCenter.default.addObserver(self,selector:#selector(accessibilityChanged),name:name,object:nil)
+        }
         let gesture = UITapGestureRecognizer(target:self,action:#selector(leaveMinimal))
         gesture.numberOfTouchesRequired = 2; stage.addGestureRecognizer(gesture)
         repeatGuide.snapshot = PlanTools.preview
@@ -1268,7 +1275,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     }
     @objc private func leaveMinimal() {
         guard minimal else { return }
-        minimal = false; hiddenBefore.forEach { $0.isHidden = false }; hiddenBefore.removeAll()
+        minimal = false; shutter.accessibilityCustomActions = nil; hiddenBefore.forEach { $0.isHidden = false }; hiddenBefore.removeAll()
         syncButtons(); syncOverlays(); refreshStudio()
     }
     private func enterMinimal() {
@@ -1277,6 +1284,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let extras:[UIView] = [specPill,quick,thumb,zoomCtl,zoomMini,modeSlider,gridView,levelView,stats,repeatGuide.image,repeatGuide.hint]
         hiddenBefore = (extras+roundBtns.map { $0 as UIView }+floating.map { $0 as UIView }).filter { !$0.isHidden }
         hiddenBefore.forEach { $0.isHidden = true }
+        shutter.accessibilityCustomActions = [UIAccessibilityCustomAction(name:"恢复拍摄工具") { [weak self] _ in
+            self?.leaveMinimal(); return true
+        }]
         say("双指轻点取景框恢复工具",3)
     }
     private func refreshStudio() {
@@ -1287,7 +1297,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         for b in roundBtns {
             b.motionEffects.forEach { b.removeMotionEffect($0) }
             b.layer.shadowOpacity = 0
-            if !p.reduced,p["高光跟随"] == 1,st.glass {
+            if !p.reduced,!UIAccessibility.isReduceTransparencyEnabled,p["高光跟随"] == 1,st.glass {
                 b.layer.shadowColor = UIColor.white.cgColor; b.layer.shadowOpacity = 0.22
                 b.layer.shadowRadius = 1.5; b.layer.shadowOffset = .zero
                 let light = UIInterpolatingMotionEffect(keyPath:"layer.shadowOffset",type:.tiltAlongHorizontalAxis)
@@ -1432,9 +1442,12 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         quick.frame = CGRect(x:stageFrame.maxX-114,y:stageFrame.minY+9,width:106,height:36)
         for b in floating {
             let pos = UserDefaults.standard.array(forKey:"position.\(b.tag)") as? [Double]
-            let x = (pos?.count == 2 ? pos![0] : 0.86)
+            let edge = StudioProfile.current["手持"] == 1 ? 0.14 : 0.86
+            let x = (pos?.count == 2 ? pos![0] : edge)
             let y = (pos?.count == 2 ? pos![1] : 0.25+0.14*Double(b.tag))
-            b.center = CGPoint(x:stageFrame.minX+CGFloat(x)*stageFrame.width,y:stageFrame.minY+CGFloat(y)*stageFrame.height)
+            guard stageFrame.width > 44,stageFrame.height > 100 else { continue }
+            b.center = CGPoint(x:stageFrame.minX+min(stageFrame.width-22,max(22,CGFloat(x)*stageFrame.width)),
+                               y:stageFrame.minY+min(stageFrame.height-22,max(70,CGFloat(y)*stageFrame.height)))
         }
     }
     @objc private func dragShortcut(_ g:UIPanGestureRecognizer) {
@@ -1520,7 +1533,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         box.addAction(UIAlertAction(title:st.fullRate ? "改为发热自动降帧":"改为优先满帧",style:.default) { _ in
             self.st.fullRate.toggle(); self.engine.fullRate = self.st.fullRate
         })
-        for b in floating {
+        if StudioProfile.current["浮动按钮"] == 1 {
+            box.addAction(UIAlertAction(title:"恢复浮钮显示设置",style:.default) { _ in
+                var profile = StudioProfile.current; profile["浮动按钮"] = 0
+                StudioProfile.current = profile; self.refreshStudio()
+            })
+        }
+        for b in floating where StudioProfile.current["浮动按钮"] == 0 {
             box.addAction(UIAlertAction(title:(b.isHidden ? "添加浮钮 · ":"隐藏浮钮 · ")+(b.accessibilityLabel ?? ""),style:.default) { _ in
                 b.isHidden.toggle(); UserDefaults.standard.set(!b.isHidden,forKey:"floating.\(b.tag)")
             })
@@ -1765,7 +1784,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         }
         let text: String
         if t.phase == 0 {
-            let e = min(t.total, min(1.5, t.total / 2) + Date().timeIntervalSince(t.t0))
+            let e = min(t.total, t.before + Date().timeIntervalSince(t.t0))
             text = e >= t.total ? "◐ 实况 #\(t.n) 收尾中…" : String(format: "● 实况 #%d  %.1f / %.0f 秒", t.n, e, t.total)
         } else {
             text = "◐ 实况 #\(t.n) 合成保存中…"
@@ -1787,12 +1806,11 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func refreshLiveRows() {
         let show = liveTimerOn
         liveStack.isHidden = !show || liveTasks.isEmpty
-        let pre = 1.5
         for (idx, t) in liveTasks.enumerated() {
             t.row.isHidden = idx < liveTasks.count - 6        // 连拍很多张时只显示最新 6 行，免得铺满取景框
             switch t.phase {
             case 0:
-                let e = min(t.total, min(pre, t.total / 2) + Date().timeIntervalSince(t.t0))
+                let e = min(t.total, t.before + Date().timeIntervalSince(t.t0))
                 t.row.text = e >= t.total ? "◐ 实况 #\(t.n)  收尾中…" : String(format: "● 实况 #%d  录制 %.1f / %.1f 秒", t.n, e, t.total)
                 t.row.backgroundColor = UIColor(red: 0.9, green: 0.15, blue: 0.15, alpha: 0.9)
             case 1:

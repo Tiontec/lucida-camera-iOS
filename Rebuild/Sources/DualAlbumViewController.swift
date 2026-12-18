@@ -65,7 +65,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         titleLabel.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(filterAlbum)))
         titleLabel.adjustsFontSizeToFitWidth = true
         titleLabel.textColor = .white; titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
-        importBtn.setTitle("导入", for: .normal); importBtn.tintColor = dualYellow; importBtn.isHidden = false
+        importBtn.setTitle("导入", for: .normal); importBtn.tintColor = dualYellow; importBtn.isHidden = portfolio != nil
         importBtn.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
         importBtn.addTarget(self, action: #selector(doImport), for: .touchUpInside)
         selectBtn.setTitle("选择", for: .normal); selectBtn.tintColor = .white
@@ -137,8 +137,8 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         if let test = filtering { entries = entries.filter(test) }
         let alive = Set(entries.map { $0.id })
         picked = picked.filter { alive.contains($0) }
-        titleLabel.text = (filterName.isEmpty ? "相册" : filterName)+" \(entries.count) ⌄"
-        emptyLabel.text = filtering == nil ? "还没有拍摄内容" : "没有匹配项，点击顶部清除筛选"
+        titleLabel.text = (filterName.isEmpty ? (portfolio == nil ? "相册":"方案作品") : filterName)+" \(entries.count) ⌄"
+        emptyLabel.text = filtering == nil ? (portfolio == nil ? "还没有拍摄内容":"没有可读取的方案作品") : "没有匹配项，点击顶部清除筛选"
         emptyLabel.isHidden = !entries.isEmpty
         bannerH.constant = libraryMode ? 0 : 52
         banner.isHidden = libraryMode

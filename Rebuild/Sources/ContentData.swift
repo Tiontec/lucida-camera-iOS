@@ -8,7 +8,12 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.0.0", date: "2026-12-18", group: "new", items: [
+        UpdateEntry(version: "6.0.1", date: "2026-12-18", group: "new", items: [
+            UpdateItem(title: "玻璃", body: "删除旧的截图折射路径，预览显示当前可用材质。原生液态玻璃按钮使用系统按压效果。"),
+            UpdateItem(title: "辅助功能", body: "改进降低透明度、减弱动态效果、退出极简取景和左手浮钮布局。"),
+            UpdateItem(title: "实况与作品", body: "进度按所选快门前时长显示，方案作品相册单独标记。"),
+        ]),
+        UpdateEntry(version: "6.0.0", date: "2026-12-18", group: "old", items: [
             UpdateItem(title: "界面", body: "系统玻璃材质、快门样式、左右手、触觉与极简界面。"),
             UpdateItem(title: "方案", body: "参数二维码、作品记录、布局导出与旧照复拍。"),
             UpdateItem(title: "拍摄", body: "多帧融合、高分辨率长曝光、实况规格选择、回溯与性能读数。"),

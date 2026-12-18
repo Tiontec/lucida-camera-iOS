@@ -31,7 +31,7 @@ enum SettingsPageKind {
     case page(String)         // 独立页面（dest：log / cams / version / about / donate），内容在 SettingsPagesM3.swift
 }
 
-final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
+final class SettingsPageViewController: UIViewController {
     let ctx: SettingsContext
     let kind: SettingsPageKind
     let st = DualSettings.shared
@@ -39,7 +39,7 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
     private let scroll = UIScrollView()
     let stack = UIStackView()
     private let titleLabel = UILabel()
-    /// 标题外面的液态玻璃长条罩：实时折射 / 显示下方内容（滚动时跟着变）
+    /// 标题外面的液态玻璃长条罩：系统材质（滚动时跟着变）
     private let titleGlass = DualBackdrop(radius: 19)
     private let backBtn = DualCircleButton(symbol: "chevron.left", size: 40)
     private let toast = DualToastView()
@@ -92,7 +92,6 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
 
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.alwaysBounceVertical = true
-        scroll.delegate = self
         view.addSubview(scroll)
         view.addSubview(bar)    // 让返回按钮始终在滚动区上方
         stack.axis = .vertical; stack.spacing = 10
@@ -128,18 +127,14 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
 
     deinit {
         if let o = logObserver { NotificationCenter.default.removeObserver(o) }
-        titleGlassShock?.cancel()
     }
 
-    /// 滚动时让标题玻璃罩跟着显示下方内容（实时效果）
-    func scrollViewDidScroll(_ s: UIScrollView) { paintTitleGlass() }          // 每一帧都刷新：滚动时罩子里实时显示下方内容
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         rebuild()      // 从子页回来时，右侧的当前值要刷新
-        refreshTitleGlass()   // 标题玻璃罩的画面要跟上（刚显示 / 刚回来）
         // 故障报告页：关掉左滑返回。左滑会绕过波浪、直接滑走页面，返回只走按钮（波浪）
-        if case .page(let a) = kind, a == "log" || a == "about" { navigationController?.interactivePopGestureRecognizer?.isEnabled = false }
+        if case .page(let a) = kind, a == "log" || a == "about", SettingsWave.otherOn { navigationController?.interactivePopGestureRecognizer?.isEnabled = false }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -164,7 +159,7 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
         view.backgroundColor = PanelPalette.pageBg                 // 面板样式可能刚换（纯色 / 玻璃）
         titleLabel.textColor = PanelPalette.text
         backBtn.setGlass(st.glass)
-        titleGlass.apply(glass: st.glass, flat: UIColor(white: 0, alpha: 0.35))     // 标题长条罩：玻璃开 = 实时折射下方内容
+        titleGlass.apply(glass: st.glass, flat: UIColor(white: 0, alpha: 0.35))     // 标题长条罩：玻璃开 = 系统材质
         toast.setGlass(st.glass)
         stack.arrangedSubviews.forEach { stack.removeArrangedSubview($0); $0.removeFromSuperview() }
         switch kind {
@@ -173,33 +168,6 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
         case .radio(let id): if let it = SettingsRegistry.item(id) { buildRadioPage(it) }
         case .page(let dest): buildM3(dest)
         }
-        refreshTitleGlass()        // 页面内容重画了：标题玻璃罩下面的画面也变了
-    }
-
-    // MARK: - 标题液态玻璃罩：实时显示下方内容
-
-    /// 把标题罩正下方的一块页面内容截下来，画进玻璃罩（滚动时内容跟着动 = 「实时显示下方内容」）。
-    /// 相机页的玻璃折射用的是取景画面（GlassRefractHub），设置页里没有取景画面，所以用「定时截自己」的方案：
-    /// 重画后延迟取一次，滚动时通过 scrollViewDidScroll 更新。
-    private var titleGlassShock: DispatchWorkItem?
-    private func refreshTitleGlass() {
-        titleGlassShock?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.paintTitleGlass() }
-        titleGlassShock = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: w)
-    }
-
-    private func paintTitleGlass() {
-        guard st.glass, dualGlassStyle == .liquid, titleGlass.window != nil, !titleGlass.isHidden else { return }
-        // 只在自绘折射模式补画面；iOS 26 原生 UIGlassEffect 自己带实时效果，不用截
-        guard titleGlass.mode == .refract else { return }
-        let rectInPage = titleGlass.convert(titleGlass.bounds, to: scroll)
-        guard rectInPage.width > 4, rectInPage.height > 4 else { return }
-        let renderer = UIGraphicsImageRenderer(size: rectInPage.size)
-        let img = renderer.image { _ in
-            _ = scroll.drawHierarchy(in: scroll.bounds.offsetBy(dx: -rectInPage.minX, dy: -rectInPage.minY), afterScreenUpdates: false)
-        }
-        titleGlass.showRefractionCustom(img.cgImage)
     }
 
     private var matches:UIStackView?

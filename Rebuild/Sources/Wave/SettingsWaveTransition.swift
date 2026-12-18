@@ -19,7 +19,7 @@ enum SettingsWave {
     static var otherOn: Bool { canPlay && SettingsStore.get("otherWave") != "0" }
 
     static var canPlay: Bool {
-        if #available(iOS 17.0, *) { return !UIAccessibility.isReduceMotionEnabled }
+        if #available(iOS 17.0, *) { return !StudioProfile.current.reduced }
         return false
     }
 

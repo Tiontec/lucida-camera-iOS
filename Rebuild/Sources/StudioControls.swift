@@ -31,7 +31,9 @@ private struct MaterialSample:UIViewRepresentable {
     let draft:StudioProfile
     func makeUIView(context:Context)->UIVisualEffectView { UIVisualEffectView() }
     func updateUIView(_ view:UIVisualEffectView,context:Context) {
-        view.effect = draft.material(liquid:dualGlassStyle == .liquid)
+        let active = !UIAccessibility.isReduceTransparencyEnabled && DualSettings.shared.glass && dualPanelTheme == .glass
+        view.effect = active ? draft.material(liquid:dualGlassStyle == .liquid):nil
+        view.backgroundColor = active ? nil:UIColor(white:0.14,alpha:1)
     }
 }
 
@@ -84,8 +86,11 @@ private struct StudioForm:View {
     }
     private var hint:String {
         switch current {
-        case 0: return "左手模式对调相册与翻转键的位置。取景器点「方案」可切换极简模式，双指轻点恢复。"
-        case 1: return "iOS 26 的液态玻璃由系统控制折射。色调作用于系统玻璃，厚度作用于毛玻璃。请在界面风格中开启相应材质。"
+        case 0: return "标准与右手模式的工具在右侧，左手模式镜像排列底栏和未拖动的浮钮。取景器点「方案」可切换极简模式，双指轻点恢复。"
+        case 1:
+            if UIAccessibility.isReduceTransparencyEnabled { return "系统已开启降低透明度，使用实色背景。" }
+            if !DualSettings.shared.glass || dualPanelTheme != .glass { return "当前使用平面样式，在界面风格中开启玻璃后生效。" }
+            return dualUsesNativeGlass(true) ? "正在使用系统液态玻璃，可更改色调。折射和模糊由 iOS 调整。" : "正在使用系统毛玻璃，可调节材质厚度。液态玻璃色调需要 iOS 26 和液态玻璃样式。"
         case 2: return "智能与精细使用多帧配准，适合静止场景。实况优先单帧。原色单帧保留相机原始色彩，非 RAW。"
         case 3: return "上限受镜头、设备和温度影响。120 fps 仅用于支持的单摄视频回溯。高帧率、长时段或超高清请用视频输出。"
         case 6: return "天空和肤色按颜色近似选取。人物和背景在相册静态图中用 Vision 分割。"
@@ -145,7 +150,7 @@ private struct StudioForm:View {
                                 ForEach(0..<4,id:\.self) { i in Text(StudioProfile.channels[i]).tag(i) }
                             }.pickerStyle(.segmented)
                         }
-                        if current == 7 { Button("从照片提取色彩") { picking = true } }
+                        if current == 7 { Button(image == nil ? "请先打开取景画面或照片":"从照片提取色彩") { picking = true }.disabled(image == nil) }
                         if current == 11 {
                             ForEach(PanelRegistry.ordered(),id:\.id) { item in
                                 Toggle(item.title,isOn:Binding(get:{!(draft.hiddenTools ?? []).contains(item.id)},set:{ visible in
@@ -197,6 +202,8 @@ private struct StudioForm:View {
 
 enum StudioLimits {
     static func supports(_ key:String,_ option:Int,_ p:StudioProfile)->Bool {
+        if key == "玻璃色调" { return dualUsesNativeGlass(true) }
+        if key == "材质厚度" { return !dualUsesNativeGlass(true) }
         if key == "实况编码",option == 1 { return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) && AVAssetExportSession.allExportPresets().contains(AVAssetExportPresetHEVCHighestQuality) }
         if key == "实况规格",option >= 3 { return !DualSettings.shared.dualOn && ProcessInfo.processInfo.physicalMemory >= 4_000_000_000 }
         if key == "实况帧率",option == 4 { return !DualSettings.shared.dualOn && p["输出"] >= 2 && p.edge <= 1920 && has120 }
