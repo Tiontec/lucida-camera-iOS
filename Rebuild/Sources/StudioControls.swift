@@ -86,7 +86,7 @@ private struct StudioForm:View {
     }
     private var hint:String {
         switch current {
-        case 0: return "标准与右手模式的工具在右侧，左手模式镜像排列底栏和未拖动的浮钮。取景器点「方案」可切换极简模式，双指轻点恢复。"
+        case 0: return "标准与右手模式的工具在右侧，左手模式镜像排列底栏和未拖动的浮钮。取景器点「方案」可切换极简模式，双指轻点恢复。\n实况翻页默认以拍照帧为中心静音播放 1 秒。系统短预览由 iOS 决定片段。轻点实况标记或长按照片仍可完整播放。"
         case 1:
             if UIAccessibility.isReduceTransparencyEnabled { return "系统已开启降低透明度，使用实色背景。" }
             if !DualSettings.shared.glass || dualPanelTheme != .glass { return "当前使用平面样式，在界面风格中开启玻璃后生效。" }

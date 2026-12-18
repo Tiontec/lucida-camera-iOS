@@ -474,7 +474,7 @@ private final class AlbumCell: UICollectionViewCell {
 
 private let livePhotoAccent = UIColor(red:1,green:0.72,blue:0.07,alpha:1)
 
-/// 全屏查看：左右翻页，双指缩放，双击放大 / 还原；实况轻点标记或按住画面播放（翻到时自动播一次）；视频点中间播放；右上角可删除
+/// 全屏查看：左右翻页，双指缩放，双击放大 / 还原；实况轻点标记或按住画面播放（翻页停稳后自动短预览）；视频点中间播放；右上角可删除
 final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     var entries: [DualEntry] = []
     var start = 0
@@ -482,6 +482,26 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
     private var cv: UICollectionView!
     private var didScroll = false
     private let dock = AlbumNavBar()
+    private var visible = false
+    private var paging = false
+    private var canPreview:Bool {
+        visible && didScroll && !paging && UIApplication.shared.applicationState == .active
+    }
+    override func viewDidAppear(_ animated:Bool) {
+        super.viewDidAppear(animated)
+        visible = true; paging = false
+        syncPage()
+    }
+    override func viewWillDisappear(_ animated:Bool) {
+        visible = false; suspendPlayback()
+        super.viewWillDisappear(animated)
+    }
+    @objc private func suspendPlayback() {
+        for case let cell as ZoomCell in cv.visibleCells { cell.setCurrent(false) }
+    }
+    @objc private func resumePlayback() {
+        if visible { paging = false; syncPage() }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -490,6 +510,9 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         cv = UICollectionView(frame: .zero, collectionViewLayout: lay); cv.isPagingEnabled = true; cv.backgroundColor = .black
         cv.dataSource = self; cv.delegate = self; cv.showsHorizontalScrollIndicator = false
         cv.register(ZoomCell.self, forCellWithReuseIdentifier: "z")
+        let nc = NotificationCenter.default
+        nc.addObserver(self,selector:#selector(suspendPlayback),name:UIApplication.willResignActiveNotification,object:nil)
+        nc.addObserver(self,selector:#selector(resumePlayback),name:UIApplication.didBecomeActiveNotification,object:nil)
         cv.frame = view.bounds; cv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(cv)
         let back = DualCircleButton(symbol: "chevron.left", size: 40); back.setGlass(DualSettings.shared.glass)
@@ -523,7 +546,7 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         return max(0, min(entries.count - 1, Int((cv.contentOffset.x / max(1, cv.bounds.width)).rounded())))
     }
 
-    /// 翻到哪页：删除键只在系统相册资源上出现；当前页是实况就自动播一次，其它页停掉
+    /// 翻页期间不启动播放器，避免快速连滑时逐页读取实况视频。
     private func syncPage() {
         guard !entries.isEmpty else { return }
         let i = currentIndex()
@@ -531,10 +554,23 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         dock.video = entries[i].isVideo
         for c in cv.visibleCells {
             guard let z = c as? ZoomCell, let ip = cv.indexPath(for: c) else { continue }
-            z.setCurrent(ip.item == i)
+            z.setCurrent(canPreview && ip.item == i)
         }
     }
     func scrollViewDidScroll(_ s: UIScrollView) { if s === cv { syncPage() } }
+    func scrollViewWillBeginDragging(_ s:UIScrollView) {
+        guard s === cv else { return }
+        paging = true; suspendPlayback()
+    }
+    func scrollViewDidEndDragging(_ s:UIScrollView,willDecelerate decelerate:Bool) {
+        if s === cv && !decelerate { paging = false; syncPage() }
+    }
+    func scrollViewDidEndDecelerating(_ s:UIScrollView) {
+        if s === cv { paging = false; syncPage() }
+    }
+    func scrollViewDidEndScrollingAnimation(_ s:UIScrollView) {
+        if s === cv { paging = false; syncPage() }
+    }
 
     @objc private func deleteCurrent() {
         guard !entries.isEmpty, case .asset(let a) = entries[currentIndex()] else { return }
@@ -554,7 +590,7 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
     func collectionView(_ c: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
         let cell = c.dequeueReusableCell(withReuseIdentifier: "z", for: ip) as! ZoomCell
         let e = entries[ip.item]
-        cell.show(e, current: ip.item == currentIndex() && didScroll) { [weak self] in
+        cell.show(e, current: canPreview && ip.item == currentIndex()) { [weak self] in
             switch e {
             case .file(let it):
                 let p = AVPlayerViewController(); p.player = AVPlayer(url: it.url)
@@ -573,14 +609,14 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         return cell
     }
     func collectionView(_ c:UICollectionView,willDisplay cell:UICollectionViewCell,forItemAt ip:IndexPath) {
-        (cell as? ZoomCell)?.setCurrent(didScroll && currentIndex() == ip.item)
+        (cell as? ZoomCell)?.setCurrent(canPreview && currentIndex() == ip.item)
     }
     func collectionView(_ c: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt ip: IndexPath) {
         (cell as? ZoomCell)?.setCurrent(false)
     }
 }
 
-private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
+private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoViewDelegate {
     private let sv = UIScrollView(), iv = UIImageView(), lpv = PHLivePhotoView()
     private let play = UIButton(type: .system)
     private let liveTag = UIButton(type:.system)
@@ -590,7 +626,8 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
     private let placement = StudioProfile.current["实况标记位置"]
     private var onPlay: (() -> Void)?
     private var assetID: String?
-    private var isCurrent = false
+    private var playback = LivePagePlayback()
+    private var preview:LivePagePreview?
     private var content: UIView { lpv.isHidden ? iv : lpv }
 
     override init(frame: CGRect) {
@@ -601,6 +638,7 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
         contentView.addSubview(sv)
         iv.contentMode = .scaleAspectFit; sv.addSubview(iv)
         lpv.contentMode = .scaleAspectFit; lpv.isHidden = true; sv.addSubview(lpv)
+        lpv.delegate = self
         let dt = UITapGestureRecognizer(target: self, action: #selector(dbl(_:))); dt.numberOfTapsRequired = 2
         sv.addGestureRecognizer(dt)
         play.setImage(UIImage(systemName: "play.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 64)), for: .normal)
@@ -632,12 +670,13 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
         }
         let y = placement == 3 ? max(top,area.maxY-AlbumNavBar.barHeight-64):top
         liveTag.frame = CGRect(x:x,y:y,width:w,height:44)
+        layoutPreview()
     }
 
     func show(_ e: DualEntry, current: Bool, onPlay: @escaping () -> Void) {
         resetLive()
         self.onPlay = onPlay
-        isCurrent = current
+        playback.select(current)
         sv.zoomScale = 1
         play.isHidden = !e.isVideo
         liveTag.isHidden = !e.isLive
@@ -659,7 +698,7 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
             }
             if e.isLive {
                 liveAsset = a
-                requestLive()
+                if current { requestLive() }
             }
         }
     }
@@ -667,7 +706,7 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
     override func prepareForReuse() {
         super.prepareForReuse()
         resetLive()
-        isCurrent = false; assetID = nil; onPlay = nil
+        assetID = nil; onPlay = nil
         lpv.stopPlayback(); lpv.livePhoto = nil; lpv.isHidden = true
         liveTag.isHidden = true
     }
@@ -689,6 +728,8 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
         liveTag.accessibilityValue = status
     }
     private func resetLive() {
+        playback = LivePagePlayback()
+        cancelPreview()
         liveGeneration += 1
         if let id = liveRequest { PHImageManager.default().cancelImageRequest(id) }
         liveRequest = nil; liveAsset = nil; updateTag()
@@ -709,26 +750,73 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate {
                 self.sv.setZoomScale(1,animated:false)
                 self.lpv.livePhoto = photo; self.lpv.isHidden = false; self.iv.isHidden = true
                 self.setNeedsLayout()
-                if self.isCurrent { self.lpv.startPlayback(with:.full) }
+                self.playLive()
             }
         }
     }
-    @objc private func tapLive() {
-        guard isCurrent,liveAsset != nil else { return }
-        guard lpv.livePhoto != nil else {
-            updateTag("载入中")
+    private func layoutPreview() {
+        guard let preview = preview,let photo = lpv.livePhoto,photo.size.width > 0,photo.size.height > 0 else { return }
+        preview.frame = AVMakeRect(aspectRatio:photo.size,insideRect:contentView.bounds)
+    }
+    private func cancelPreview() {
+        let old = preview
+        preview = nil
+        old?.cancel()
+    }
+    private func playLive(tapped:Bool = false) {
+        guard playback.current,liveAsset != nil else { return }
+        let choice = LivePreviewMode(rawValue:StudioProfile.current["实况翻页预览"]) ?? .second
+        let auto = UIAccessibility.isVideoAutoplayEnabled && !UIAccessibility.isReduceMotionEnabled && sv.zoomScale == 1
+        let photo = lpv.livePhoto
+        let action = playback.playback(ready:photo != nil,tapped:tapped,mode:choice,autoplay:auto)
+        guard let photo = photo else {
+            if tapped { updateTag("载入中") }
             requestLive()
             return
         }
-        lpv.stopPlayback()
-        lpv.startPlayback(with:.full)
+        guard let action = action else { return }
+        cancelPreview()
+        switch action {
+        case .off: break
+        case .full:
+            lpv.stopPlayback()
+            lpv.startPlayback(with:.full)
+        case .system:
+            lpv.startPlayback(with:.hint)
+        case .second,.secondAndHalf:
+            let overlay = LivePagePreview()
+            preview = overlay
+            contentView.insertSubview(overlay,aboveSubview:sv)
+            layoutPreview()
+            overlay.start(photo,mode:action) { [weak self,weak overlay] shown in
+                guard let self = self,let overlay = overlay,self.preview === overlay else { return }
+                self.preview = nil
+                if !shown,self.playback.current,self.window != nil,UIApplication.shared.applicationState == .active {
+                    self.lpv.startPlayback(with:.hint)
+                }
+            }
+        }
     }
 
-    /// 翻到这一页 = 自动播一次实况；翻走 = 停
-    func setCurrent(_ on: Bool) {
-        guard isCurrent != on else { return }
-        isCurrent = on
-        if on { if !lpv.isHidden { lpv.startPlayback(with: .full) } } else { lpv.stopPlayback() }
+    @objc private func tapLive() { playLive(tapped:true) }
+    func livePhotoView(_ livePhotoView:PHLivePhotoView,willBeginPlaybackWith playbackStyle:PHLivePhotoViewPlaybackStyle) {
+        // The built-in press gesture takes over even if the muted preview is still loading.
+        cancelPreview()
+    }
+    func scrollViewWillBeginZooming(_ scrollView:UIScrollView,with view:UIView?) { cancelPreview() }
+    func setCurrent(_ on:Bool) {
+        guard playback.current != on else { return }
+        playback.select(on)
+        if on { playLive() }
+        else {
+            cancelPreview()
+            lpv.stopPlayback()
+            if let id = liveRequest {
+                liveGeneration += 1; liveRequest = nil
+                PHImageManager.default().cancelImageRequest(id)
+                updateTag()
+            }
+        }
     }
 
     @objc private func tapPlay() { onPlay?() }

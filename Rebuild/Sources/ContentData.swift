@@ -8,7 +8,12 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.0.2", date: "2026-12-18", group: "new", items: [
+        UpdateEntry(version: "6.0.3", date: "2026-12-18", group: "new", items: [
+            UpdateItem(title: "实况翻页", body: "翻页停稳后默认静音预览拍照帧前后各半秒，继续滑动即停。轻点橙黄色实况标记或按住照片，仍可完整播放。"),
+            UpdateItem(title: "预览时长", body: "在「设置 → 拍摄工作室 → 快门与操作 → 实况翻页预览」选择居中 1 秒、居中 1.5 秒、系统短预览、完整播放或关闭。"),
+            UpdateItem(title: "兼容性", body: "缺少拍照时间标记时取视频中点，无法及时读取片段时使用系统短预览。预览不会更改原片。"),
+        ]),
+        UpdateEntry(version: "6.0.2", date: "2026-12-18", group: "old", items: [
             UpdateItem(title: "调色盘", body: "保留基础调色板、底色、质感、颗粒和重置，在面板右上角增加「高级」。新增调色独立叠加，可以单独清空。"),
             UpdateItem(title: "实况", body: "轻点全屏照片左上角的橙黄色实况图标或文字重播，保留按住播放和翻页自动播放。可在拍摄工作室选择标记位置。"),
             UpdateItem(title: "玻璃", body: "在系统材质之外提供 5.0 经典折射选项，默认仍优先使用系统效果。"),
