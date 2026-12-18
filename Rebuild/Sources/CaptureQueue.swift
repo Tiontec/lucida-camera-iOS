@@ -20,6 +20,7 @@ final class CaptureQueue {
         var still:Double?
         var tag:String?
         var photoID:String?
+        var planFile:String?
         func media(_ dir:URL)->URL { dir.appendingPathComponent("capture").appendingPathExtension(original.pathExtension) }
         func paired(_ dir:URL)->URL { dir.appendingPathComponent("paired.mov") }
     }
@@ -34,7 +35,7 @@ final class CaptureQueue {
         return 6
     }
     func save(_ file:URL,movie:Bool = false,pair:URL? = nil,duration:Double? = nil,still:Double? = nil,tag:String? = nil,photoID:String? = nil,completion:@escaping ResultBlock) {
-        let record = Record(original:file,movie:movie,duration:duration,still:still,tag:tag,photoID:photoID)
+        let record = Record(original:file,movie:movie,duration:duration,still:still,tag:tag,photoID:photoID,planFile:PlanWorks.active)
         let dir = root.appendingPathComponent(UUID().uuidString)
         var token = UIBackgroundTaskIdentifier.invalid
         func end() {
@@ -66,7 +67,10 @@ final class CaptureQueue {
     private func enqueue(_ dir:URL,_ info:Record,_ file:URL,_ pair:URL?,_ done:@escaping ResultBlock) {
         tasks.append {
             let finish:ResultBlock = { ok,msg,id in
-                if ok { try? FileManager.default.removeItem(at:dir) }
+                if ok {
+                    if let key = info.planFile,let asset = id { PlanWorks.record(key,asset) }
+                    try? FileManager.default.removeItem(at:dir)
+                }
                 done(ok,msg,id)
                 self.active = false; self.run()
             }

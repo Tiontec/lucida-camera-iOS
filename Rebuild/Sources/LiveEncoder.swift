@@ -26,6 +26,14 @@ final class LiveEncoder {
     private var holds: [UUID: CMTime] = [:]       // 每张还没收完的实况登记它要用到的最早时间点，库里不能清掉
     private var inCount = 0, outCount = 0, lastErr: OSStatus = 0
     /// 诊断：送进 / 吐出多少帧、最近一次错误码
+    var metrics:(String,Double) {
+        lock.lock(); defer { lock.unlock() }
+        guard let first = samples.first,let end = samples.last else { return ("正在建立缓存",0) }
+        let time = max(0.01,end.pts.seconds-first.pts.seconds+1/Double(fps))
+        let size = samples.reduce(0) { $0+CMSampleBufferGetTotalSampleSize($1.sb) }
+        let rate = Double(size)*8/time
+        return (String(format:"实况 %.1f fps · %.1f MB · %.1f Mbps",Double(samples.count)/time,Double(size)/1e6,rate/1e6),rate)
+    }
     var diag: String { lock.lock(); defer { lock.unlock() }; return "送入\(inCount) 输出\(outCount) 库存\(samples.count) 重启\(restarts) 错误\(lastErr)" }
     private var forceKey = true                    // 下一帧要求是关键帧（刚开始 / 画面中断过之后）
 
@@ -40,19 +48,21 @@ final class LiveEncoder {
 
     private static func makeSession(_ size: CGSize, fps: Int) -> VTCompressionSession? {
         var s: VTCompressionSession?
+        let cfg = StudioProfile.current
+        let hevc = cfg["实况编码"] == 1
         let st = VTCompressionSessionCreate(allocator: nil, width: Int32(size.width), height: Int32(size.height),
-                                            codecType: kCMVideoCodecType_H264, encoderSpecification: nil,
+                                            codecType: hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264, encoderSpecification: nil,
                                             imageBufferAttributes: nil, compressedDataAllocator: nil,
                                             outputCallback: nil, refcon: nil, compressionSessionOut: &s)
         guard st == noErr, let sess = s else { return nil }
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
+        VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_ProfileLevel, value: hevc ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
         // 码率跟着帧率走：以前固定「宽 × 高 × 8」比特 / 秒，和帧率无关——15 帧时每帧分到很多比特所以清楚，
         // 60 帧时每帧只剩四分之一，画面就糊了（长按实况看动态视频很模糊）。现在保证每个像素每帧约 0.45 比特，
         // 但不低于原来的数值（15 帧的画质不变）。
         let px = Double(size.width * size.height)
-        let bitrate = max(px * 8, px * Double(fps) * 0.45)
+        let bitrate = min(150_000_000,max(px*8,px*Double(fps)*0.45)*[1.0,0.6,1.35][cfg["实况画质"]])
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: Int(bitrate)))
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 0.5))
         VTSessionSetProperty(sess, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: fps))
@@ -118,7 +128,7 @@ final class LiveEncoder {
     /// 清掉用不着的旧样本：保留最近 2.2 秒（快门前 1.5 秒 + 往前找关键帧的余量），以及所有未收完的实况要用的部分；总是从关键帧处裁
     private func trimLocked() {
         guard let last = samples.last else { return }
-        var cutoff = CMTimeSubtract(last.pts, CMTime(seconds: 2.2, preferredTimescale: 600))
+        var cutoff = CMTimeSubtract(last.pts, CMTime(seconds: StudioProfile.current.before+0.7, preferredTimescale: 600))
         for h in holds.values where CMTimeCompare(h, cutoff) < 0 { cutoff = h }
         var k = -1
         for (i, s) in samples.enumerated() {

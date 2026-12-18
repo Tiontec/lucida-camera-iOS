@@ -7,12 +7,13 @@ struct ColorCopy {
     static let keys = ["风格","滤镜","浓度","颜色","色调","强度","质感","质感强度","颗粒","电影强度","锐化"]
     let values:[String:Double]
     let film:String
+    let studio:StudioProfile
     init(_ p:AlbumEditPlan) {
         values = Dictionary(uniqueKeysWithValues:Self.keys.map { ($0,p[$0]) })
-        film = p.film
+        film = p.film; studio = p.studio
     }
     func paste(_ p:inout AlbumEditPlan) {
-        p.values.merge(values) { _,v in v }; p.film = film
+        p.values.merge(values) { _,v in v }; p.film = film; p.studio = studio
         p.secondGrade = nil; p.secondValues = nil; p.inset = nil
     }
 }
@@ -69,7 +70,13 @@ final class MotionTrim:UIViewController {
         cancel.setTitle("取消",for:.normal)
         cancel.addAction(UIAction { [weak self] _ in self?.dismiss(animated:true) },for:.touchUpInside)
         save.setTitle("另存实况",for:.normal); save.addTarget(self,action:#selector(output),for:.touchUpInside)
-        let bar = UIStackView(arrangedSubviews:[cancel,UIView(),save])
+        let tools = UIButton(type:.system)
+        tools.setTitle("实况工具 ▾",for:.normal)
+        tools.showsMenuAsPrimaryAction = true
+        tools.menu = UIMenu(children:["上一帧","下一帧","循环预览","往返预览","保存封面照片","另存 0.5× 慢动作视频"].enumerated().map { index,name in
+            UIAction(title:name) { [weak self] _ in self?.tool(index) }
+        })
+        let bar = UIStackView(arrangedSubviews:[cancel,UIView(),tools,UIView(),save])
         stack.addArrangedSubview(bar)
         photo.contentMode = .scaleAspectFit
         photo.setContentCompressionResistancePriority(.defaultLow,for:.vertical)
@@ -96,7 +103,7 @@ final class MotionTrim:UIViewController {
         let gap = min(0.6,Float(asset.duration.seconds))
         if sender == end { end.value = max(end.value,start.value+gap) }
         start.value = min(start.value,end.value-gap)
-        cover.value = min(max(start.value,cover.value),max(start.value,end.value-0.05))
+        cover.value = min(max(start.value,cover.value),max(start.value,end.value-frameDuration))
         info.text = String(format:"%.2f – %.2f s    封面 %.2f s",start.value,end.value,cover.value)
         let time = CMTime(seconds:Double(cover.value),preferredTimescale:600)
         let source = asset
@@ -110,7 +117,24 @@ final class MotionTrim:UIViewController {
             DispatchQueue.main.async { if self?.generation == ticket { self?.photo.image = UIImage(cgImage:cg) } }
         }
     }
-    @objc private func output() {
+    private var frameDuration:Float {
+        let fps = asset.tracks(withMediaType:.video).first?.nominalFrameRate ?? 0
+        return 1/(fps > 0 ? fps : 30)
+    }
+    private func tool(_ index:Int) {
+        if index < 2 {
+            cover.value += index == 0 ? -frameDuration:frameDuration
+            changed(cover); return
+        }
+        if index < 4 {
+            let vc = MotionPreview()
+            vc.configure(asset,start.value,end.value,index == 3,mute.isOn)
+            present(vc,animated:true); return
+        }
+        saveMedia(mode:index)
+    }
+    @objc private func output() { saveMedia(mode:0) }
+    private func saveMedia(mode:Int) {
         let source = asset,from = Double(start.value),to = Double(end.value),poster = Double(cover.value),silent = mute.isOn
         view.isUserInteractionEnabled = false; isModalInPresentation = true
         save.setTitle("正在另存…",for:.normal)
@@ -129,6 +153,7 @@ final class MotionTrim:UIViewController {
                     let frame = try gen.copyCGImage(at:time(poster),actualTime:nil)
                     guard let data = UIImage(cgImage:frame).jpegData(compressionQuality:0.98) else { throw PlanError("无法生成封面") }
                     try data.write(to:still)
+                    if mode == 4 { try await MotionTools.save(still,false); return }
                     let mix = AVMutableComposition()
                     let range = CMTimeRange(start:time(from),end:CMTimeMinimum(source.duration,time(to)))
                     for track in source.tracks where track.mediaType == .video || (!silent && track.mediaType == .audio) {
@@ -137,11 +162,17 @@ final class MotionTrim:UIViewController {
                         try dest.insertTimeRange(overlap,of:track,at:CMTimeSubtract(overlap.start,range.start))
                         dest.preferredTransform = track.preferredTransform
                     }
+                    if mode == 5 {
+                        let full = CMTimeRange(start:.zero,duration:mix.duration)
+                        mix.scaleTimeRange(full,toDuration:CMTimeMultiply(full.duration,multiplier:2))
+                        try await MotionTools.export(mix); return
+                    }
                     guard let export = AVAssetExportSession(asset:mix,presetName:AVAssetExportPresetPassthrough) else { throw PlanError("无法裁剪视频") }
                     export.outputURL = clip; export.outputFileType = .mov
                     await export.export()
                     guard export.status == .completed else { throw PlanError(export.error?.localizedDescription ?? "无法裁剪") }
                 }.value
+                if mode != 0 { dismiss(animated:true); return }
                 let error:String? = await withCheckedContinuation { cont in
                     LivePhotoSaver.saveWithID(photo:still,video:clip,duration:to-from,still:poster-from) { ok,msg,id in
                         if ok { DualLibrary.add(id) }

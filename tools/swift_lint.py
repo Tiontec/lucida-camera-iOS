@@ -73,7 +73,7 @@ def members(src, start, end):
     for l in out:
         t = l.strip()
         t = re.sub(r'@\w+(\([^)]*\))?\s*', '', t)
-        t = re.sub(r'^(?:(?:public|internal|fileprivate|private|final|open|static|class|override|lazy|weak|unowned|mutating|nonmutating|convenience|required|dynamic)\s+)+', '', t)
+        t = re.sub(r'^(?:(?:public|internal|fileprivate|private|final|open|static|class|override|nonisolated|lazy|weak|unowned|mutating|nonmutating|convenience|required|dynamic)\s+)+', '', t)
         m = re.match(r'(var|let)\s+([A-Za-z_]\w*)', t)
         if m:
             res.append(('prop', m.group(2), ''))

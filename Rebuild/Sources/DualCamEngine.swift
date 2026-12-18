@@ -123,6 +123,9 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     var gradeBack: GradeState { DualSettings.shared.gradeBack }
     var gradeFront: GradeState { DualSettings.shared.gradeFront }
     var liveEnabled = false
+    let meter = CaptureMeter()
+    private var appended = false
+    private var sampleTarget = 0.0
 
     private let ci = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
     /// 照片专用上下文：4K 合成和写 JPEG / HEIF 不和取景、实况共用同一个上下文（否则连拍时实况编码会被拖慢）
@@ -476,7 +479,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         canvas = CGSize(width: (cw / 2).rounded() * 2, height: (ch / 2).rounded() * 2)
         let pk = min(1, 1080 / max(canvas.width, canvas.height))
         pvSize = CGSize(width: ((canvas.width * pk) / 2).rounded() * 2, height: ((canvas.height * pk) / 2).rounded() * 2)
-        let lk = min(1, 1920 / max(canvas.width, canvas.height))
+        let lk = min(1, CGFloat(StudioProfile.current.edge) / max(canvas.width, canvas.height))
         liveSize = CGSize(width: ((canvas.width * lk) / 2).rounded() * 2, height: ((canvas.height * lk) / 2).rounded() * 2)
         pvPool = makePool(pvSize); livePool = makePool(liveSize)
     }
@@ -819,11 +822,13 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         if wantPv { pvFrontSeq = fSeq }
         // 实况从采集帧独立取样，取景限帧不影响编码。
         var shown: CVPixelBuffer?
+        appended = false
         if wantRecord || isRecording { shown = recordFrame(pts) }
         if wantPv {
             if let s = shown { display(s, pts: pts) }
             else { shown = renderPreview(back: pb, front: f, pts: pts) }
         }
+        meter.tick(pts.seconds,expected:actualBackFps,drew:wantPv && shown != nil,wrote:appended,encoder:liveEnabled ? liveEnc:nil,estimate:Double(canvas.width*canvas.height)*Double(actualBackFps)*0.1)
         if !wantRecord && !isRecording { collectLive(from:pb,front:f,pts:pts) }
     }
 
@@ -1018,13 +1023,13 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         let image = out.cropped(to: CGRect(origin: .zero, size: size))
         if raw { return image }
-        return Cinema.process(image,name:Cinema.choice,amount:Cinema.amount,sharpen:Cinema.sharp)
+        return StudioColor.process(Cinema.process(image,name:Cinema.choice,amount:Cinema.amount,sharpen:Cinema.sharp),StudioProfile.current)
     }
 
     private var recipe: CaptureRecipe? {
         let main = layout.backIsMain ? gradeBack : gradeFront
         let second = layout.backIsMain ? gradeFront : gradeBack
-        if main.isNeutral && (!dual || second.isNeutral) && Cinema.choice == Cinema.stock[0] && !Cinema.sharp { return nil }
+        if StudioProfile.current.look.values.isEmpty && main.isNeutral && (!dual || second.isNeutral) && Cinema.choice == Cinema.stock[0] && !Cinema.sharp { return nil }
         var snap = CaptureRecipe(main,secondary:dual ? second : nil)
         if dual {
             let r = layout.rects(canvas.width,canvas.height).second
@@ -1077,24 +1082,28 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    func takeNight(to url: URL, completion: @escaping (Int, String?) -> Void) {
+    func takeNight(to url: URL, strategy:Int = 0,heif:Bool = false, completion: @escaping (Int, String?) -> Void) {
         photoQueue.async {
-            let fusion = NightFusion()
+            let fusion = NightFusion(daytime:strategy > 0)
+            let limit = strategy == 0 ? 6 : (strategy == 3 ? 8:4)
+            let dim = self.backDevice.map { $0.iso > 480 } ?? false
+            let target = CaptureQueue.capacity < 3 ? 2 : (dim ? limit:min(5,limit))
             var previous: CVPixelBuffer?
-            for _ in 0..<8 {
+            for _ in 0..<(target+2) {
                 autoreleasepool {
                     self.lock.lock(); let b = self.lastBack, f = self.lastFront; self.lock.unlock()
                     guard let back = b, back !== previous else { return }
                     previous = back
                     fusion.append(self.compose(back:back,front:f,size:self.canvas,raw:true))
                 }
-                if fusion.count >= 6 { break }
+                if fusion.count >= target { break }
                 Thread.sleep(forTimeInterval: 0.075)
             }
             do {
                 let original = try fusion.result(), snap = self.recipe
-                let result = snap.map { $0.plan.render(original,grade:$0.plan.grade()) } ?? original
-                try OriginalVault.savePhoto(url,master:original,processed:result,recipe:snap,heif:false,id:nil,ci:self.ciPhoto)
+                let result = snap.map { $0.plan.render(original,grade:$0.plan.grade(),still:true) } ?? original
+                try OriginalVault.savePhoto(url,master:original,processed:result,recipe:snap,heif:heif,id:nil,ci:self.ciPhoto)
+                LensInfo.record(self.layout.backIsMain ? self.backDevice:self.frontDevice,to:url)
                 completion(fusion.count,nil)
             }
             catch { completion(0, error.localizedDescription) }
@@ -1112,11 +1121,14 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         guard let back = b else { completion(false, "还没有画面", false); return }
         photoQueue.async {
             autoreleasepool {
-            let img = self.compose(back: back, front: f, size: self.canvas)
+            let p = StudioProfile.current
+            let plain = p["照片策略"] == 1 && contentID == nil
             do {
-                let snap = self.recipe
+                let snap = plain ? nil : self.recipe
+                let img = self.compose(back:back,front:f,size:self.canvas,raw:plain)
                 let master = snap == nil ? img : self.compose(back:back,front:f,size:self.canvas,raw:true)
-                try OriginalVault.savePhoto(url,master:master,processed:img,recipe:snap,heif:heif,id:contentID,ci:self.ciPhoto)
+                let final = snap != nil && [2,4].contains(p["区域"]) && contentID == nil ? snap!.plan.render(master,grade:snap!.plan.grade(),still:true) : img
+                try OriginalVault.savePhoto(url,master:master,processed:final,recipe:snap,heif:heif,id:contentID,ci:self.ciPhoto)
                 LensInfo.record(self.layout.backIsMain ? self.backDevice : self.frontDevice,to:url)
                 completion(true, nil, contentID != nil)
             } catch { completion(false, error.localizedDescription, false) }
@@ -1189,13 +1201,14 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let dst = out else { return nil }
         let img = compose(back:back,front:f,size:canvas,raw:movieRecipe != nil)
         ci.render(img, to: dst, bounds: CGRect(origin: .zero, size: canvas), colorSpace: rgb)
-        if !ad.append(dst, withPresentationTime: pts) { failMsg = writer?.error?.localizedDescription }
+        appended = ad.append(dst,withPresentationTime:pts)
+        if !appended { failMsg = writer?.error?.localizedDescription }
         return movieRecipe == nil ? dst : nil
     }
 
     private func appendAudio(_ sb: CMSampleBuffer) {
         // 实况：把麦克风声音也留一份（实况打开时才留；放到数据线程上，和视频样本保持同一个顺序）
-        if liveEnabled { dataQueue.async { [weak self] in self?.liveEnc?.appendAudio(sb) } }
+        if liveEnabled && StudioProfile.current["实况音频"] == 0 { dataQueue.async { [weak self] in self?.liveEnc?.appendAudio(sb) } }
         guard isRecording, started, let ai = aIn, ai.isReadyForMoreMediaData else { return }
         if CMSampleBufferGetPresentationTimeStamp(sb) < startPTS { return }
         ai.append(sb)
@@ -1240,11 +1253,13 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         guard liveEnabled || !liveJobs.isEmpty, !isRecording, let pool = livePool else { return }
         pvFrameN += 1
         if liveEnc == nil || (pvFrameN % 90 == 1 && liveJobs.isEmpty) {
-            cachedLiveFps = min(max(1,actualBackFps),dual ? 60 : max(15,min(60,DualSettings.shared.sLiveFps)))
+            let requested = StudioProfile.current.fps
+            cachedLiveFps = min(max(1,actualBackFps),requested > 0 ? requested : (dual ? 60 : max(15,min(60,DualSettings.shared.sLiveFps))))
         }
-        let capFps = Double(max(1,actualBackFps))
-        let step = max(1, Int((capFps / Double(cachedLiveFps)).rounded()))
-        if pvFrameN % step != 0 { return }
+        let now = pts.seconds
+        if abs(sampleTarget-now) > 0.5 { sampleTarget = now }
+        if now+0.002 < sampleTarget { return }
+        sampleTarget = max(now,sampleTarget+1/Double(cachedLiveFps))
         if liveEnc == nil || liveEnc!.size != liveSize || liveEnc!.fps != cachedLiveFps { liveEnc = LiveEncoder(size: liveSize, fps: cachedLiveFps) }   // 帧率变了：码率要跟着变，重建（正在等的实况仍用旧的，不受影响）
         guard let enc = liveEnc else { return }
         // 画面断过（录像期间 / 刚把实况打开）：旧样本接不上新画面，清掉重来
@@ -1312,11 +1327,25 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// 按下快门：登记一个窗口（快门前 1.5 秒 → 总长 totalSeconds），到点后自动合成 MOV。可以连续按任意多次。
     /// done(MOV 文件, 静帧所在秒数, 错误)
+    func rewind(_ done:@escaping (URL?,String?)->Void) {
+        dataQueue.async {
+            guard self.liveEnabled,let enc = self.liveEnc,self.liveLastPTS.isValid else { DispatchQueue.main.async { done(nil,"请先打开实况缓存") }; return }
+            let end = self.liveLastPTS
+            let start = CMTimeSubtract(end,CMTime(seconds:StudioProfile.current.before,preferredTimescale:600))
+            let clip = enc.clip(from:start,until:end)
+            let audio = enc.audioClip(from:clip.first?.pts ?? start,until:end)
+            self.liveWriteQ.async {
+                let file = AlbumMedia.temp("mov")
+                let error = clip.count < 2 ? "缓存不足，请稍后再试" : LiveEncoder.writeMOV(clip,audio:audio,fps:enc.fps,to:file)
+                DispatchQueue.main.async { done(error == nil ? file:nil,error) }
+            }
+        }
+    }
     func captureLive(totalSeconds: Double, contentID: String? = nil, done: @escaping (URL?, Double, Double, String?, Bool) -> Void) {
         dataQueue.async {
             guard let enc = self.liveEnc, self.liveLastPTS.isValid else { done(nil, 0, 0, "实况缓存还没准备好，请稍等一下再拍", false); return }
             let shutter = self.liveLastPTS
-            let start = CMTimeSubtract(shutter, CMTime(seconds: 1.5, preferredTimescale: 600))
+            let start = CMTimeSubtract(shutter, CMTime(seconds: StudioProfile.current.before, preferredTimescale: 600))
             let total = max(1.0, totalSeconds)
             let end = CMTimeAdd(start, CMTime(seconds: total, preferredTimescale: 600))
             let id = UUID()

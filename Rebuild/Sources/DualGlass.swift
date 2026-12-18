@@ -13,7 +13,7 @@ var dualYellow: UIColor {
 
 // MARK: - 玻璃样式（设置 → 界面风格）
 
-/// frosted = 毛玻璃；liquid = 液态玻璃（iOS 26 及以上用系统原生 UIGlassEffect，低版本用自绘折射）
+/// frosted = 毛玻璃；liquid = 液态玻璃（iOS 26 及以上用系统原生 UIGlassEffect，低版本用系统毛玻璃）
 enum DualGlassStyle { case frosted, liquid }
 var dualGlassStyle: DualGlassStyle { DualSettings.shared.glassStyle == "frosted" ? .frosted : .liquid }
 
@@ -30,15 +30,7 @@ func dualUsesNativeGlass(_ glass: Bool) -> Bool { glass && dualGlassStyle == .li
 
 /// 系统玻璃效果（iOS 26 UIGlassEffect），拿不到时退回毛玻璃
 func dualGlassEffect(interactive: Bool = false, tint: UIColor? = nil) -> UIVisualEffect {
-    #if compiler(>=6.2)
-    if #available(iOS 26.0, *), dualGlassStyle == .liquid {
-        let e = UIGlassEffect()
-        e.isInteractive = interactive
-        if let t = tint { e.tintColor = t }
-        return e
-    }
-    #endif
-    return UIBlurEffect(style: .systemThinMaterialDark)
+    return StudioProfile.current.material(liquid:dualGlassStyle == .liquid,interactive:interactive,tint:tint)
 }
 
 /// 给任意视图垫一层玻璃（或平面）背景。
@@ -75,21 +67,15 @@ final class DualBackdrop: UIVisualEffectView {
             mode = .flat; effect = nil; backgroundColor = tint ?? UIColor(white: 0.10, alpha: 0.96); rim.isHidden = true
             GlassRefractHub.shared.unregister(self); setNeedsLayout(); return
         }
-        if !glass {
+        if !glass || UIAccessibility.isReduceTransparencyEnabled {
             mode = .flat; effect = nil; backgroundColor = flat; rim.isHidden = true
             GlassRefractHub.shared.unregister(self)
         } else if dualGlassStyle == .liquid && dualNativeGlassAvailable {
             mode = .native; effect = dualGlassEffect(interactive: interactive, tint: tint); backgroundColor = nil; rim.isHidden = true
             GlassRefractHub.shared.unregister(self)
-        } else if dualGlassStyle == .liquid {
-            mode = .refract
-            effect = UIBlurEffect(style: .systemUltraThinMaterialDark)     // 还没拿到取景画面（或控件太大）时的底
-            backgroundColor = tint ?? UIColor(white: 1, alpha: 0.05)
-            rim.isHidden = false
-            if window != nil { GlassRefractHub.shared.register(self) }
         } else {
             mode = .frosted
-            effect = UIBlurEffect(style: .systemThinMaterialDark)
+            effect = StudioProfile.current.material(liquid:false)
             backgroundColor = tint ?? UIColor(white: 1, alpha: 0.05)
             rim.isHidden = false
             GlassRefractHub.shared.unregister(self)

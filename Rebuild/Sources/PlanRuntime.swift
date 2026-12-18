@@ -15,6 +15,7 @@ struct PlanRuntime {
         if skin == nil && plan.skinHash != nil { lines.append("未找到配套皮肤，将使用内置皮肤。") }
         if lut == nil && plan.lutHash != nil { lines.append("未找到配套 LUT，将使用原画面。") }
         if plan.settings["dualOn"] == "1" && !DualCamEngine.isSupported { lines.append("设备不支持双摄，将改用单摄。") }
+        if let profile = plan.studio,StudioLimits.issue(profile) != nil { lines.append("当前设备或镜头未确认此实况规格，可能恢复兼容设置。") }
         if plan.pro != nil { lines.append("会同时替换专业模式中保存的预设。") }
         return lines
     }
@@ -47,7 +48,7 @@ struct PlanRuntime {
         let film = Cinema.choice
         let lut = Cinema.files.contains(film) ? film : nil
         let skin = SkinLibrary.current
-        let plan = PersonalPlan(name:try PersonalPlan.checkedName(name),settings:values,
+        let plan = PersonalPlan(name:try PersonalPlan.checkedName(name),studio:StudioProfile.snapshot(),settings:values,
             rear:color(camera.gradeBack),front:color(camera.gradeFront),filter:FilterStore.current.sid,
             film:Cinema.stock.contains(film) ? film : Cinema.stock[0],
             filmAmount:Cinema.amount,sharpen:Cinema.sharp,stabilization:Cinema.stabilizer,
@@ -63,6 +64,12 @@ struct PlanRuntime {
         for (id,value) in plan.settings { SettingsStore.set(id,value) }
         let st = DualSettings.shared
         if !DualCamEngine.isSupported { st.dualOn = false }
+        if var profile = plan.studio {
+            if StudioLimits.issue(profile) != nil {
+                for key in StudioProfile.sections[3].1 { profile[key] = 0 }
+            }
+            profile.restorePositions(); StudioProfile.current = profile
+        }
         st.panelOrder = plan.tools; PresetOrder.sids = plan.styles
         st.gradeBack.restorePlan(plan.rear); st.gradeFront.restorePlan(plan.front)
         FilterStore.select(FilterStore.items.firstIndex { $0.sid == plan.filter } ?? 0)

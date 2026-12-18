@@ -2,6 +2,7 @@ import UIKit
 import AVFoundation
 import CoreMotion
 import simd
+import os
 
 /// 360° 全景拍摄。首张确定起点，之后可以随时点快门，自动模式还会在对准并稳定后拍摄。
 /// 拍满后自动拼接，也可手动完成。每组照片使用同一镜头、曝光和白平衡。
@@ -13,9 +14,9 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     var onFinished: ((PanoMeta, String?) -> Void)?
 
     private static let speedDegS = 5.0, steadyMs = 550.0
-    private static let keepLong = 1280                      // 保存 / 拼接用的照片长边像素
+    private static var keepLong:Int { [1280,2048,2560,3072][StudioProfile.current["拼接上限"]] }                      // 保存 / 拼接用的照片长边像素
 
-    private struct ShotData { var jpg: Data; var w: Int; var h: Int; var R: [Float]; var target: Int?; var name = UUID().uuidString+".jpg" }
+    private struct ShotData { var jpg: Data; var w: Int; var h: Int; var R: [Float]; var target: Int?; var name = UUID().uuidString+".jpg"; var soft = false }
     struct Frame:Codable { var name:String; var r:[Float]; var target:Int? }
     struct Draft:Codable {
         var method:Int, lens:Int, fov:Double, lon:Double
@@ -108,7 +109,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         for item in items {
             guard let name = item["file"] as? String,let bytes = all.first(where:{$0.0 == name})?.1,
                   let r = item["R"] as? [NSNumber],r.count == 9,r.allSatisfy({abs($0.doubleValue) <= 1.01}),
-                  let size = PanoStore.bounds(bytes),max(size.0,size.1) <= 1280 else { throw error }
+                  let size = PanoStore.bounds(bytes),max(size.0,size.1) <= 3072 else { throw error }
             let rot = r.map { $0.floatValue }
             let i = (item["target"] as? Int) ?? guide.manualTarget(rot)
             guard i == nil || guide.captured.indices.contains(i!) else { throw error }
@@ -132,7 +133,21 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         let box = UIAlertController(title:"对准第一张的中心",message:"回到原拍摄点，保持手机竖直，对准下图后继续。原全景会保留。\n\n\n\n\n\n\n\n",preferredStyle:.alert)
         let iv = UIImageView(frame:CGRect(x:70,y:100,width:130,height:114))
         iv.contentMode = .scaleAspectFit
-        if let cg = PanoStore.decode(first.jpg,maxW:220) { iv.image = UIImage(cgImage:cg) }
+        if let cg = PanoStore.decode(first.jpg,maxW:220) {
+            iv.image = UIImage(cgImage:cg)
+            tracker.match { [weak box] frame in
+                let delta = ImageGuide.shift(cg,frame)
+                DispatchQueue.main.async {
+                    var hint = "纹理不足，请手动对齐"
+                    if let d = delta {
+                        if hypot(d.x,d.y) < 0.035 { hint = "首帧已基本对齐" }
+                        else if abs(d.x)>abs(d.y) { hint = d.x > 0 ? "向右微调 →" : "← 向左微调" }
+                        else { hint = d.y > 0 ? "↑ 向上微调" : "↓ 向下微调" }
+                    }
+                    box?.message = hint+"\n对准原图后确认，原全景会保留。\n\n\n\n\n\n\n\n"
+                }
+            }
+        }
         box.view.addSubview(iv)
         box.addAction(UIAlertAction(title:"已对准",style:.default) { _ in
             guard self.haveR else { self.alignResume(); return }
@@ -140,6 +155,8 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             let shift = atan2(Double(-r[2]),Double(r[8])) - atan2(Double(-first.R[2]),Double(first.R[8]))
             self.lon0 += shift
             for i in self.shots.indices { self.shots[i].R = PanoStitcher.rotateYaw(self.shots[i].R,shift) }
+            self.tracker.match(nil)
+            if self.plan != .frames { self.tracker.output.setSampleBufferDelegate(nil,queue:nil) }
             self.restoring = false; self.started = true; self.setLocks(true); self.rebuildGuide()
             self.notice("红色为缺口 · 点小图选帧重拍")
         })
@@ -162,7 +179,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         scroll.addSubview(map)
         let label = UILabel(frame:CGRect(x:16,y:map.frame.maxY,width:width,height:66))
         label.textColor = .white; label.numberOfLines = 2; label.font = .systemFont(ofSize:14)
-        label.text = "红色为缺口，返回取景后对准补拍。\\n点击缩略图可移除并重新拍摄该帧。".replacingOccurrences(of:"\\n",with:"\n")
+        label.text = "红色为缺口，返回取景后对准补拍。\\n点击缩略图可微调方向或移除重拍。".replacingOccurrences(of:"\\n",with:"\n")
         scroll.addSubview(label)
         let w = width/5
         for (i,s) in shots.enumerated() {
@@ -172,8 +189,21 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             b.imageView?.contentMode = .scaleAspectFill; b.clipsToBounds = true
             b.addAction(UIAction { [weak vc,weak self] _ in
                 guard let self = self,let vc = vc else { return }
-                let alert = UIAlertController(title:"移除第 \(i+1) 张并重拍？",message:"返回取景后可重新对准目标。",preferredStyle:.alert)
+                let alert = UIAlertController(title:"调整第 \(i+1) 张",message:"返回取景后可重新对准目标。",preferredStyle:.alert)
                 alert.addAction(UIAlertAction(title:"取消",style:.cancel))
+                for (label,direction,tilt) in [("向左 1°",-1,0),("向右 1°",1,0),("向上 1°",0,1),("向下 1°",0,-1)] {
+                    alert.addAction(UIAlertAction(title:label,style:.default) { _ in
+                        vc.dismiss(animated:true) {
+                            var r = PanoStitcher.rotateYaw(s.R,Double(direction) * .pi/180)
+                            let a = Float(tilt) * .pi/180
+                            for row in 0..<3 {
+                                let j = row*3+1,y = r[j],z = r[j+1]
+                                r[j] = y*cosf(a)+z*sinf(a); r[j+1] = z*cosf(a)-y*sinf(a)
+                            }
+                            self.shots[i].R = r; self.automatic = false; self.rebuildGuide()
+                        }
+                    })
+                }
                 alert.addAction(UIAlertAction(title:"移除",style:.destructive) { _ in
                     vc.dismiss(animated:true) {
                         self.shots.remove(at:i); self.automatic = false
@@ -665,7 +695,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             return
         }
         session.addOutput(photoOutput)
-        if plan == .frames { tracker.attach(to:session) }
+        if plan == .frames || restoring { tracker.attach(to:session) }
         session.commitConfiguration()
         device = dev; input = inp
         if !restoring { readFieldOfView(dev) }
@@ -885,6 +915,17 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             notice("这一张没拍成，请重试")
             return
         }
+        if s.soft && presentedViewController == nil {
+            automatic = false; capturing = true
+            let alert = UIAlertController(title:"这张细节较少",message:"可能有抖动，或画面本身缺少纹理。",preferredStyle:.alert)
+            alert.addAction(UIAlertAction(title:"保留",style:.default) { _ in
+                var kept = s; kept.soft = false; self.completeShot(kept)
+            })
+            alert.addAction(UIAlertAction(title:"重拍",style:.cancel) { _ in
+                self.capturing = false; if self.shots.isEmpty { self.resetSequence() }; self.refreshUi()
+            })
+            present(alert,animated:true); return
+        }
         undoneTarget = nil
         shots.append(s); persist()
         if plan != .circles { space.freeze(s.jpg,s.R,s.target) }
@@ -900,7 +941,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         guard let cg = PanoStore.decode(d, maxW: keepLong) else { return nil }
         let img = UIImage(cgImage: cg)
         guard let jpg = img.jpegData(compressionQuality: 0.9) else { return nil }
-        return ShotData(jpg: jpg, w: cg.width, h: cg.height, R: R, target: target)
+        return ShotData(jpg: jpg, w: cg.width, h: cg.height, R: R, target: target,soft:StudioProfile.current["模糊提示"] == 0 && ImageGuide.sharpness(cg) < 3.2)
     }
 
     private func resetSequence() {
@@ -971,7 +1012,15 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         present(a, animated: true)
         let list = shots, fov = fovLong, fovOk = fovKnown, lon = lon0
         let kinds = guide.targets.map { $0.band }
-        let outW = ProcessInfo.processInfo.physicalMemory >= 3_500_000_000 ? 6144 : 4096
+        let auto = ProcessInfo.processInfo.physicalMemory >= 3_500_000_000 ? 6144 : 4096
+        let limit = [auto,8192,12288,16384][StudioProfile.current["拼接上限"]]
+        let room = Double(os_proc_available_memory())
+        let outputLimit = room > 3.4e9 ? 16384 : (room > 2.2e9 ? 12288 : (room > 1.25e9 ? 8192 : (room > 7.5e8 ? 6144:4096)))
+        let budget = min(limit > 6144 ? 850e6:201_326_592,room*0.23)
+        let side = min(Double(list.map { max($0.w,$0.h) }.min() ?? 1280),sqrt(budget/(4*Double(max(1,list.count)))))
+        let detailLimit = Int(side * .pi / tan(max(10,fov) * .pi/360))
+        let outW = [16384,12288,8192,6144,4096,3072,2048].first { $0 <= min(limit,outputLimit,max(4096,detailLimit)) } ?? 2048
+        a.message = "输出 \(outW) × \(outW/2) · 根据原片细节与内存调整"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.runStitch(list, kinds, fov, fovOk, lon, outW) }
     }
 
@@ -985,11 +1034,11 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             var input: [PanoShot] = []
             var zenith: PanoShot? = nil, nadir: PanoShot? = nil
             // 长焦可能有数百张。只限制拼接时的 RGBA 工作图，.sphere 内仍保留原始 JPEG。
-            let memoryBudgetBytes: Double = 201_326_592 // 192 MiB
+            let memoryBudgetBytes = min(outW > 6144 ? 850e6:201_326_592,Double(os_proc_available_memory())*0.23)
             let photoCount = max(list.count, 1)
             let bytesPerPixelAcrossPhotos = 4.0 * Double(photoCount)
             let maxDecodeSide = Int(sqrt(memoryBudgetBytes / bytesPerPixelAcrossPhotos))
-            let decodeLong = min(PanoCaptureViewController.keepLong, maxDecodeSide)
+            let decodeLong = min(3072, maxDecodeSide)
             for (i, sd) in list.enumerated() {
                 if cancelStitch { throw PanoStitchCancelled() }
                 if i % 8 == 0 { setProgress(0.1 * Float(i) / Float(list.count), "读取照片…") }
@@ -1008,7 +1057,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
             var p = PanoParsed()
             p.name = PanoStore.defName(); p.source = "camera"; p.ext = "jpg"; p.w = res.w; p.h = res.h
             p.pano = pano; p.thumb = try PanoStore.makeThumb(pano); p.created = Int64(Date().timeIntervalSince1970 * 1000); p.coverage = res.coverage
-            // 保存拼接信息和原始照片（长边 1280），以后能重新拼接 / 排查问题
+            // 保存拼接信息和原始照片（使用选定的长边上限），以后能重新拼接 / 排查问题
             let st: [String: Any] = ["method": plan == .frames ? "visual-grid" : "gyro", "platform": "ios", "fovLong": (fov * 100).rounded() / 100, "fovKnown": fovOk,
                                      "outW": res.w, "steps": guide.horizontalCount, "rings": guide.ringCount, "targets": kinds.count,
                                      "zenith": zenith != nil, "nadir": nadir != nil, "lens": lens,

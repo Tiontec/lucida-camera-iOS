@@ -37,6 +37,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     var onImport: (() -> Void)?
     var onClose: (() -> Void)?
 
+    var portfolio:Set<String>?
     private var knownIDs = Set<String>()
     private let originReader = OriginReader()
     private var entries: [DualEntry] = []               // 新 → 旧
@@ -132,6 +133,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         libraryMode = PhotoSaver.canRead
         if libraryMode { entries = DualLibrary.fetch().map { DualEntry.asset($0) } }
         else { entries = items.reversed().map { DualEntry.file($0) } }
+        if let ids = portfolio { entries = entries.filter { ids.contains($0.id) } }
         if let test = filtering { entries = entries.filter(test) }
         let alive = Set(entries.map { $0.id })
         picked = picked.filter { alive.contains($0) }
@@ -260,6 +262,16 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     @objc private func selectionActions() {
         let selected = entries.filter { picked.contains($0.id) }
         let menu = UIAlertController(title:"已选择 \(selected.count) 项",message:nil,preferredStyle:.actionSheet)
+        if selected.count > 1, selected.allSatisfy({ $0.isLive }) {
+            menu.addAction(UIAlertAction(title:"按时间合并实况为视频",style:.default) { _ in
+                self.view.isUserInteractionEnabled = false; self.titleLabel.text = "正在合并…"
+                Task {
+                    defer { self.view.isUserInteractionEnabled = true; self.toggleSelect() }
+                    do { try await MotionTools.join(selected); self.panoAlert("已另存视频","原实况已保留。") }
+                    catch { self.panoAlert("合并失败",error.localizedDescription) }
+                }
+            })
+        }
         if selected.count == 1,let entry = selected.first {
             menu.addAction(UIAlertAction(title:"提取调色配方",style:.default) { _ in
                 Task {

@@ -137,6 +137,7 @@ final class PanoStore {
         let keep = listLocked().filter { $0.id != id }
         try? FileManager.default.removeItem(at: sphereURL(id))
         try? FileManager.default.removeItem(at: thumbURL(id))
+        try? FileManager.default.removeItem(at:TourPoint.url(id))
         try saveIndexLocked(keep)
     }
 

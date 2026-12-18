@@ -6,10 +6,12 @@ struct CaptureRecipe: Codable {
     let values: [String:Double]
     var secondary: [String:Double]?
     let film: String
+    var studio:StudioProfile?
     var still: Double?
     var inset: [CGFloat]?
     var plan: AlbumEditPlan {
         var p = AlbumEditPlan(); p.values = values; p.film = film
+        if let s = studio,s.valid { p.studio = s.look }
         if let box = inset,box.count == 5,box.allSatisfy({ $0.isFinite && (0...1).contains($0) }),
            let values = secondary,let filter = values["滤镜"], (0..<Double(FilterStore.items.count)).contains(filter) {
             var second = AlbumEditPlan(); second.values = values
@@ -26,10 +28,10 @@ struct CaptureRecipe: Codable {
                     "质感":Double(s.tex),"质感强度":s.tv*100,"颗粒":s.gr*100,
                     "滤镜":Double(FilterStore.selected),"浓度":100,"电影强度":Cinema.amount,"锐化":Cinema.sharp ? 1 : 0]
         }
-        values = record(main); secondary = other.map(record); film = Cinema.choice
+        studio = StudioProfile.current.look; values = record(main); secondary = other.map(record); film = Cinema.choice
     }
     init(edit:AlbumEditPlan,still:Double? = nil) {
-        values = edit.values; film = edit.film; self.still = still
+        studio = edit.studio; values = edit.values; film = edit.film; self.still = still
         secondary = edit.secondValues; inset = edit.inset
     }
 }

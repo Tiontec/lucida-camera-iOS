@@ -105,6 +105,11 @@ final class FrameTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     private var last: CGImage?
     private var time: Double = 0
     var moved: ((Double,Double)->Void)?
+    private var matching:((CGImage)->Void)?
+    private var sampled = -Double.infinity
+    func match(_ block:((CGImage)->Void)?) {
+        queue.async { self.matching = block }
+    }
     func attach(to session:AVCaptureSession) {
         output.alwaysDiscardsLateVideoFrames = true
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA]
@@ -120,6 +125,8 @@ final class FrameTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         let k = 256/image.extent.height
         let small = image.transformed(by:CGAffineTransform(scaleX:k,y:k))
         guard let frame = context.createCGImage(small,from:small.extent) else { return }
+        if let check = matching,t-sampled > 0.45 { sampled = t; check(frame) }
+        guard moved != nil else { time = t+0.25; return }
         defer { last = frame; time = t }
         guard let old = last,t-time < 0.45 else { return }
         let reg = VNTranslationalImageRegistrationRequest(targetedCGImage:frame,options:[:])

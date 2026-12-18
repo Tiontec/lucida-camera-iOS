@@ -16,11 +16,11 @@ final class SettingsContext {
     func push(_ kind: SettingsPageKind) {
         guard let nav = nav else { return }
         let to = SettingsPageViewController(ctx: self, kind: kind)
-        if case .page(let a) = kind, a == "log" || a == "about", SettingsWave.otherOn, #available(iOS 17.0, *) {
+        if !StudioProfile.current.reduced,case .page(let a) = kind, a == "log" || a == "about", SettingsWave.otherOn, #available(iOS 17.0, *) {
             SettingsWaveNav.forward(nav: nav, to: to, cacheKey: a == "about" ? SettingsWaveNav.aboutCacheKey : nil)   // 设置 → 故障报告 / 关于：播前进波浪
             return
         }
-        nav.pushViewController(to, animated: true)
+        nav.pushViewController(to, animated: !StudioProfile.current.reduced)
     }
 }
 
@@ -246,6 +246,17 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
             }
             self.present(UINavigationController(rootViewController:manager),animated:true)
         }
+        let studioRow = SettingsRowView(title:"拍摄工作室",sub:"快门与玻璃 · 实况 · HSL 与曲线 · 全景",accessory:chevron())
+        studioRow.onTap = { [weak self] in
+            guard let self = self else { return }
+            self.studio(image:PlanTools.preview?()) { p in
+                let old = StudioProfile.current
+                StudioProfile.current = p
+                self.ctx.changed(StudioProfile.sections[3].1.contains { p[$0] != old[$0] })
+                self.ctx.refreshAll()
+            }
+        }
+        card.addRow(studioRow)
         card.addRow(plans); stack.addArrangedSubview(card); spaceAfterLast(20)
         for s in SettingsRegistry.sections {
             // 章节标题 + 标题下的分割线，一章一块

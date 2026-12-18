@@ -95,7 +95,7 @@ final class FunctionsViewController: UIViewController {
         sheet.addSubview(editBtn)
 
         sheet.addSubview(content)
-        for it in PanelRegistry.ordered() {
+        for it in PanelRegistry.ordered() where !(StudioProfile.current.hiddenTools ?? []).contains(it.id) {
             let t = PanelTile(item: it, glass: st.glass)
             if it.action == .toggleDual { t.active = dualOn }
             if it.action == .cycleFlash { t.active = flashMode != 0 }

@@ -9,6 +9,7 @@ struct AlbumStroke {
 }
 
 struct AlbumEditPlan {
+    var studio = StudioProfile()
     var film = Cinema.stock[0]
     var secondGrade:GradeState?
     var secondValues:[String:Double]?
@@ -62,7 +63,7 @@ struct AlbumEditPlan {
         return state
     }
 
-    func render(_ source: CIImage, grade: GradeState) -> CIImage {
+    func render(_ source: CIImage, grade: GradeState, still:Bool = false) -> CIImage {
         var img = source
         let rect = source.extent
         func apply(_ name: String, _ params: [String: Any]) {
@@ -99,6 +100,7 @@ struct AlbumEditPlan {
         if film != Cinema.stock[0] || self["锐化"] > 0 {
             img = Cinema.process(img,name:film,amount:self["电影强度"],sharpen:self["锐化"] > 0)
         }
+        img = StudioColor.process(img,studio,still:still,date:date)
         if self["翻转"] > 0 { img = img.oriented(.upMirrored) }
         for _ in 0..<Int(self["旋转"]) { img = img.oriented(.right) }
         if self["拉直"] != 0 { img = img.applyingFilter("CIStraightenFilter", parameters: ["inputAngle": self["拉直"] * Double.pi / 180]) }

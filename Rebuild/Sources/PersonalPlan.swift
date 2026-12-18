@@ -53,6 +53,7 @@ struct PersonalPlan: Codable, Equatable {
     var version = 1
     var name:String
     var category:String?
+    var studio:StudioProfile?
     var settings:[String:String]
     let rear:Color, front:Color
     let filter:String, film:String, filmAmount:Double, sharpen:Bool, stabilization:Int
@@ -105,6 +106,10 @@ struct PersonalPlan: Codable, Equatable {
     func validate(_ catalog:Catalog) throws {
         guard format == "lucida-ios-plan",version == 1 else { throw PlanError("请选择澄影导出的 JSON 方案，或更新澄影后重试。") }
         guard try Self.checkedName(name) == name else { throw PlanError("方案名称格式不正确。") }
+        if let s = studio {
+            let hidden = s.hiddenTools ?? []
+            guard s.valid,hidden.count < catalog.tools.count,Set(hidden).isSubset(of:catalog.tools) else { throw PlanError("方案包含不支持的界面或拍摄参数。") }
+        }
         guard (category ?? "").count <= 20 else { throw PlanError("分类名称过长。") }
         guard Set(settings.keys) == Self.keys else { throw PlanError("设置项缺失或不受支持，未更改现有设置。") }
         for (key,value) in settings where !Self.accepts(key,value) {

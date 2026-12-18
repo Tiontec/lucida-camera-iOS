@@ -1,5 +1,6 @@
 import UIKit
 import MetalKit
+import PhotosUI
 import simd
 
 /// 360° 球形全景查看器（3.5.0）。做法和网页版、安卓版一致：画一个铺满屏幕的方块，片元着色器按每个像素的视线方向反算经纬度，
@@ -8,14 +9,14 @@ import simd
 ///   u = lon/2π + 0.5，v = 0.5 − lat/π（v = 0 在图片最上面）。
 ///   视角矩阵 R = ryF(yaw) · rx(pitch)；细节层级 L 由「一个屏幕像素对应多少角度」算出，避免 lon 回绕处出现一条接缝线。
 /// 手势：单指拖动环视（带惯性），双指捏合改视野（25°~110°，默认 75°），轻点一下隐藏 / 显示按钮。
-private struct PanoUniforms {
+struct PanoUniforms {
     var M: simd_float3x3
     var S: SIMD2<Float>
     var P: SIMD2<Float>          // 一个屏幕像素在 −1..1 的画面坐标里有多大
     var W: Float                 // 贴图宽度（像素）
 }
 
-final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestureRecognizerDelegate {
+final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestureRecognizerDelegate, PHPickerViewControllerDelegate {
     /// 重命名 / 删除 / 导出之后，通知列表刷新
     var onChanged: (() -> Void)?
 
@@ -165,7 +166,7 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
         guard let tex = texture, let pso = pipeline, let smp = sampler, let q = queue,
               let rp = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let cb = q.makeCommandBuffer(), let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
-        var u = uniforms(size: view.drawableSize)
+        var u = Self.projection(size:view.drawableSize,yaw:yaw,pitch:pitch,fov:fov,texW:texW)
         enc.setRenderPipelineState(pso)
         enc.setFragmentBytes(&u, length: MemoryLayout<PanoUniforms>.stride, index: 0)
         enc.setFragmentTexture(tex, index: 0)
@@ -176,7 +177,7 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
         cb.commit()
     }
 
-    private func uniforms(size: CGSize) -> PanoUniforms {
+    nonisolated static func projection(size:CGSize,yaw:Float,pitch:Float,fov:Float,texW:Float) -> PanoUniforms {
         let w = max(1, Float(size.width)), h = max(1, Float(size.height))
         let cy = cosf(yaw), sy = sinf(yaw), cp = cosf(pitch), sp = sinf(pitch)
         let a: [Float] = [cy, 0, -sy, 0, 1, 0, sy, 0, cy]              // ryF(yaw) = ry(-yaw)
@@ -313,9 +314,104 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
 
     @objc private func backTapped() { dismiss(animated: true) }
 
+    private var pendingPoint:TourPoint?
+    private func tourMenu() {
+        stopFling()
+        let points = TourPoint.load(meta.id)
+        let menu = UIAlertController(title:"全景导览",message:"已添加 \(points.count) / 32 个视角。网页包含标记和附图，视频按顺序漫游，每段 2 秒。",preferredStyle:.actionSheet)
+        menu.addAction(UIAlertAction(title:"标记当前视角",style:.default) { _ in
+            let box = UIAlertController(title:"导览点名称",message:"用当前方向和缩放比例创建。附图将缩小并去掉定位信息。",preferredStyle:.alert)
+            box.addTextField { $0.placeholder = "视角 \(points.count+1)" }
+            for title in ["保存","添加图片"] {
+                box.addAction(UIAlertAction(title:title,style:.default) { [weak box] _ in
+                    let text = String((box?.textFields?.first?.text ?? "").prefix(50))
+                    let point = TourPoint(yaw:self.yaw,pitch:self.pitch,fov:self.fov,title:text.isEmpty ? "视角 \(points.count+1)" : text)
+                    if title == "保存" { self.addPoint(point); return }
+                    self.pendingPoint = point
+                    var config = PHPickerConfiguration(); config.filter = .images; config.selectionLimit = 1
+                    let picker = PHPickerViewController(configuration:config); picker.delegate = self
+                    self.present(picker,animated:true)
+                })
+            }
+            box.addAction(UIAlertAction(title:"取消",style:.cancel)); self.present(box,animated:true)
+        })
+        menu.addAction(UIAlertAction(title:"导出离线网页",style:.default) { _ in self.exportTour(points,false) })
+        if points.count >= 2 {
+            menu.addAction(UIAlertAction(title:"导出 1080p 漫游视频",style:.default) { _ in self.exportTour(points,true) })
+        }
+        for (i,mark) in points.enumerated() {
+            menu.addAction(UIAlertAction(title:"\(i+1) · "+mark.title,style:.default) { _ in
+                self.yaw = mark.yaw; self.pitch = mark.pitch; self.fov = mark.fov; self.mtk.setNeedsDisplay()
+                let box = UIAlertController(title:mark.title,message:nil,preferredStyle:.actionSheet)
+                box.addAction(UIAlertAction(title:"查看此视角",style:.cancel))
+                box.addAction(UIAlertAction(title:"删除此标记",style:.destructive) { _ in
+                    var next = points; next.remove(at:i)
+                    do { try TourPoint.save(next,self.meta.id) } catch { self.panoAlert("删除失败",error.localizedDescription) }
+                })
+                box.popoverPresentationController?.sourceView = self.bar
+                self.present(box,animated:true)
+            })
+        }
+        menu.addAction(UIAlertAction(title:"取消",style:.cancel)); menu.popoverPresentationController?.sourceView = bar
+        present(menu,animated:true)
+    }
+    private func addPoint(_ point:TourPoint) {
+        do { try TourPoint.save(TourPoint.load(meta.id)+[point],meta.id); panoAlert("已添加导览点",point.title) }
+        catch { panoAlert("未保存",error.localizedDescription) }
+    }
+    func picker(_ picker:PHPickerViewController,didFinishPicking results:[PHPickerResult]) {
+        picker.dismiss(animated:true) {
+            guard var point = self.pendingPoint,let provider = results.first?.itemProvider else { return }
+            self.pendingPoint = nil
+            provider.loadObject(ofClass:UIImage.self) { obj,_ in
+                let data = (obj as? UIImage)?.preparingThumbnail(of:CGSize(width:480,height:480))?.jpegData(compressionQuality:0.85)
+                DispatchQueue.main.async {
+                    guard let data = data else { self.panoAlert("添加失败","无法读取图片"); return }
+                    point.picture = data.base64EncodedString()
+                    self.addPoint(point)
+                }
+            }
+        }
+    }
+    private func exportTour(_ points:[TourPoint],_ movie:Bool) {
+        guard let tex = texture,let q = queue,let pso = pipeline,let smp = sampler else { panoAlert("请稍等","全景尚未加载。"); return }
+        let id = meta.id,width = texW
+        let box = UIAlertController(title:"导出全景导览",message:"准备中…",preferredStyle:.alert)
+        let job = Progress(totalUnitCount:100)
+        box.addAction(UIAlertAction(title:"取消",style:.cancel) { _ in job.cancel() })
+        present(box,animated:true) {
+            DispatchQueue.global(qos:.userInitiated).async {
+                let result = Result { ()throws->URL in
+                    if !movie { return try TourPoint.web(points,id) }
+                    return try TourPoint.render(TourPoint.frames(points,width:width),q,pso,tex,smp) { percent in
+                        if Int64(percent) != job.completedUnitCount {
+                            job.completedUnitCount = Int64(percent)
+                            DispatchQueue.main.async { box.message = "渲染中 \(percent)%" }
+                        }
+                        return !job.isCancelled
+                    }
+                }
+                DispatchQueue.main.async {
+                    if job.isCancelled {
+                        if let file = try? result.get() { try? FileManager.default.removeItem(at:file) }
+                        return
+                    }
+                    box.dismiss(animated:true) {
+                        do {
+                            let file = try result.get()
+                            let share = UIActivityViewController(activityItems:[file],applicationActivities:nil)
+                            share.completionWithItemsHandler = { _,_,_,_ in try? FileManager.default.removeItem(at:file) }
+                            share.popoverPresentationController?.sourceView = self.bar; self.present(share,animated:true)
+                        } catch { self.panoAlert("导出失败",error.localizedDescription) }
+                    }
+                }
+            }
+        }
+    }
     @objc private func moreTapped() {
         let s = UIAlertController(title: meta.name, message: nil, preferredStyle: .actionSheet)
         let m = meta
+        s.addAction(UIAlertAction(title:"导览点与漫游导出",style:.default) { _ in self.tourMenu() })
         s.addAction(UIAlertAction(title: "全景信息", style: .default) { [weak self] _ in self?.panoInfo(m) })
         s.addAction(UIAlertAction(title: "重置视角", style: .default) { [weak self] _ in self?.resetView() })
         s.addAction(UIAlertAction(title: "重命名", style: .default) { [weak self] _ in

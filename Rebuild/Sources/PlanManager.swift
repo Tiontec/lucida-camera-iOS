@@ -1,7 +1,31 @@
 import UIKit
+import PhotosUI
 import UniformTypeIdentifiers
 
-final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
+final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPickerViewControllerDelegate {
+    @objc private func scanCode() {
+        var config = PHPickerConfiguration()
+        config.filter = .images; config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration:config)
+        picker.delegate = self; present(picker,animated:true)
+    }
+    func picker(_ picker:PHPickerViewController,didFinishPicking results:[PHPickerResult]) {
+        picker.dismiss(animated:true) {
+            guard let provider = results.first?.itemProvider else { return }
+            self.busy = true
+            provider.loadObject(ofClass:UIImage.self) { object,_ in
+                let result = Result { try PlanCode.read((object as? UIImage) ?? UIImage()) }
+                DispatchQueue.main.async {
+                    self.busy = false
+                    do {
+                        var plan = try result.get()
+                        plan.name = try self.library.importedName(plan.name)
+                        self.group = nil; self.preview(plan,importing:true)
+                    } catch { self.panoAlert("导入失败",error.localizedDescription) }
+                }
+            }
+        }
+    }
     var applyPlan:PlanApplication?
     var onboarding = false
     private let library = PlanRuntime.library
@@ -75,7 +99,7 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
         navigationController?.navigationBar.prefersLargeTitles = true
         navigationController?.view.tintColor = .systemYellow
         navigationController?.overrideUserInterfaceStyle = .dark
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title:"分类",style:.plain,target:self,action:#selector(groups))
+        navigationItem.leftBarButtonItems = [UIBarButtonItem(title:"分类",style:.plain,target:self,action:#selector(groups)),UIBarButtonItem(image:UIImage(systemName:"qrcode.viewfinder"),style:.plain,target:self,action:#selector(scanCode))]
         reloadPlans()
     }
     @objc private func finish() { dismiss(animated:true) }
@@ -148,6 +172,25 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
         menu.addAction(UIAlertAction(title:"导出完整包（含皮肤和 LUT）",style:.default) { _ in
             do { try self.export(item.plan,packed:true) } catch { self.panoAlert("导出失败",error.localizedDescription) }
         })
+        menu.addAction(UIAlertAction(title:"分享方案二维码（仅参数）",style:.default) { _ in
+            do {
+                let code = try PlanCode.render(item.plan)
+                let share = UIActivityViewController(activityItems:[code],applicationActivities:nil)
+                share.popoverPresentationController?.sourceView = self.tableView.cellForRow(at:path) ?? self.view
+                self.present(share,animated:true)
+            } catch { self.panoAlert("分享失败",error.localizedDescription) }
+        })
+        let id = item.file.lastPathComponent
+        let count = UserDefaults.standard.integer(forKey:"uses."+id)
+        if !onboarding {
+            menu.addAction(UIAlertAction(title:"查看作品 · 已应用 \(count) 次",style:.default) { _ in
+                let ids = Set(UserDefaults.standard.stringArray(forKey:"works."+id) ?? [])
+                guard !ids.isEmpty else { self.panoAlert("暂无作品","应用此方案后，本次启动内拍摄并成功存入相册的最近 1000 项会记录在本机。"); return }
+                let vc = DualAlbumViewController()
+                vc.portfolio = ids; vc.modalPresentationStyle = .fullScreen
+                self.present(vc,animated:true)
+            })
+        }
         menu.addAction(UIAlertAction(title:"导出 JSON",style:.default) { [weak self] _ in
             do { try self?.export(item.plan) } catch { self?.panoAlert("导出失败",error.localizedDescription) }
         })
@@ -164,6 +207,7 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
         menu.addAction(UIAlertAction(title:"删除",style:.destructive) { [weak self] _ in
             self?.confirm("删除「\(item.plan.name)」？","不会改变正在使用的设置或已导出的文件。","删除") {
                 try FileManager.default.removeItem(at:item.file)
+                PlanWorks.forget(id)
                 try? FileManager.default.removeItem(at:PlanTools.cover(item))
             }
         })
@@ -222,6 +266,7 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate {
                     apply(resolved) { [weak self] ok,note in
                         guard let self = self else { return }
                         self.busy = false
+                        if ok,let item = self.items.first(where:{ $0.plan.name == plan.name }) { PlanWorks.select(item) }
                         if !self.onboarding || !ok {
                             self.panoAlert(ok ? "方案已应用" : "未能应用方案",note ?? "已切换到「\(plan.name)」。")
                         }

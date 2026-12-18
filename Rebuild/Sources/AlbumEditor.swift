@@ -83,6 +83,7 @@ final class AlbumEditor: UIViewController {
         let reset = button(restoreColor ? "还原原色" : "重置") { editor in
             editor.record(); editor.plan = editor.media.initial
             if restoreColor {
+                editor.plan.studio = StudioProfile()
                 editor.plan.values = ["强度":100,"浓度":100]
                 editor.plan.film = Cinema.stock[0]
                 editor.plan.secondGrade = nil; editor.plan.inset = nil; editor.plan.secondValues = nil
@@ -317,6 +318,13 @@ final class AlbumEditor: UIViewController {
     }
     private func editOptions() {
         let box = UIAlertController(title:"编辑工具",message:"长按查看原片，横向拖动可分屏对比。画笔工具请使用按住对比。",preferredStyle:.actionSheet)
+        if action == .palette || action == .edit || action == .filter {
+            box.addAction(UIAlertAction(title:"高级调色 · HSL、曲线与参考图",style:.default) { _ in
+                self.studio(self.plan.studio,image:UIImage(cgImage:self.media.preview)) { look in
+                    self.record(); self.plan.studio = look.look; self.refresh()
+                }
+            })
+        }
         box.addAction(UIAlertAction(title:"复制当前调色配方",style:.default) { _ in
             ColorCopy.current = ColorCopy(self.plan)
             self.panoAlert("已复制","在相册多选后可批量套用，也可在另一张的调色盘中粘贴。")
@@ -386,7 +394,7 @@ final class AlbumEditor: UIViewController {
                 let k = min(1,1200/max(input.extent.width,input.extent.height))
                 input = input.transformed(by:CGAffineTransform(scaleX:k,y:k))
             }
-            var output = edit.finish(edit.render(input,grade:edit.grade()),action:tool)
+            var output = edit.finish(edit.render(input,grade:edit.grade(),still:true),action:tool)
             if tool == .erase, let mask = edit.mask(output.extent.size) {
                 let color = CIImage(color:CIColor(red:1,green:0.38,blue:0.15,alpha:0.55)).cropped(to:output.extent)
                 output = color.composited(over:output).applyingFilter("CIBlendWithMask",parameters:[

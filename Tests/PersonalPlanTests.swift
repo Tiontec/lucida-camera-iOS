@@ -9,6 +9,18 @@ enum SettingsStore {
 @main
 enum PersonalPlanTests {
     static func main() throws {
+        var profile = StudioProfile()
+        let rgb = StudioCube(profile).rgb(0.5,0.2,0.8)
+        precondition(abs(rgb[0]-0.5)<0.0001 && abs(rgb[1]-0.2)<0.0001 && abs(rgb[2]-0.8)<0.0001)
+        profile["快门颜色"] = 2; profile["实况帧率"] = 4; profile["红中间调"] = 20
+        profile["快门颜色"] = 999
+        precondition(profile.valid && profile["快门颜色"] == 2 && profile.fps == 120)
+        precondition(profile.look["快门颜色"] == 0 && StudioCube(profile).rgb(0.5,0.2,0.8)[0] > 0.5)
+        let restored = try JSONDecoder().decode(StudioProfile.self,from:JSONEncoder().encode(profile))
+        precondition(profile == restored)
+        let unsafe = try JSONDecoder().decode(StudioProfile.self,from:Data(#"{"values":{"快门颜色":999}}"#.utf8))
+        precondition(!unsafe.valid && unsafe["快门颜色"] == 0)
+        print("PASS studio profile limits, decoding, default colors, curve and isolation")
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at:root,withIntermediateDirectories:true)

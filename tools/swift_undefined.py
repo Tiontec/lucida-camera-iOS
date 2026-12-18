@@ -15,7 +15,7 @@
 import re, sys, glob, os
 
 FRAMEWORK = set("""
-abs addChild addGestureRecognizer addSubview addTarget asin atan2 cbrt ceil compiler compression_decode_buffer convert cos cosf
+abs addChild addGestureRecognizer addSubview addTarget asin atan2 atan2f cbrt ceil compiler mach_task_basic_info mach_msg_type_number_t task_info task_flavor_t compression_encode_buffer compression_decode_buffer convert cos cosf
 dismiss exp fatalError floor hypot insertSubview invalidateIntrinsicContentSize log log2f os_proc_available_memory simd_length simd_slerp pow powf
 present presentingViewController sendActions sendSubviewToBack setImage setNeedsDisplay setNeedsLayout setTitleColor sin sinf
 tan tanf tanh uname unsafeBitCast usleep utsname withAnimation

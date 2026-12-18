@@ -58,6 +58,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private let pageDots = PresetDots()
     // 实况连拍：每张各自一行进度（取景框左上角），全部拍完 / 存完后一起消失
     private final class LiveTask {
+        let output = StudioProfile.current["输出"]
         let n: Int, t0 = Date(), total: Double, photo: URL
         let cid = UUID().uuidString        // 实况标识：拍照和合成视频时就写进去（存相册时不用再加工）
         var actualDur = 0.0                // 实际录到的秒数（写 Live Photo 元数据用，比请求的时长更准）
@@ -293,7 +294,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         engine.layout.border = st.border
         engine.layout.style = st.pipStyleSplit ? .split : .pip
         buildUI()
-        setupShortcuts()
+        setupShortcuts(); installCaptureTools(); refreshStudio()
         view.insertSubview(zoomMini, aboveSubview: stage)              // 取景区不能盖住变焦小框
         engine.onPressure = { [weak self] m in self?.say(m, 3.5) }
         applyGlass()
@@ -350,6 +351,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func currentSpec() -> DualSpec {
         var s = DualSpec(); s.res = st.res; s.fps = st.fps; s.full = fullNow; s.ultraWide = wantUW; s.tele = wantTele
         s.aspect = stageFrame.height > 0 ? stageFrame.width / stageFrame.height : 9.0 / 16.0
+        let cfg = StudioProfile.current
+        if mode == .photo && st.liveOn {
+            if cfg.edge > 1920 { s.res = 2160 }
+            if cfg.edge == 1920 && cfg["实况规格"] > 0 { s.res = max(1080,s.res) }
+            if cfg.fps > 0 { s.fps = cfg.fps }
+            if s.fps == 120 { s.res = min(s.res,1080) }
+        }
         return s
     }
 
@@ -447,6 +455,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         for (v, r) in [(palette, pf), (presetLabel, lf), (pageDots, df)] as [(UIView, CGRect)] {
             v.bounds = CGRect(origin: .zero, size: r.size); v.center = CGPoint(x: r.midX, y: r.midY)
         }
+        repeatGuide.image.frame = stage.bounds
+        repeatGuide.hint.frame = CGRect(x:0,y:stage.bounds.midY+60,width:stage.bounds.width,height:30)
+        stats.frame = CGRect(x:0,y:86,width:stage.bounds.width,height:82)
         layoutShortcuts()
         spinner.center = stage.center
         layoutBottom()
@@ -589,10 +600,11 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         shutterRing.frame = CGRect(x: W / 2 - 38, y: cy - 38, width: 76, height: 76); shutterRing.layer.cornerRadius = 38
         // 视频模式：深色玻璃圈 + 红色圆（没录像）⇄ 红色圆角方块（录像中），两个状态之间用弹簧动画衔接
         let rec = mode == .video && (engine.isRecording || recUI)
-        let inset: CGFloat = rec ? 24 : (mode == .video ? 6 : 7)
+        let profile = StudioProfile.current
+        let inset: CGFloat = rec ? 24 : (mode == .video ? 6 : (76-profile.diameter)/2)
         let target = shutterRing.frame.insetBy(dx: inset, dy: inset)
-        let toR: CGFloat = rec ? 11 : target.width / 2
-        if shutter.window != nil, shutter.frame != target, shutter.frame.width > 0 {
+        let toR: CGFloat = rec ? 11 : (mode != .video && profile["快门形状"] == 1 ? 14:target.width/2)
+        if !profile.reduced,shutter.window != nil, shutter.frame != target, shutter.frame.width > 0 {
             let a = CABasicAnimation(keyPath: "cornerRadius")
             a.fromValue = shutter.layer.presentation()?.cornerRadius ?? shutter.layer.cornerRadius
             a.toValue = toR; a.duration = 0.42; a.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 1.25, 0.5, 1)
@@ -607,6 +619,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         // 多功能按键：快门和翻转按钮之间
         let mid = (W / 2 + 38 + btnSwap.frame.minX) / 2
         btnMore.frame = CGRect(x: mid - 23, y: cy - 23, width: 46, height: 46)
+        if profile["手持"] == 1 {
+            for button in [btnSwap!,btnMore!,thumb] { button.center.x = W-button.center.x }
+        }
     }
 
     private func buildSpecPanel() {
@@ -684,7 +699,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         modeSlider.select(modeIndex, animated: true)
         let vid = mode == .video
         UIView.animate(withDuration: 0.3) {
-            self.shutter.backgroundColor = vid ? UIColor(red: 0.937, green: 0.325, blue: 0.314, alpha: 1) : .white
+            self.shutter.backgroundColor = vid ? UIColor(red: 0.937, green: 0.325, blue: 0.314, alpha: 1) : StudioProfile.current.shutterColor
             self.shutterRing.backgroundColor = vid ? UIColor(white: 0.11, alpha: 0.92) : .clear
         }
         shutterRing.layer.borderColor = (vid ? UIColor(white: 1, alpha: 0.28) : UIColor.white).cgColor
@@ -701,10 +716,14 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         if mode == .night { say("夜景 · 多帧合成，请握稳手机", 2) }
         engine.liveEnabled = st.liveOn && mode == .photo
         syncTabs(); layoutBottom(); syncButtons()
+        if st.liveOn && (StudioProfile.current.fps > 0 || StudioProfile.current["实况规格"] != 0) { applySpec() }
     }
     @objc private func toggleLive() {
+        guard !reconfiguring,!recUI,saving == 0 else { say("请等当前拍摄完成"); return }
         st.liveOn.toggle(); engine.liveEnabled = st.liveOn && mode == .photo; syncButtons()
-        say(st.liveOn ? "实况已开启（\(Int(liveSeconds)) 秒，快门前 1.5 秒\(st.audio ? "，带声音" : "，无声音：录像声音开关已关")）" : "实况已关闭")
+        let profile = StudioProfile.current
+        if profile.fps > 0 || profile["实况规格"] != 0 { applySpec() }
+        say(st.liveOn ? "实况已开启 · 快门前 \(profile.before) 秒" : "实况已关闭")
     }
     @objc private func toggleStyle() {
         var l = engine.layout; l.style = l.style == .pip ? .split : .pip; engine.layout = l
@@ -897,7 +916,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             self.specSegs[1].select([24,30,60].firstIndex(of:self.st.fps) ?? 1)
             self.specSegs[2].select(self.st.heif ? 1 : 0)
             self.specSegs[3].select(["16:9","4:3","1:1"].firstIndex(of:self.st.ratio) ?? 0)
-            self.applySkin(); self.applyGlass(); self.syncButtons(); self.syncOverlays()
+            self.applySkin(); self.applyGlass(); self.refreshStudio(); self.syncButtons(); self.syncOverlays()
             self.syncZoomRange(resetTo:nil); self.syncSpecPill(); self.updateIsland()
             self.view.setNeedsLayout(); self.view.layoutIfNeeded()
             if let failure = error { done(false,"已恢复原设置。\n"+failure) }
@@ -916,7 +935,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self = self else { return }
             var l = self.engine.layout; l.border = self.st.border; l.mirrorFront = self.st.mirror; self.engine.layout = l
             self.engine.fullRate = self.st.fullRate
-            self.applySkin(); self.applyGlass(); self.syncSpecPill(); self.syncButtons(); self.syncOverlays()
+            self.applySkin(); self.applyGlass(); self.refreshStudio(); self.syncSpecPill(); self.syncButtons(); self.syncOverlays()
             self.syncZoomRange(resetTo: nil)          // 变焦倍率扩充改了，变焦条马上跟上
             self.updateIsland()                       // 灵动岛样式改了，马上生效
             if recfg { self.view.setNeedsLayout(); self.view.layoutIfNeeded(); self.applySpec() }
@@ -1119,6 +1138,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             return
         }
         // 调色盘没开：取景框左右滑动 = 切换 视频 / 照片（iPhone 相机同款；录像中不能切，胶囊弹回）
+        guard !minimal else { return }
         let target = min(2, max(0, modeIndex + (g.direction == .left ? -1 : 1)))
         guard target != modeIndex else { return }
         modeSliderChanged(target)
@@ -1212,7 +1232,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         guard g.state == .began, !paletteOpen else { return }
         let p = g.location(in: stage)
         if inPip(p) { return }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        StudioProfile.current.feedback()
         focusAt(p, lock: true)
     }
 
@@ -1232,6 +1252,116 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     // MARK: - 拍摄
 
+    private var minimal = false
+    private var hiddenBefore = [UIView]()
+    private let repeatGuide = RepeatOverlay()
+    private let stats = UILabel()
+    private var monitor:Timer?
+    private func installCaptureTools() {
+        let gesture = UITapGestureRecognizer(target:self,action:#selector(leaveMinimal))
+        gesture.numberOfTouchesRequired = 2; stage.addGestureRecognizer(gesture)
+        repeatGuide.snapshot = PlanTools.preview
+        stage.addSubview(repeatGuide.image); stage.addSubview(repeatGuide.hint); repeatGuide.stop()
+        stats.numberOfLines = 0; stats.backgroundColor = .black.withAlphaComponent(0.65)
+        stats.textColor = .white; stats.textAlignment = .center; stats.font = .monospacedDigitSystemFont(ofSize:11,weight:.medium)
+        stats.isHidden = true; stats.isUserInteractionEnabled = false; stage.addSubview(stats)
+    }
+    @objc private func leaveMinimal() {
+        guard minimal else { return }
+        minimal = false; hiddenBefore.forEach { $0.isHidden = false }; hiddenBefore.removeAll()
+        syncButtons(); syncOverlays(); refreshStudio()
+    }
+    private func enterMinimal() {
+        guard !minimal,!recUI,!paletteOpen else { return }
+        setSpecPanel(false); minimal = true
+        let extras:[UIView] = [specPill,quick,thumb,zoomCtl,zoomMini,modeSlider,gridView,levelView,stats,repeatGuide.image,repeatGuide.hint]
+        hiddenBefore = (extras+roundBtns.map { $0 as UIView }+floating.map { $0 as UIView }).filter { !$0.isHidden }
+        hiddenBefore.forEach { $0.isHidden = true }
+        say("双指轻点取景框恢复工具",3)
+    }
+    private func refreshStudio() {
+        let p = StudioProfile.current
+        for b in floating {
+            b.isHidden = minimal || p["浮动按钮"] == 1 || !UserDefaults.standard.bool(forKey:"floating.\(b.tag)")
+        }
+        for b in roundBtns {
+            b.motionEffects.forEach { b.removeMotionEffect($0) }
+            b.layer.shadowOpacity = 0
+            if !p.reduced,p["高光跟随"] == 1,st.glass {
+                b.layer.shadowColor = UIColor.white.cgColor; b.layer.shadowOpacity = 0.22
+                b.layer.shadowRadius = 1.5; b.layer.shadowOffset = .zero
+                let light = UIInterpolatingMotionEffect(keyPath:"layer.shadowOffset",type:.tiltAlongHorizontalAxis)
+                light.minimumRelativeValue = NSValue(cgSize:CGSize(width:-2,height:-1))
+                light.maximumRelativeValue = NSValue(cgSize:CGSize(width:2,height:1))
+                b.addMotionEffect(light)
+            }
+        }
+        syncTabs(); view.setNeedsLayout()
+    }
+    private func toggleMeter(stress:Bool) {
+        if monitor != nil { monitor?.invalidate(); monitor = nil; stats.isHidden = true; return }
+        let begin = Date()
+        stats.isHidden = false
+        stats.text = stress ? "开始 30 秒实况编码负载检测":"正在测量…"
+        monitor = Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] timer in
+            guard let self = self else { timer.invalidate(); return }
+            let seconds = Int(Date().timeIntervalSince(begin))
+            self.stats.text = self.engine.meter.text+"\n保存 \(self.saving) · 排队 \(CaptureQueue.shared.waiting)"+(stress ? " · \(seconds)/30 秒":"")
+            if stress && (seconds >= 30 || CaptureQueue.capacity == 1) {
+                let report = self.stats.text ?? ""
+                self.toggleMeter(stress:false)
+                self.panoAlert(seconds >= 30 ? "实况编码检测结束":"资源紧张，检测已结束",report)
+            }
+        }
+    }
+    private func addCaptureTools(_ box:UIAlertController) {
+        func add(_ title:String,_ f:@escaping ()->Void) {
+            box.addAction(UIAlertAction(title:title,style:.default) { _ in f() })
+        }
+        add("拍摄工作室 · 参数与界面") {
+            guard !self.recUI,self.saving == 0 else { self.say("请等拍摄和保存结束"); return }
+            self.studio(image:PlanTools.preview?()) { p in
+                let old = StudioProfile.current; StudioProfile.current = p
+                self.refreshStudio(); self.applyGlass()
+                if StudioProfile.sections[3].1.contains(where:{ old[$0] != p[$0] }) { self.applySpec() }
+            }
+        }
+        add("极简取景 · 双指轻点恢复") { self.enterMinimal() }
+        add(monitor == nil ? "显示性能仪表盘":"隐藏性能仪表盘") { self.toggleMeter(stress:false) }
+        add(self.repeatGuide.image.image == nil ? "时光复拍 · 选择参考照片":"结束时光复拍") {
+            if self.repeatGuide.image.image == nil { self.repeatGuide.choose(self) } else { self.repeatGuide.stop() }
+        }
+        if engine.liveEnabled {
+            if monitor == nil { add("30 秒实况编码负载检测") { self.toggleMeter(stress:true) } }
+            add("回溯 · 选择刚才的画面") {
+                self.engine.rewind { url,error in
+                    guard let url = url else { self.say(error ?? "缓存不足"); return }
+                    let clip = AVURLAsset(url:url)
+                    guard clip.duration.seconds.isFinite,clip.duration.seconds > 0.1 else { try? FileManager.default.removeItem(at:url); self.say("缓存不足"); return }
+                    self.present(MotionTrim(asset:clip,file:url),animated:true)
+                }
+            }
+        }
+    }
+    private func saveSeparate(_ t:LiveTask,_ video:URL) {
+        var pending = t.output == 2 ? 2:1, failures = 0
+        func saveOne(_ file:URL,_ isVideo:Bool) {
+            CaptureQueue.shared.save(file,movie:isVideo) { ok,_,id in
+                DualLibrary.add(id)
+                if !isVideo || t.output == 3 { OriginalVault.bind(t.photo,id) }
+                if !ok { failures += 1 }
+                self.items.append(Item(kind:isVideo ? "video":"photo",url:file,saved:ok))
+                pending -= 1
+                if pending == 0 {
+                    self.saving -= 1; t.phase = failures == 0 ? 2:3
+                    self.updateThumb(t.photo)
+                    self.liveTaskEnded(t,msg:failures == 0 ? MediaAudit.report(AVURLAsset(url:video)):"有 \(failures) 项未能保存")
+                }
+            }
+        }
+        saveOne(video,true)
+        if t.output == 2 { saveOne(t.photo,false) }
+    }
     private let quick = UIButton(type:.system)
     private var undoPlan:(PlanRuntime,Data?)?
     private var selectedFile:URL?
@@ -1345,7 +1475,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             let runtime = try PlanRuntime.resolve(item.plan)
             let apply = {
                 self.activatePlan(runtime) { ok,note in
-                    if ok { self.selectedFile = item.file }
+                    if ok { self.selectedFile = item.file; PlanWorks.select(item) }
                     self.say(note ?? (ok ? item.plan.name : "未切换"),3)
                 }
             }
@@ -1372,12 +1502,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let s = engine.canvas
         let specs = "当前输出 \(Int(s.width)) × \(Int(s.height)) · \(engine.actualBackFps) fps\n\(focal)\n左右滑动「方案」可切换，浮钮可拖动"
         let box = UIAlertController(title:"拍摄控制",message:specs,preferredStyle:.actionSheet)
+        addCaptureTools(box)
         if let old = undoPlan {
             box.addAction(UIAlertAction(title:"撤销上次应用方案",style:.default) { _ in
                 self.activatePlan(old.0) { ok,note in
                     if ok {
                         UserDefaults.standard.set(old.1,forKey:"lucida.pro.preset")
-                        self.undoPlan = nil; self.selectedFile = nil
+                        self.undoPlan = nil; self.selectedFile = nil; PlanWorks.active = nil
                     }
                     self.say(note ?? (ok ? "已恢复设置":"未恢复"))
                 }
@@ -1514,6 +1645,21 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func doTakePhoto() {
         let live = st.liveOn
+        let policy = StudioProfile.current["照片策略"]
+        if !live,policy >= 2 {
+            guard !nightBusy,engine.photoPending == 0,!memoryLow else { say("请等上一组合成完成"); return }
+            nightBusy = true; view.isUserInteractionEnabled = false
+            StudioProfile.current.feedback()
+            let file = newFile(st.heif ? "heic":"jpg")
+            say("多帧合成中，请保持稳定")
+            engine.takeNight(to:file,strategy:policy,heif:st.heif) { n,error in
+                DispatchQueue.main.async {
+                    self.nightBusy = false; self.view.isUserInteractionEnabled = true
+                    if let error = error { self.say(error); return }
+                    self.store(file,isVideo:false); self.say("已合成 \(n) 帧")
+                }
+            }; return
+        }
         if live && (memoryLow || liveTasks.filter({ $0.phase < 2 }).count >= CaptureQueue.capacity) {
             say("实况正在处理，请稍后再拍",1.6); return
         }
@@ -1522,7 +1668,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         if saving >= CaptureQueue.capacity + 2 || engine.photoPending >= min(2,CaptureQueue.capacity) { say("上一张还在处理，稍等一下再拍", 1.4); return }
         let heif = st.heif && !live
         let url = newFile(heif ? "heic" : "jpg")
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        StudioProfile.current.feedback()
         let flash = UIView(frame: stage.bounds); flash.backgroundColor = .white; stage.addSubview(flash)
         UIView.animate(withDuration: 0.25, animations: { flash.alpha = 0 }) { _ in flash.removeFromSuperview() }
         var task: LiveTask?
@@ -1580,6 +1726,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             }
             return
         }
+        if t.output >= 2 { saveSeparate(t,mov); return }
         CaptureQueue.shared.save(t.photo, pair: mov, duration: t.actualDur > 0 ? t.actualDur : t.total, still: t.stillAt,
                                   tag: (t.photoTagged && t.movTagged) ? t.cid : nil, photoID:t.photoTagged ? t.cid : nil) { [weak self] ok, msg, id in
             OriginalVault.bind(t.photo,id)
@@ -1590,7 +1737,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             DualLibrary.add(id)
             self.updateThumb(t.photo)
             t.phase = ok ? 2 : 3; if !ok { t.note = msg ?? "" }
-            if ok, self.liveAlsoStill { PhotoSaver.saveWithID(file: t.photo, isVideo: false, capture: true) { _, _, id in DualLibrary.add(id) } }
+            if ok,t.output == 0,self.liveAlsoStill { PhotoSaver.saveWithID(file: t.photo, isVideo: false, capture: true) { _, _, id in DualLibrary.add(id) } }
             self.liveTaskEnded(t, msg: ok ? "实况 · "+MediaAudit.report(AVURLAsset(url:mov)) : "实况没存进系统相册：\(msg ?? "")")
         }
     }
@@ -1692,7 +1839,11 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private var recUI = false
 
     // 实况的三项设置：双摄用「双摄设置」里的，单摄用「拍照与实况」里的
-    private var liveSeconds: Double { engine.dual ? st.liveDur : (st.sLiveDur > 0 ? st.sLiveDur : 3) }
+    private var liveSeconds: Double {
+        let cfg = StudioProfile.current
+        if cfg["快门后"] > 0 { return cfg.before+Double(cfg["快门后"]) }
+        return max(cfg.before+1,engine.dual ? st.liveDur:(st.sLiveDur > 0 ? st.sLiveDur:3))
+    }
     private var liveAlsoStill: Bool { engine.dual ? st.liveAlsoStill : st.sLiveStill }
     private var liveTimerOn: Bool { engine.dual ? st.liveTimer : st.sLiveTimer }
 

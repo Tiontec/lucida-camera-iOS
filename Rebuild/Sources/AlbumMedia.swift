@@ -18,7 +18,7 @@ struct AlbumMedia {
     var stillTime:Double?
 
     var full: CGImage {
-        if let data = data, let image = PanoStore.decode(data, maxW: 4608) { return image }
+        if let data = data, let image = PanoStore.decode(data, maxW: 10000) { return image }
         return preview
     }
 
@@ -94,6 +94,7 @@ struct AlbumMedia {
             plan.inset = original.inset; plan.secondGrade = original.secondGrade; plan.secondValues = original.secondValues
         }
         if let p = recipe {
+            if let s = p.studio,s.valid { plan.studio = s.look }
             let bounds:[String:ClosedRange<Double>] = ["风格":0...Double(stylePresets.count-1),
                 "滤镜":0...Double(FilterStore.items.count-1),"颜色":(-1)...1,"色调":(-1)...1,
                 "质感":0...3,"质感强度":0...100,"颗粒":0...100,"强度":0...100,"浓度":0...100,
@@ -209,7 +210,9 @@ struct AlbumMedia {
 
     static func exportMovie(_ asset: AVAsset, to output: URL, plan: AlbumEditPlan, action: AlbumAction = .edit) async throws {
         let grade = plan.grade()
-        guard let export = AVAssetExportSession(asset:asset, presetName:AVAssetExportPresetHighestQuality),
+        let prefer = StudioProfile.current["视频导出"] == 1
+        let canHEVC = prefer && AVAssetExportSession.exportPresets(compatibleWith:asset).contains(AVAssetExportPresetHEVCHighestQuality)
+        guard let export = AVAssetExportSession(asset:asset, presetName:canHEVC ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality),
               let track = asset.tracks(withMediaType:.video).first else { throw PanoError.message("无法导出这段视频") }
         let size = CGRect(origin: .zero, size: track.naturalSize).applying(track.preferredTransform).standardized.size
         let test = CIImage(color:.black).cropped(to:CGRect(origin:.zero,size:size))
@@ -235,7 +238,7 @@ struct AlbumMedia {
 
     func save(_ plan: AlbumEditPlan, action: AlbumAction) async throws -> String? {
         let palette = action == .palette
-        let restore = palette && hasOriginal && plan.secondGrade == nil && plan.grade().isNeutral && plan.film == Cinema.stock[0] && plan["锐化"] == 0
+        let restore = palette && plan.studio.look.values.isEmpty && hasOriginal && plan.secondGrade == nil && plan.grade().isNeutral && plan.film == Cinema.stock[0] && plan["锐化"] == 0
         let jpeg = data?.starts(with:[255,216]) ?? false
         let jpg = Self.temp(restore && !jpeg ? "heic" : "jpg"), mov = Self.temp("mov"), live = Self.temp("mov")
         let owner = entry.isVideo ? mov : jpg
@@ -245,8 +248,11 @@ struct AlbumMedia {
         if restore, let bytes = data { try bytes.write(to:jpg) }
         else if !entry.isVideo {
             try autoreleasepool {
-                let source = CIImage(cgImage:plan.repaired ?? full)
-                let out = plan.finish(plan.render(source, grade:plan.grade()), action:action)
+                let source:CIImage
+                if let fixed = plan.repaired { source = CIImage(cgImage:fixed) }
+                else if let bytes = data,let original = CIImage(data:bytes,options:[.applyOrientationProperty:true]) { source = original }
+                else { throw PlanError("无法解码原片，未使用预览图替代。") }
+                let out = plan.finish(plan.render(source, grade:plan.grade(),still:true), action:action)
                 try AlbumRepair.context.writeJPEGRepresentation(of:out, to:jpg, colorSpace:CGColorSpaceCreateDeviceRGB(), options:[:])
             }
         }

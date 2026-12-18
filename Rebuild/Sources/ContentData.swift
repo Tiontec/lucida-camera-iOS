@@ -8,7 +8,14 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "5.0.0", date: "2026-12-18", group: "new", items: [
+        UpdateEntry(version: "6.0.0", date: "2026-12-18", group: "new", items: [
+            UpdateItem(title: "界面", body: "系统玻璃材质、快门样式、左右手、触觉与极简界面。"),
+            UpdateItem(title: "方案", body: "参数二维码、作品记录、布局导出与旧照复拍。"),
+            UpdateItem(title: "拍摄", body: "多帧融合、高分辨率长曝光、实况规格选择、回溯与性能读数。"),
+            UpdateItem(title: "相册", body: "原尺寸照片编辑、HSL 与曲线、局部和胶片调色、实况逐帧和合并视频。"),
+            UpdateItem(title: "全景", body: "首帧辅助对齐、拼接上限选择、图文导览点、离线网页与漫游视频。"),
+        ]),
+        UpdateEntry(version: "5.0.0", date: "2026-12-18", group: "old", items: [
             UpdateItem(title: "个人方案", body: "分类、取景封面、配方卡片、完整包、滑动切换、撤销与桌面和锁屏入口。"),
             UpdateItem(title: "相机", body: "搜索设置、浮动按钮、硬件快门、存储提醒、保存进度与中断恢复。"),
             UpdateItem(title: "专业模式", body: "兼容设备支持 ProRAW，新增焦点包围、柔水和光轨合成。"),
