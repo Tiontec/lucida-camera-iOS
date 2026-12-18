@@ -8,7 +8,9 @@ final class NightFusion {
     private var best = -1.0
     private var winner:CGImage?
     private let daytime:Bool
-    init(daytime:Bool = false) { self.daytime = daytime }
+    private let fine:Bool
+    private var factor:CGFloat = 1
+    init(daytime:Bool = false,fine:Bool = false) { self.daytime = daytime; self.fine = fine }
     private var reference: CGImage?
     private var mean: CGImage?
     private(set) var count = 0
@@ -19,7 +21,13 @@ final class NightFusion {
         guard let current = context.createCGImage(small, from: small.extent.integral) else { return }
         let sharpness = ImageGuide.sharpness(current)
         guard let base = reference, let previous = mean else {
-            reference = current; mean = current; count = 1; winner = current; best = sharpness
+            if fine && CaptureQueue.capacity > 2 {
+                factor = min(1.5,4608/CGFloat(max(current.width,current.height)))
+                let large = CIImage(cgImage:current).transformed(by:CGAffineTransform(scaleX:factor,y:factor))
+                mean = context.createCGImage(large,from:large.extent.integral,format:.RGBAh,colorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB))
+                if mean == nil { factor = 1 }
+            }
+            reference = current; mean = mean ?? current; count = 1; winner = mean; best = sharpness
             return
         }
         guard base.width == current.width, base.height == current.height else { return }
@@ -30,7 +38,7 @@ final class NightFusion {
         let t = shift.alignmentTransform
         guard abs(t.tx) < CGFloat(base.width) * 0.04, abs(t.ty) < CGFloat(base.height) * 0.04 else { return }
         let old = CIImage(cgImage: previous)
-        let aligned = CIImage(cgImage: current).transformed(by: t).composited(over: old)
+        let aligned = CIImage(cgImage: current).transformed(by:t).transformed(by:CGAffineTransform(scaleX:factor,y:factor)).composited(over:old).cropped(to:old.extent)
         if sharpness > best {
             winner = context.createCGImage(aligned,from:old.extent) ?? winner
             best = sharpness
@@ -38,7 +46,8 @@ final class NightFusion {
         guard sharpness >= best*0.5 else { return }
         let blended = old.applyingFilter("CIDissolveTransition", parameters: [
             "inputTargetImage": aligned, "inputTime": 1.0 / Double(count + 1)])
-        if let next = context.createCGImage(blended, from: old.extent) {
+        let nextFrame = factor > 1 ? context.createCGImage(blended,from:old.extent,format:.RGBAh,colorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB)):context.createCGImage(blended,from:old.extent)
+        if let next = nextFrame {
             mean = next; count += 1
         }
     }
@@ -54,7 +63,14 @@ final class NightFusion {
                 .applyingGaussianBlur(sigma:2).cropped(to:raw.extent)
             raw = anchor.applyingFilter("CIBlendWithMask",parameters:[kCIInputBackgroundImageKey:raw,kCIInputMaskImageKey:motion])
         }
-        if daytime { return raw }
+        if fine,count == 1,let ref = reference { return CIImage(cgImage:ref) }
+        if daytime {
+            if factor > 1 {
+                return raw.applyingFilter("CINoiseReduction",parameters:["inputNoiseLevel":0.015])
+                    .applyingFilter("CISharpenLuminance",parameters:[kCIInputSharpnessKey:0.22]).cropped(to:raw.extent)
+            }
+            return raw
+        }
         let result = raw.applyingFilter("CINoiseReduction", parameters: ["inputNoiseLevel": 0.035, "inputSharpness": 0.42])
             .applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.72, "inputHighlightAmount": 0.8])
             .applyingFilter("CIExposureAdjust", parameters: ["inputEV": 0.45])

@@ -53,14 +53,17 @@ struct PersonalPlan: Codable, Equatable {
     var version = 1
     var name:String
     var category:String?
+    var author:String?
+    var details:String?
+    var scene:String?
     var studio:StudioProfile?
     var settings:[String:String]
-    let rear:Color, front:Color
-    let filter:String, film:String, filmAmount:Double, sharpen:Bool, stabilization:Int
-    let tools:[String], styles:[String]
-    let pro:Pro?
+    var rear:Color, front:Color
+    var filter:String, film:String, filmAmount:Double, sharpen:Bool, stabilization:Int
+    var tools:[String], styles:[String]
+    var pro:Pro?
     // Match separately installed assets by content, never by a user-provided path.
-    let lutHash:String?, skinHash:String?
+    var lutHash:String?, skinHash:String?
 
     static let extra:[String:Set<String>] = [
         "res":["720","1080","2160"],"fps":["24","30","60"],"heif":["0","1"],
@@ -106,6 +109,7 @@ struct PersonalPlan: Codable, Equatable {
     func validate(_ catalog:Catalog) throws {
         guard format == "lucida-ios-plan",version == 1 else { throw PlanError("请选择澄影导出的 JSON 方案，或更新澄影后重试。") }
         guard try Self.checkedName(name) == name else { throw PlanError("方案名称格式不正确。") }
+        guard (author ?? "").count <= 48,(details ?? "").count <= 240,(scene ?? "").count <= 72 else { throw PlanError("方案介绍过长。") }
         if let s = studio {
             let hidden = s.hiddenTools ?? []
             guard s.valid,hidden.count < catalog.tools.count,Set(hidden).isSubset(of:catalog.tools) else { throw PlanError("方案包含不支持的界面或拍摄参数。") }
@@ -184,7 +188,16 @@ struct PlanLibrary {
         guard !files.contains(where:{ $0.file != replacing?.file && $0.plan.name.caseInsensitiveCompare(plan.name) == .orderedSame })
         else { throw PlanError("已有同名方案，请使用其他名称。") }
         let url = replacing?.file ?? directory.appendingPathComponent(UUID().uuidString+".json")
+        if let old = replacing,old.plan != plan {
+            let folder = history(old)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            let id = String(Int(Date().timeIntervalSince1970*1000))+"-"+UUID().uuidString
+            try old.plan.json().write(to:folder.appendingPathComponent(id+".json"),options:.atomic)
+        }
         try plan.json().write(to:url,options:.atomic)
+    }
+    func history(_ item:Entry)->URL {
+        directory.appendingPathComponent("History").appendingPathComponent(item.file.deletingPathExtension().lastPathComponent)
     }
     func importedName(_ name:String) throws -> String {
         let taken = Set(try all().map { $0.plan.name.lowercased() })

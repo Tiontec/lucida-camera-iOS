@@ -1102,7 +1102,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     func takeNight(to url: URL, strategy:Int = 0,heif:Bool = false, completion: @escaping (Int, String?) -> Void) {
         photoQueue.async {
-            let fusion = NightFusion(daytime:strategy > 0)
+            let fusion = NightFusion(daytime:strategy > 0,fine:strategy == 3)
             let limit = strategy == 0 ? 6 : (strategy == 3 ? 8:4)
             let dim = self.backDevice.map { $0.iso > 480 } ?? false
             let target = CaptureQueue.capacity < 3 ? 2 : (dim ? limit:min(5,limit))
@@ -1114,7 +1114,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     previous = back
                     fusion.append(self.compose(back:back,front:f,size:self.canvas,raw:true))
                 }
-                if fusion.count >= target { break }
+                if fusion.count >= target || (fusion.count >= 2 && CaptureQueue.capacity == 1) { break }
                 Thread.sleep(forTimeInterval: 0.075)
             }
             do {

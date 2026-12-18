@@ -6,6 +6,7 @@ struct TourPoint:Codable {
     var yaw:Float,pitch:Float,fov:Float
     var title:String
     var picture:String?
+    var destination:String?
     static func url(_ id:String)->URL { PanoStore.shared.sphereURL(id).deletingPathExtension().appendingPathExtension("tour.json") }
     static func load(_ id:String)->[TourPoint] {
         guard let data = try? Data(contentsOf:url(id)),let points = try? JSONDecoder().decode([TourPoint].self,from:data) else { return [] }
@@ -19,12 +20,15 @@ struct TourPoint:Codable {
         let data = try PanoStore.shared.readPanorama(id).0
         guard let cg = PanoStore.decode(data,maxW:4096),let jpg = UIImage(cgImage:cg).jpegData(compressionQuality:0.93) else { throw PlanError("无法读取全景图") }
         let file = AlbumMedia.temp("html")
+        let publicPoints = points.map { point -> TourPoint in
+            var value = point; value.destination = nil; return value
+        }
         let page = """
         <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>澄影 · 360°</title>
         <style>*{box-sizing:border-box}body{margin:0;background:#111;color:white;font:16px system-ui}canvas{width:100vw;height:100dvh;position:fixed;inset:0;touch-action:none}nav,aside{position:fixed;left:4%;max-width:92%;padding:12px;border-radius:18px;background:#151515c9}nav{bottom:6%;display:flex;gap:8px;overflow:auto}aside{top:7%;overflow-wrap:anywhere;pointer-events:none}button{font:inherit;color:white;background:#444;border:0;border-radius:12px;min-height:42px;padding:0 16px;white-space:nowrap}button.active{background:#ffd346;color:#161616}img{display:block;max-height:30vh;max-width:72vw;margin-top:10px;border-radius:10px}img[hidden]{display:none}</style>
         <canvas></canvas><aside><span>拖动画面环顾四周</span><img hidden alt="导览图片"></aside><nav></nav>
         <script>
-        const marks=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(try JSONEncoder().encode(points).base64EncodedString())'),c=>c.charCodeAt(0))));
+        const marks=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(try JSONEncoder().encode(publicPoints).base64EncodedString())'),c=>c.charCodeAt(0))));
         const find=s=>document.querySelector(s),can=find('canvas'),ctx=can.getContext('2d'),im=new Image(),pi=Math.PI;
         let yaw=0,pitch=0,fov=75,map,pend=false,drag;
         function draw(){

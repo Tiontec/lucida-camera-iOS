@@ -2,6 +2,7 @@ import AVFoundation
 import Vision
 import UIKit
 import PhotosUI
+import MapKit
 import os
 
 final class CaptureMeter {
@@ -93,6 +94,13 @@ final class RepeatOverlay:NSObject,PHPickerViewControllerDelegate {
     var snapshot:(()->UIImage?)?
     private var timer:Timer?
     private var pending = false
+    private var steady = 0
+    var armed = false
+    var onAligned:(()->Void)?
+    var id:String?
+    var place:CLLocation?
+    var mm:Int?
+    private var epoch = 0
     override init() {
         super.init()
         image.contentMode = .scaleAspectFill; image.clipsToBounds = true; image.alpha = 0.35
@@ -100,35 +108,78 @@ final class RepeatOverlay:NSObject,PHPickerViewControllerDelegate {
         hint.textAlignment = .center; hint.font = .preferredFont(forTextStyle:.caption1)
     }
     func choose(_ vc:UIViewController) {
-        var cfg = PHPickerConfiguration(); cfg.filter = .images; cfg.selectionLimit = 1
+        var cfg = PHPickerConfiguration(photoLibrary:.shared()); cfg.filter = .images; cfg.selectionLimit = 1
         let picker = PHPickerViewController(configuration:cfg); picker.delegate = self
         vc.present(picker,animated:true)
     }
     func stop() {
+        epoch += 1; id = nil; mm = nil; place = nil; steady = 0; armed = false
         timer?.invalidate(); timer = nil; image.image = nil; hint.text = nil; hint.isHidden = true
     }
     deinit { timer?.invalidate() }
     func picker(_ picker:PHPickerViewController,didFinishPicking results:[PHPickerResult]) {
         picker.dismiss(animated:true)
+        let assetID = results.first?.assetIdentifier
         results.first?.itemProvider.loadDataRepresentation(forTypeIdentifier:"public.image") { [weak self] bytes,_ in
             guard let bytes = bytes,let cg = PanoStore.decode(bytes,maxW:1200) else { return }
+            var focal:Int?
+            if let s = CGImageSourceCreateWithData(bytes as CFData,nil),
+               let props = CGImageSourceCopyPropertiesAtIndex(s,0,nil) as? [CFString:Any],
+               let exif = props[kCGImagePropertyExifDictionary] as? [CFString:Any] {
+                focal = exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? Int
+            }
+            let lens = focal
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.stop(); self.image.image = UIImage(cgImage:cg); self.hint.isHidden = false
+                self.stop(); self.id = assetID; self.mm = lens
+                if let key = assetID {
+                    self.place = PHAsset.fetchAssets(withLocalIdentifiers:[key],options:nil).firstObject?.location
+                    self.mm = LensInfo.read(key)?.mm ?? lens
+                }
+                self.image.image = UIImage(cgImage:cg); self.hint.isHidden = false
                 self.timer = Timer.scheduledTimer(withTimeInterval:0.5,repeats:true) { [weak self] _ in self?.sample() }
             }
         }
     }
+    func openMap() {
+        guard let coordinate = place?.coordinate else { return }
+        let item = MKMapItem(placemark:MKPlacemark(coordinate:coordinate))
+        item.name = "参考照片拍摄地点"; item.openInMaps()
+    }
+    func compare(_ host:UIViewController,movie:Bool) {
+        guard let a = image.image?.cgImage,let b = snapshot?()?.cgImage else { host.panoAlert("无法对比","请先选择参考照片并回到取景。"); return }
+        host.work("生成前后对比") {
+            let first = CIImage(cgImage:a),box = first.extent
+            let next = FrameMovie.fit(CIImage(cgImage:b),in:box)
+            if movie {
+                return try FrameMovie.write(count:90,fps:30) { i in
+                    let t = min(1,max(0,Double(i-15)/60))
+                    return first.applyingFilter("CIDissolveTransition",parameters:[kCIInputTargetImageKey:next,kCIInputTimeKey:t])
+                }
+            }
+            let result = next.cropped(to:CGRect(x:box.midX,y:0,width:box.width/2,height:box.height)).composited(over:first)
+            let file = AlbumMedia.temp("jpg")
+            try StudioColor.context.writeJPEGRepresentation(of:result,to:file,colorSpace:CGColorSpaceCreateDeviceRGB())
+            return file
+        } done: { host.shareResult($0) }
+    }
     private func sample() {
         guard !pending,let a = image.image?.cgImage,let b = snapshot?()?.cgImage else { return }
         pending = true
+        let token = epoch
         DispatchQueue.global(qos:.utility).async {
             let delta = ImageGuide.shift(a,b)
             DispatchQueue.main.async {
                 self.pending = false
-                guard let d = delta else { self.hint.text = "请参照叠影靠近原构图"; return }
-                if max(abs(d.x),abs(d.y)) < 0.025 { self.hint.text = "已对齐 · 可拍摄" }
-                else { self.hint.text = abs(d.x) > abs(d.y) ? (d.x > 0 ? "向右 →":"← 向左") : (d.y > 0 ? "↑ 向上":"↓ 向下") }
+                guard token == self.epoch else { return }
+                guard let d = delta else { self.steady = 0; self.hint.text = "请参照叠影靠近原构图"; return }
+                let dist = max(abs(d.x),abs(d.y))
+                if dist < 0.025 {
+                    self.steady += 1
+                    self.hint.text = self.armed ? "对齐中 · \(min(3,self.steady))/3":"已对齐 · 可拍摄"
+                    if self.armed && self.steady >= 3 { self.armed = false; self.onAligned?() }
+                }
+                else { self.steady = 0; self.hint.text = abs(d.x) > abs(d.y) ? (d.x > 0 ? "向右 →":"← 向左") : (d.y > 0 ? "↑ 向上":"↓ 向下"); self.hint.text = (self.hint.text ?? "") + String(format:" · 偏移约 %.1f%%",dist*100) }
             }
         }
     }

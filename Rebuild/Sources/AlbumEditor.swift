@@ -320,7 +320,7 @@ final class AlbumEditor: UIViewController {
         let box = UIAlertController(title:"编辑工具",message:"长按查看原片，横向拖动可分屏对比。画笔工具请使用按住对比。",preferredStyle:.actionSheet)
         if action == .palette || action == .edit || action == .filter {
             box.addAction(UIAlertAction(title:"高级调色 · HSL、曲线与参考图",style:.default) { _ in
-                self.studio(self.plan.studio,image:UIImage(cgImage:self.media.preview)) { look in
+                self.studio(self.plan.studio,image:UIImage(cgImage:self.media.preview),scope:self.media.entry.id) { look in
                     self.record(); self.plan.studio = look.look; self.refresh()
                 }
             })

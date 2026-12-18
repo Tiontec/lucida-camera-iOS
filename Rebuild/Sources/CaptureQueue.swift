@@ -21,6 +21,7 @@ final class CaptureQueue {
         var tag:String?
         var photoID:String?
         var planFile:String?
+        var note:CaptureNote?
         func media(_ dir:URL)->URL { dir.appendingPathComponent("capture").appendingPathExtension(original.pathExtension) }
         func paired(_ dir:URL)->URL { dir.appendingPathComponent("paired.mov") }
     }
@@ -36,6 +37,8 @@ final class CaptureQueue {
     }
     func save(_ file:URL,movie:Bool = false,pair:URL? = nil,duration:Double? = nil,still:Double? = nil,tag:String? = nil,photoID:String? = nil,completion:@escaping ResultBlock) {
         let record = Record(original:file,movie:movie,duration:duration,still:still,tag:tag,photoID:photoID,planFile:PlanWorks.active)
+        let profile = StudioProfile.current
+        let snapshot = try? PlanRuntime.snapshot("复拍参数").plan
         let dir = root.appendingPathComponent(UUID().uuidString)
         var token = UIBackgroundTaskIdentifier.invalid
         func end() {
@@ -43,6 +46,15 @@ final class CaptureQueue {
         }
         token = UIApplication.shared.beginBackgroundTask(withName:"保存澄影拍摄",expirationHandler:end)
         io.async {
+            var pending = record
+            var note = CaptureNote(plan:snapshot)
+            if let companion = pair {
+                note.requestedFPS = profile.fps
+                note.requestedEdge = profile["实况规格"] == 0 ? nil:profile.edge
+                note.inspect(companion,live:true)
+            } else if movie { note.inspect(file,live:false) }
+            pending.note = note
+            let ready = pending
             let fm = FileManager.default
             do {
                 try fm.createDirectory(at:dir,withIntermediateDirectories:true)
@@ -52,22 +64,32 @@ final class CaptureQueue {
                 }
                 try keep(file,record.media(dir))
                 if let pair = pair { try keep(pair,record.paired(dir)) }
-                try JSONEncoder().encode(record).write(to:dir.appendingPathComponent("info.json"),options:.atomic)
+                try JSONEncoder().encode(ready).write(to:dir.appendingPathComponent("info.json"),options:.atomic)
             } catch {
                 try? fm.removeItem(at:dir)
                 AppLog.error("暂存",error.localizedDescription)
             }
             DispatchQueue.main.async {
-                self.enqueue(dir,record,file,pair) { ok,msg,id in
+                self.enqueue(dir,ready,file,pair) { ok,msg,id in
                     completion(ok,msg,id); end()
                 }
             }
         }
     }
-    private func enqueue(_ dir:URL,_ info:Record,_ file:URL,_ pair:URL?,_ done:@escaping ResultBlock) {
+    private func enqueue(_ dir:URL,_ info:Record,_ file:URL,_ pair:URL?,retry:Bool = true,_ done:@escaping ResultBlock) {
         tasks.append {
             let finish:ResultBlock = { ok,msg,id in
+                let permission = PHPhotoLibrary.authorizationStatus(for:.addOnly)
+                if !ok && retry && id == nil && !Self.lowSpace && (permission == .authorized || permission == .limited)
+                    && FileManager.default.fileExists(atPath:file.path) {
+                    DispatchQueue.main.asyncAfter(deadline:.now()+1) {
+                        self.active = false
+                        self.enqueue(dir,info,file,pair,retry:false,done)
+                    }
+                    return
+                }
                 if ok {
+                    if let id = id,let note = info.note { self.io.async { note.persist(id) } }
                     if let key = info.planFile,let asset = id { PlanWorks.record(key,asset) }
                     try? FileManager.default.removeItem(at:dir)
                 }

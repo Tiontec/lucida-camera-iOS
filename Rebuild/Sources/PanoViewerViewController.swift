@@ -166,12 +166,18 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
         guard let tex = texture, let pso = pipeline, let smp = sampler, let q = queue,
               let rp = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let cb = q.makeCommandBuffer(), let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
-        var u = Self.projection(size:view.drawableSize,yaw:yaw,pitch:pitch,fov:fov,texW:texW)
         enc.setRenderPipelineState(pso)
-        enc.setFragmentBytes(&u, length: MemoryLayout<PanoUniforms>.stride, index: 0)
         enc.setFragmentTexture(tex, index: 0)
         enc.setFragmentSamplerState(smp, index: 0)
-        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        let count = divided ? 2:1
+        let size = CGSize(width:view.drawableSize.width/CGFloat(count),height:view.drawableSize.height)
+        var u = Self.projection(size:size,yaw:yaw,pitch:pitch,fov:fov,texW:texW)
+        enc.setFragmentBytes(&u,length:MemoryLayout<PanoUniforms>.stride,index:0)
+        for eye in 0..<count {
+            let viewport = MTLViewport(originX:Double(eye)*Double(size.width),originY:0,width:Double(size.width),height:Double(size.height),znear:0,zfar:1)
+            enc.setViewport(viewport)
+            enc.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4)
+        }
         enc.endEncoding()
         cb.present(drawable)
         cb.commit()
@@ -314,11 +320,22 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
 
     @objc private func backTapped() { dismiss(animated: true) }
 
+    private var divided = false
     private var pendingPoint:TourPoint?
     private func tourMenu() {
         stopFling()
         let points = TourPoint.load(meta.id)
         let menu = UIAlertController(title:"全景导览",message:"已添加 \(points.count) / 32 个视角。网页包含标记和附图，视频按顺序漫游，每段 2 秒。",preferredStyle:.actionSheet)
+        menu.addAction(UIAlertAction(title:"从当前视角链接另一张全景",style:.default) { _ in
+            let others = PanoStore.shared.list().filter { $0.id != self.meta.id }
+            var choices:[(String,()->Void)] = []
+            for item in others {
+                choices.append((item.name,{
+                    self.addPoint(TourPoint(yaw:self.yaw,pitch:self.pitch,fov:self.fov,title:"前往 "+item.name,picture:nil,destination:item.id))
+                }))
+            }
+            self.toolsMenu("选择目的地",others.isEmpty ? "请先拍摄或导入另一张全景。":"只在本机有效，导出网页时仅保留导览点。",options:choices)
+        })
         menu.addAction(UIAlertAction(title:"标记当前视角",style:.default) { _ in
             let box = UIAlertController(title:"导览点名称",message:"用当前方向和缩放比例创建。附图将缩小并去掉定位信息。",preferredStyle:.alert)
             box.addTextField { $0.placeholder = "视角 \(points.count+1)" }
@@ -343,6 +360,13 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
             menu.addAction(UIAlertAction(title:"\(i+1) · "+mark.title,style:.default) { _ in
                 self.yaw = mark.yaw; self.pitch = mark.pitch; self.fov = mark.fov; self.mtk.setNeedsDisplay()
                 let box = UIAlertController(title:mark.title,message:nil,preferredStyle:.actionSheet)
+                if let target = mark.destination {
+                    box.addAction(UIAlertAction(title:"打开关联全景",style:.default) { _ in
+                        guard let next = PanoStore.shared.get(target) else { self.panoAlert("关联全景不可用","对应文件已移除。"); return }
+                        let viewer = PanoViewerViewController(meta:next); viewer.modalPresentationStyle = .fullScreen
+                        self.present(viewer,animated:true)
+                    })
+                }
                 box.addAction(UIAlertAction(title:"查看此视角",style:.cancel))
                 box.addAction(UIAlertAction(title:"删除此标记",style:.destructive) { _ in
                     var next = points; next.remove(at:i)
@@ -411,6 +435,9 @@ final class PanoViewerViewController: UIViewController, MTKViewDelegate, UIGestu
     @objc private func moreTapped() {
         let s = UIAlertController(title: meta.name, message: nil, preferredStyle: .actionSheet)
         let m = meta
+        s.addAction(UIAlertAction(title:divided ? "退出双屏":"VR 双屏 · 同视角",style:.default) { _ in
+            self.divided.toggle(); self.mtk.setNeedsDisplay()
+        })
         s.addAction(UIAlertAction(title:"导览点与漫游导出",style:.default) { _ in self.tourMenu() })
         s.addAction(UIAlertAction(title: "全景信息", style: .default) { [weak self] _ in self?.panoInfo(m) })
         s.addAction(UIAlertAction(title: "重置视角", style: .default) { [weak self] _ in self?.resetView() })

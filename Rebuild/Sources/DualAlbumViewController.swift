@@ -209,9 +209,87 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     private func setFilter(_ name:String,_ test:((DualEntry)->Bool)?) {
         filtering = test; filterName = name; picked.removeAll(); reload()
     }
+    private func browseDate(_ subset:[DualEntry],_ depth:Int = 0) {
+        let fmt = DateFormatter(); fmt.locale = Locale(identifier:"zh_CN")
+        fmt.dateFormat = ["yyyy 年","yyyy 年 M 月","yyyy 年 M 月 d 日"][depth]
+        var groups = [String:[DualEntry]](),order = [String]()
+        for entry in subset {
+            guard let date = entry.captured else { continue }
+            let key = fmt.string(from:date)
+            if groups[key] == nil { order.append(key) }
+            groups[key,default:[]].append(entry)
+        }
+        var actions:[(String,()->Void)] = []
+        for name in order {
+            let group = groups[name] ?? []
+            actions.append(("\(name) · \(group.count)",{
+                let ids = Set(group.map { $0.id })
+                let apply = { self.setFilter(name) { ids.contains($0.id) } }
+                if depth == 2 { apply() }
+                else { self.toolsMenu(name,options:[("查看全部",apply),(depth == 0 ? "按月查看":"按日查看",{ self.browseDate(group,depth+1) })]) }
+            }))
+        }
+        toolsMenu("按拍摄日期查看",actions.isEmpty ? "暂无可用日期":nil,options:actions)
+    }
+    private func shelves(_ items:[DualEntry]?) {
+        var actions:[(String,()->Void)] = []
+        if let selected = items {
+            actions.append(("新建本机相簿",{
+                let alert = UIAlertController(title:"新建本机相簿",message:"仅在此设备记录相簿分组，保留系统相册原件。",preferredStyle:.alert)
+                alert.addTextField { $0.placeholder = "相簿名称" }
+                alert.addAction(UIAlertAction(title:"取消",style:.cancel))
+                alert.addAction(UIAlertAction(title:"添加",style:.default) { [weak alert] _ in
+                    guard let text = alert?.textFields?.first?.text?.trimmingCharacters(in:.whitespacesAndNewlines),!text.isEmpty else { return }
+                    LocalShelves.update(String(text.prefix(40)),selected); self.toggleSelect()
+                })
+                self.present(alert,animated:true)
+            }))
+        }
+        let catalog = LocalShelves.all
+        for name in catalog.keys.sorted() {
+            let ids = Set(catalog[name] ?? [])
+            if let selected = items {
+                actions.append(("加入「\(name)」",{ LocalShelves.update(name,selected); self.toggleSelect() }))
+                if selected.contains(where:{ ids.contains($0.id) }) {
+                    actions.append(("移出「\(name)」",{
+                        LocalShelves.update(name,selected,remove:true); self.toggleSelect()
+                        if self.filterName == name { let keep = Set(LocalShelves.all[name] ?? []); self.setFilter(name) { keep.contains($0.id) } }
+                    }))
+                }
+            } else { actions.append((name,{ self.setFilter(name) { ids.contains($0.id) } })) }
+        }
+        toolsMenu("本机相簿",actions.isEmpty ? "选择照片后可在操作中创建分组。":nil,options:actions)
+    }
+    private func smartLibrary() {
+        func scan(_ mode:Int) {
+            self.showTools(PhotoIndexScan(entries:self.entries,mode:mode) { [weak self] title,ids in self?.setFilter(title) { ids.contains($0.id) } })
+        }
+        toolsMenu("浏览与整理","日期、地图、机型与相似度分析基于当前列表。实况只比较静态画面。",options:[
+            ("年、月、日",{ self.browseDate(self.entries) }),
+            ("拍摄地图",{ self.showTools(PhotoMap(self.entries) { [weak self] ids in self?.setFilter("地图") { ids.contains($0.id) } }) }),
+            ("本机相簿",{ self.shelves(nil) }),
+            ("系统收藏",{ self.setFilter("收藏") { $0.ph?.isFavorite == true } }),
+            ("照片",{ self.setFilter("照片") { !$0.isVideo && !$0.isLive } }),
+            ("实况",{ self.setFilter("实况") { $0.isLive } }),
+            ("视频",{ self.setFilter("视频") { $0.isVideo } }),
+            ("系统全景",{ self.setFilter("全景") { $0.ph?.mediaSubtypes.contains(.photoPanorama) == true } }),
+            ("澄影 360° 全景",{ self.present(PanoListViewController(),animated:true) }),
+            ("RAW / ProRAW",{ scan(3) }),("拍摄机型",{ scan(0) }),
+            ("个人方案",{
+                var actions:[(String,()->Void)] = []
+                for entry in (try? PlanRuntime.library.all()) ?? [] {
+                    let ids = Set(UserDefaults.standard.stringArray(forKey:"works."+entry.file.lastPathComponent) ?? [])
+                    actions.append((entry.plan.name,{ self.setFilter(entry.plan.name) { ids.contains($0.id) } }))
+                }
+                self.toolsMenu("按个人方案",actions.isEmpty ? "还没有保存方案":nil,options:actions)
+            }),
+            ("查找相同静态图",{ scan(1) }),("查找相似画面",{ scan(2) })
+        ])
+    }
     @objc private func filterAlbum() {
         let menu = UIAlertController(title:"筛选相册",message:"镜头与焦距按澄影记录的主画面视角筛选，调色按可还原的配方记录筛选。",preferredStyle:.actionSheet)
         menu.addAction(UIAlertAction(title:"显示全部",style:.default) { _ in self.setFilter("",nil) })
+        menu.addAction(UIAlertAction(title:"日期、地图、相簿与查重…",style:.default) { _ in self.smartLibrary() })
         for (name,n) in [("今天",1),("近 7 天",7),("近 30 天",30)] {
             menu.addAction(UIAlertAction(title:name,style:.default) { _ in
                 let calendar = Calendar.current
@@ -262,6 +340,36 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     @objc private func selectionActions() {
         let selected = entries.filter { picked.contains($0.id) }
         let menu = UIAlertController(title:"已选择 \(selected.count) 项",message:nil,preferredStyle:.actionSheet)
+        menu.addAction(UIAlertAction(title:"本机相簿 · 添加或移出",style:.default) { _ in self.shelves(selected) })
+        let assets = selected.compactMap { $0.ph }
+        if !assets.isEmpty {
+            let star = !assets.allSatisfy { $0.isFavorite }
+            menu.addAction(UIAlertAction(title:star ? "加入系统收藏":"取消系统收藏",style:.default) { _ in
+                PHPhotoLibrary.shared().performChanges({
+                    for a in assets { PHAssetChangeRequest(for:a).isFavorite = star }
+                }) { ok,error in
+                    DispatchQueue.main.async {
+                        if ok { if self.selecting { self.toggleSelect() }; self.reload() }
+                        else { self.panoAlert("未能更新收藏",error?.localizedDescription ?? "") }
+                    }
+                }
+            })
+        }
+        if (2...4).contains(selected.count) {
+            menu.addAction(UIAlertAction(title:"同步缩放对比",style:.default) { _ in
+                self.work("读取对比图") {
+                    var images = [UIImage]()
+                    for e in selected {
+                        let media = try await AlbumMedia.load(e,action:.about)
+                        images.append(UIImage(cgImage:media.preview))
+                    }
+                    return images
+                } done: { self.showTools(PhotoComparison(images:$0)) }
+            })
+        }
+        if selected.contains(where:{ !$0.isVideo }) {
+            menu.addAction(UIAlertAction(title:"批量尺寸、格式和水印",style:.default) { _ in self.showTools(PhotoExport(entries:selected)) })
+        }
         if selected.count > 1, selected.allSatisfy({ $0.isLive }) {
             menu.addAction(UIAlertAction(title:"按时间合并实况为视频",style:.default) { _ in
                 self.view.isUserInteractionEnabled = false; self.titleLabel.text = "正在合并…"

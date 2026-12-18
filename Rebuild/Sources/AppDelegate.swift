@@ -16,6 +16,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let support = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
         let needsSetup = CameraFirstRun.shouldShow(.standard,support:support)
         AppLog.boot()
+        SessionHealth.shared.start()
         if SettingsStore.bool("uiReset") {
             SettingsStore.set("uiScale","100"); SettingsStore.set("fontScale","100")
         }

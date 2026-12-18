@@ -31,8 +31,21 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
     private let library = PlanRuntime.library
     private var items = [PlanLibrary.Entry]()
     private var group:String?
+    private var choosingFolder = false
+    private func syncFolder() {
+        let alert = UIAlertController(title:"同步方案快照",message:"选择自己的 iCloud 云盘或其他文件夹。会把全部方案参数与介绍写入 LucidaPlans 子目录，并合并新版本。封面、照片和自定义素材不上传。下次选同一文件夹再次同步。",preferredStyle:.alert)
+        alert.addAction(UIAlertAction(title:"取消",style:.cancel))
+        alert.addAction(UIAlertAction(title:"选择文件夹",style:.default) { _ in
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes:[.folder],asCopy:false)
+            self.choosingFolder = true; picker.delegate = self; self.present(picker,animated:true)
+        })
+        present(alert,animated:true)
+    }
     @objc private func groups() {
         let menu = UIAlertController(title:"筛选方案",message:nil,preferredStyle:.actionSheet)
+        if !onboarding {
+            menu.addAction(UIAlertAction(title:"同步至 iCloud 云盘或文件夹",style:.default) { _ in self.syncFolder() })
+        }
         for name in ["全部"] + PlanTools.categories {
             menu.addAction(UIAlertAction(title:name,style:.default) { _ in
                 self.group = name == "全部" ? nil : name; self.reloadPlans()
@@ -99,7 +112,7 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
         navigationController?.navigationBar.prefersLargeTitles = true
         navigationController?.view.tintColor = .systemYellow
         navigationController?.overrideUserInterfaceStyle = .dark
-        navigationItem.leftBarButtonItems = [UIBarButtonItem(title:"分类",style:.plain,target:self,action:#selector(groups)),UIBarButtonItem(image:UIImage(systemName:"qrcode.viewfinder"),style:.plain,target:self,action:#selector(scanCode))]
+        navigationItem.leftBarButtonItems = [UIBarButtonItem(title:"分类与同步",style:.plain,target:self,action:#selector(groups)),UIBarButtonItem(image:UIImage(systemName:"qrcode.viewfinder"),style:.plain,target:self,action:#selector(scanCode))]
         reloadPlans()
     }
     @objc private func finish() { dismiss(animated:true) }
@@ -157,8 +170,57 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
             return
         }
         let item = items[path.row]
-        let menu = UIAlertController(title:item.plan.name,message:item.plan.summary,preferredStyle:.actionSheet)
-        menu.addAction(UIAlertAction(title:"应用方案",style:.default) { [weak self] _ in self?.preview(item.plan,importing:false) })
+        let menu = UIAlertController(title:item.plan.name,message:item.plan.summary+"\n"+item.plan.introduction,preferredStyle:.actionSheet)
+        if !onboarding {
+            menu.addAction(UIAlertAction(title:"作者、适用场景及介绍",style:.default) { _ in
+                let box = UIAlertController(title:"编辑方案资料",message:"文字会随方案一起导出。",preferredStyle:.alert)
+                for (title,value) in [("作者",item.plan.author),("适用场景",item.plan.scene),("介绍",item.plan.details)] {
+                    box.addTextField { $0.placeholder = title; $0.text = value }
+                }
+                box.addAction(UIAlertAction(title:"取消",style:.cancel))
+                box.addAction(UIAlertAction(title:"保存",style:.default) { [weak box] _ in
+                    guard let fields = box?.textFields else { return }
+                    var p = item.plan
+                    p.author = fields[0].text; p.scene = fields[1].text; p.details = fields[2].text
+                    do { try self.library.save(p,replacing:item); self.reloadPlans() } catch { self.panoAlert("保存失败",error.localizedDescription) }
+                })
+                self.present(box,animated:true)
+            })
+            menu.addAction(UIAlertAction(title:"复制为新方案",style:.default) { _ in
+                do {
+                    var p = item.plan; p.name = try self.library.importedName(p.name)
+                    try self.library.save(p)
+                    if let copy = try self.library.all().first(where:{ $0.plan.name == p.name }) {
+                        try? FileManager.default.copyItem(at:PlanTools.cover(item),to:PlanTools.cover(copy))
+                    }
+                    self.reloadPlans()
+                } catch { self.panoAlert("复制失败",error.localizedDescription) }
+            })
+            menu.addAction(UIAlertAction(title:"版本历史与恢复",style:.default) { _ in
+                let urls = (try? FileManager.default.contentsOfDirectory(at:self.library.history(item),includingPropertiesForKeys:[.creationDateKey])) ?? []
+                let options:[(String,()->Void)] = urls.sorted { $0.lastPathComponent > $1.lastPathComponent }.compactMap { url in
+                    guard let old = try? PersonalPlan.read(url,catalog:self.library.catalog) else { return nil }
+                    let created = try? url.resourceValues(forKeys:[.creationDateKey]).creationDate
+                    return ((created?.formatted() ?? "")+" · "+old.name,{
+                        self.confirm("恢复历史设置？",old.summary,"恢复") {
+                            var restored = old; restored.name = item.plan.name
+                            try self.library.save(restored,replacing:item)
+                        }
+                    })
+                }
+                if options.isEmpty { self.panoAlert("暂无历史","更新方案后会保留修改前的参数。") }
+                else { self.toolsMenu("版本历史",options:options) }
+            })
+            menu.addAction(UIAlertAction(title:"分享海报（含封面和二维码）",style:.default) { _ in
+                do {
+                    let image = try PlanDrive.poster(item)
+                    let vc = UIActivityViewController(activityItems:[image],applicationActivities:nil)
+                    vc.popoverPresentationController?.sourceView = self.view
+                    self.present(vc,animated:true)
+                } catch { self.panoAlert("无法生成海报",error.localizedDescription) }
+            })
+        }
+        menu.addAction(UIAlertAction(title:"预览、对比与应用方案",style:.default) { [weak self] _ in self?.preview(item.plan,importing:false) })
         menu.addAction(UIAlertAction(title:"分类与桌面快捷入口",style:.default) { _ in self.organize(item) })
         if !onboarding {
             menu.addAction(UIAlertAction(title:"用当前取景作封面（仅本机）",style:.default) { _ in
@@ -198,7 +260,7 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
             menu.addAction(UIAlertAction(title:"用当前设置更新方案",style:.default) { [weak self] _ in
                 self?.confirm("更新「\(item.plan.name)」？","会用当前设置替换此方案的内容。","更新") {
                     var update = try PlanRuntime.snapshot(item.plan.name).plan
-                    update.category = item.plan.category
+                    update.category = item.plan.category; update.author = item.plan.author; update.scene = item.plan.scene; update.details = item.plan.details
                     try self?.library.save(update,replacing:item)
                 }
             })
@@ -241,6 +303,14 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
     }
 
     private func preview(_ plan:PersonalPlan,importing:Bool) {
+        guard !onboarding,let base = try? PlanRuntime.snapshot("当前设置").plan else { confirmPlan(plan,importing:importing); return }
+        showTools(PlanReview(baseline:base,plan:plan,compare:items.map { $0.plan },photo:PlanTools.preview?(),importing:importing) { [weak self] mode in
+            self?.dismiss(animated:true) {
+                if mode >= 0 { self?.confirmPlan(mode == 0 ? plan:plan.partial(base,color:mode == 1),importing:importing) }
+            }
+        })
+    }
+    private func confirmPlan(_ plan:PersonalPlan,importing:Bool) {
         busy = true
         Task {
             defer { busy = false }
@@ -290,10 +360,16 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
     private func clearExport() {
         if let dir = exportFolder { try? FileManager.default.removeItem(at:dir); exportFolder = nil }
     }
-    func documentPickerWasCancelled(_ controller:UIDocumentPickerViewController) { clearExport() }
+    func documentPickerWasCancelled(_ controller:UIDocumentPickerViewController) { choosingFolder = false; clearExport() }
     func documentPicker(_ controller:UIDocumentPickerViewController,didPickDocumentsAt urls:[URL]) {
         if exportFolder != nil { clearExport(); return }
         guard let file = urls.first else { return }
-        importURL(file)
+        if choosingFolder {
+            choosingFolder = false
+            let lib = library
+            work("同步个人方案") { try PlanDrive.sync(file,lib) } done: { note in
+                self.reloadPlans(); self.panoAlert("同步结果",note)
+            }
+        } else { importURL(file) }
     }
 }

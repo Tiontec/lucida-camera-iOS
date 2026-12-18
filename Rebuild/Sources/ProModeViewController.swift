@@ -48,6 +48,21 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private var slowMo = false
     private weak var intervalSwitch: UISwitch?
     private var seriesKind = 0
+    private var skyMode = 0
+    private var appleLog = false
+    private var megapixels = 0
+    private var magnifier = false
+    private var lookPreview = false
+    private var simulatedEV:Float = 0
+    private let assist = UIImageView()
+    private let levels = UIProgressView(progressViewStyle:.bar)
+    private let lab = ExposureLab()
+    private var mergeSeries = false
+    private var focusFrames = [Data]()
+    private var brackets = [Int64:[Data]]()
+    private var intervalMovie = false
+    private var collecting = false
+    private var intervalIDs = Set<Int64>()
     private var seriesBusy = false
     private var sequenceNumber = 0
     private var focusSteps = [Float]()
@@ -61,31 +76,23 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         let sessionNumber = sequenceNumber
         if seriesKind == 1 {
             guard let d = device,d.isLockingFocusWithCustomLensPositionSupported else { panoAlert("不可用","当前镜头不支持手动对焦。"); return }
-            wasManual = focusManual; oldPosition = focusPos
+            focusFrames.removeAll(); wasManual = focusManual; oldPosition = focusPos
             let p = d.lensPosition
             let lo = min(0.7,max(0,p-0.15))
             focusSteps = [lo,lo+0.15,min(1,lo+0.30)]
             seriesBusy = true; view.isUserInteractionEnabled = false; advanceFocus()
         } else {
-            let trails = seriesKind == 3
-            seriesBusy = true; view.isUserInteractionEnabled = false
-            infoLabel.text = "合成长曝光 · 保持手机稳定"
+            let trails = seriesKind == 3 || skyMode == 2
+            let sky = skyMode != 0
+            let seconds = sky ? (trails ? 60:12):(trails ? 8:3)
+            seriesBusy = true; panelStack.isUserInteractionEnabled = false
+            mediaMode.isEnabled = false; resetButton.isEnabled = false
+            infoLabel.text = "合成中 · \(seconds)s · 再按快门提前完成"
             analysisQueue.async {
-                self.stackExposure = LightStack(trails:trails)
-                self.analysisQueue.asyncAfter(deadline:.now()+(trails ? 8:3)) {
-                    let result = Result { try self.stackExposure?.finish() }
-                    self.stackExposure = nil
-                    DispatchQueue.main.async {
-                        self.endSequence()
-                        do {
-                            if let file = try result.get() {
-                                CaptureQueue.shared.save(file) { ok,msg,id in
-                                    DualLibrary.add(id); try? FileManager.default.removeItem(at:file)
-                                    if !ok { self.panoAlert("保存失败",msg ?? "") }
-                                }
-                            }
-                        } catch { self.panoAlert("合成失败",error.localizedDescription) }
-                    }
+                let batch = LightStack(trails:trails,sky:sky)
+                self.stackExposure = batch
+                self.analysisQueue.asyncAfter(deadline:.now()+Double(seconds)) {
+                    if self.stackExposure === batch { self.finishLight() }
                 }
             }
         }
@@ -93,7 +100,24 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             if self?.sequenceNumber == sessionNumber && self?.seriesBusy == true && self?.seriesKind == 1 { self?.endSequence() }
         }
     }
+    private func finishLight() {
+        guard let stack = stackExposure else { return }
+        stackExposure = nil
+        let result = Result { try stack.finish() }
+        DispatchQueue.main.async {
+            self.endSequence()
+            do {
+                let file = try result.get()
+                CaptureQueue.shared.save(file) { ok,msg,id in
+                    DualLibrary.add(id); try? FileManager.default.removeItem(at:file)
+                    if !ok { self.panoAlert("保存失败",msg ?? "") }
+                }
+            } catch { self.panoAlert("合成失败",error.localizedDescription) }
+        }
+    }
     private func endSequence() {
+        panelStack.isUserInteractionEnabled = true; syncCaptureButton()
+        focusFrames.removeAll()
         seriesBusy = false; view.isUserInteractionEnabled = true; focusID = nil
         if seriesKind == 1 {
             focusSteps.removeAll(); focusPos = oldPosition
@@ -314,6 +338,10 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         stage.clipsToBounds = true
         stage.layer.cornerRadius = 14
         stage.layer.cornerCurve = .continuous
+        assist.contentMode = .scaleAspectFill; assist.clipsToBounds = true
+        stage.addSubview(assist)
+        levels.isHidden = true; stage.addSubview(levels)
+        lab.report = { [weak self] title in self?.infoLabel.text = title }
         for v in [zebraOverlay, peakOverlay, gridOverlay, histogramView] as [UIView] {
             v.isUserInteractionEnabled = false; v.isHidden = true; v.backgroundColor = .clear
             stage.addSubview(v)
@@ -339,6 +367,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         tabBar.addTarget(self, action: #selector(modeChanged), for: .valueChanged)
         mediaMode.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
+            if self.mediaMode.selectedSegmentIndex == 0 && self.appleLog { self.setAppleLog(false) }
             if self.mediaMode.selectedSegmentIndex == 0 && self.slowMo { self.setSlowMo(false) }
             self.setInterval(false); self.syncCaptureButton()
         }, for: .valueChanged)
@@ -389,7 +418,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         panelStack.translatesAutoresizingMaskIntoConstraints = false
         panelScroll.addSubview(panelStack)
         buildPanel()
-        let groups = [2,1,1,2,2,2,0,0,3,3,3,3,3,4,4,4,4,4,4,5,1,0,2,4]
+        let groups = [2,1,1,2,2,2,0,0,3,3,3,3,3,4,4,4,4,4,4,5,1,0,2,4,0,0,3,3,4,4,4,4,4]
         for (row, group) in zip(panelStack.arrangedSubviews, groups) {
             toolRows[group, default: []].append(row)
         }
@@ -470,7 +499,10 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         segments["格式"]?.isEnabled = photo
         switches["包围曝光"]?.isEnabled = photo && photoFormat < 2 && mode != .m && mode != .s && photoOutput.maxBracketedCapturePhotoCount >= 3
         switches["照片 LOG"]?.isEnabled = photo && photoFormat == 0
-        switches["120 fps"]?.isEnabled = !recording && !configuringRate
+        switches["120 fps"]?.isEnabled = !recording && !configuringRate && !appleLog
+        switches["Apple Log"]?.isEnabled = !recording && !configuringRate && !slowMo
+        segments["像素"]?.isEnabled = photo && !configuringRate && !intervalMode
+        levels.isHidden = !recording
         if switches["包围曝光"]?.isEnabled == false { bracketMode = false; switches["包围曝光"]?.isOn = false }
         if switches["照片 LOG"]?.isEnabled == false { logOn = false; switches["照片 LOG"]?.isOn = false }
         shutterBtn.backgroundColor = mediaMode.selectedSegmentIndex == 1 || recording ? .systemRed : .white
@@ -483,6 +515,8 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         CATransaction.begin(); CATransaction.setDisableActions(true)
         previewLayer?.frame = stage.bounds
         CATransaction.commit()
+        assist.frame = stage.bounds
+        levels.frame = CGRect(x:20,y:12,width:max(1,stage.bounds.width-40),height:5)
         for v in [zebraOverlay, peakOverlay, gridOverlay] as [UIView] { v.frame = stage.bounds }
         resetButton.frame = CGRect(x:w-94,y:10,width:84,height:42)
         histogramView.frame = CGRect(x: 10, y: 10, width: min(132, w * 0.36), height: 75)
@@ -530,7 +564,18 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         help.font = .systemFont(ofSize:12); help.numberOfLines = 0; help.textColor = mint
         help.text = "P 自动曝光   EV 调补偿   S 固定快门、自动 ISO   M 手调快门与 ISO"
         panelStack.addArrangedSubview(help)
-        addSeg("合成",["单张","焦点×3","柔水3s","光轨8s"],0) { [weak self] i in self?.seriesKind = i }
+        addSeg("合成",["单张","焦点×3","柔水3s","光轨8s"],0) { [weak self] i in self?.seriesKind = i; self?.skyMode = 0; self?.segments["星空"]?.selectedSegmentIndex = 0 }
+        addToggle("中央放大 2.5×",false) { [weak self] in self?.magnifier = $0 }
+        addSeg("峰值",["薄荷","黄","红","蓝"],0) { [weak self] i in self?.peakOverlay.ink = [UIColor.systemMint,.systemYellow,.systemRed,.systemBlue][i] }
+        addToggle("监看电影 LUT",false) { [weak self] in self?.lookPreview = $0 }
+        addSlider("预览 EV",-3...3,0,"EV") { [weak self] in self?.simulatedEV = $0 }
+        addSeg("像素",["自动","24 MP","48 MP"],0) { [weak self] in self?.changeSize($0) }
+        addToggle("Apple Log",false) { [weak self] in self?.setAppleLog($0) }
+        addToggle("曝光或焦点合成",false) { [weak self] in self?.mergeSeries = $0 }
+        addToggle("间隔另存视频",false) { [weak self] in self?.intervalMovie = $0 }
+        addSeg("星空",["关","星夜 12s","星轨 60s"],0) { [weak self] i in
+            self?.skyMode = i; self?.seriesKind = 0; self?.segments["合成"]?.selectedSegmentIndex = 0
+        }
     }
 
     private func proButton(_ title: String, _ action: @escaping () -> Void) -> UIButton {
@@ -728,10 +773,107 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         }
     }
 
+    private func finishIntervalIfReady() {
+        if collecting && intervalIDs.isEmpty && !intervalMode {
+            collecting = false; lab.finishInterval()
+        }
+    }
+    private func changeSize(_ index:Int) {
+        guard #available(iOS 16.0,*),let d = device,ready,!recording,!configuringRate,!intervalMode else {
+            segments["像素"]?.selectedSegmentIndex = megapixels
+            infoLabel.text = "高像素需 iOS 16 及可用的拍照配置"; return
+        }
+        let options = d.activeFormat.supportedMaxPhotoDimensions.sorted { $0.width < $1.width }
+        guard let size = options.first(where:{ dim in
+            let mp = Int(dim.width)*Int(dim.height)/1000000
+            return index == 0 || (index == 1 ? (21...27).contains(mp):mp >= 44)
+        }) else {
+            segments["像素"]?.selectedSegmentIndex = megapixels
+            let sizes = options.map { "\($0.width) × \($0.height)" }.joined(separator:"、")
+            panoAlert("此镜头不支持该规格","单张 JPEG / HEIF 可用尺寸 "+sizes)
+            return
+        }
+        configuringRate = true; syncCaptureButton()
+        sessionQueue.async {
+            self.session.beginConfiguration()
+            self.photoOutput.maxPhotoDimensions = size
+            self.session.commitConfiguration()
+            DispatchQueue.main.async {
+                self.megapixels = index; self.configuringRate = false; self.syncCaptureButton()
+                self.infoLabel.text = "单张上限 \(size.width) × \(size.height)"
+            }
+        }
+    }
+    private func setAppleLog(_ on:Bool) {
+        guard #available(iOS 17.0,*),!recording,!configuringRate,!slowMo,ready,let d = device else {
+            switches["Apple Log"]?.isOn = appleLog; infoLabel.text = "Apple Log 需 iOS 17 和兼容设备"; return
+        }
+        configuringRate = true; setInterval(false); syncCaptureButton()
+        sessionQueue.async {
+            let supported = d.formats.filter { format in
+                let dim = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                return dim.width <= 3840 && dim.height <= 2160 && format.supportedColorSpaces.contains(.appleLog)
+                    && format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+            }.sorted { CMVideoFormatDescriptionGetDimensions($0.formatDescription).width > CMVideoFormatDescriptionGetDimensions($1.formatDescription).width }
+            self.session.beginConfiguration()
+            if on && !self.session.outputs.contains(where:{ $0 === self.movieOutput }) && self.session.canAddOutput(self.movieOutput) {
+                self.session.addOutput(self.movieOutput)
+            }
+            var success = false
+            if on,let format = supported.first,self.session.canSetSessionPreset(.inputPriority),
+               let connection = self.movieOutput.connection(with:.video),self.movieOutput.availableVideoCodecTypes.contains(.hevc),
+               (try? d.lockForConfiguration()) != nil {
+                self.session.automaticallyConfiguresCaptureDeviceForWideColor = false
+                self.session.sessionPreset = .inputPriority
+                d.activeFormat = format
+                d.activeColorSpace = .appleLog
+                d.activeVideoMinFrameDuration = CMTime(value:1,timescale:30)
+                d.activeVideoMaxFrameDuration = CMTime(value:1,timescale:30)
+                self.movieOutput.setOutputSettings([AVVideoCodecKey:AVVideoCodecType.hevc],for:connection)
+                d.unlockForConfiguration(); success = true
+            } else if !on {
+                if (try? d.lockForConfiguration()) != nil {
+                    if d.activeFormat.supportedColorSpaces.contains(.sRGB) { d.activeColorSpace = .sRGB }
+                    d.unlockForConfiguration()
+                }
+                self.session.automaticallyConfiguresCaptureDeviceForWideColor = true
+                if self.session.canSetSessionPreset(.photo) { self.session.sessionPreset = .photo }
+            }
+            self.session.commitConfiguration()
+            let enabled = success && d.activeColorSpace == .appleLog
+            DispatchQueue.main.async {
+                self.appleLog = enabled; self.configuringRate = false
+                self.switches["Apple Log"]?.isOn = enabled
+                if enabled { self.mediaMode.selectedSegmentIndex = 1; self.infoLabel.text = "Apple Log · HEVC · 30 fps" }
+                if on && !enabled { self.panoAlert("Apple Log 不可用","请检查镜头、系统和 HEVC 录像支持。") }
+                self.syncCapabilities(); self.syncCaptureButton()
+            }
+        }
+    }
+    private func updateAssist(_ buffer:CVPixelBuffer) {
+        let zoom = magnifier,ev = simulatedEV,lut = lookPreview
+        guard zoom || ev != 0 || lut else {
+            DispatchQueue.main.async { if self.assist.image != nil { self.assist.image = nil } }
+            return
+        }
+        var input = CIImage(cvPixelBuffer:buffer).oriented(.right)
+        if zoom {
+            let box = input.extent
+            input = input.cropped(to:box.insetBy(dx:box.width*0.3,dy:box.height*0.3))
+        }
+        let k = min(1,960/max(1,input.extent.height))
+        input = input.transformed(by:CGAffineTransform(scaleX:k,y:k))
+        if lut { input = Cinema.process(input,name:Cinema.choice,amount:Cinema.amount,sharpen:false) }
+        if ev != 0 { input = input.applyingFilter("CIExposureAdjust",parameters:["inputEV":ev]) }
+        guard let cg = StudioColor.context.createCGImage(input,from:input.extent) else { return }
+        DispatchQueue.main.async { self.assist.image = UIImage(cgImage:cg) }
+    }
     private func setInterval(_ on: Bool) {
         intervalTimer?.invalidate(); intervalTimer = nil
         intervalMode = on && mediaMode.selectedSegmentIndex == 0 && !recording && ready
         intervalSwitch?.isOn = intervalMode
+        segments["像素"]?.isEnabled = !intervalMode && !recording && !configuringRate
+        finishIntervalIfReady()
         guard intervalMode else { return }
         let sec = max(1, intervalSec)
         intervalTimer = Timer.scheduledTimer(withTimeInterval: Double(sec), repeats: true) { [weak self] _ in
@@ -860,10 +1002,12 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     // MARK: - 拍照
 
     @objc private func shutterTapped() {
-        guard ready else { return }
+        guard ready,!configuringRate else { return }
+        if seriesBusy && seriesKind != 1 { analysisQueue.async { self.finishLight() }; return }
         if recording { sessionQueue.async { self.movieOutput.stopRecording() }; return }
         if mediaMode.selectedSegmentIndex == 1 { recordTapped(); return }
         guard photoOutput.connection(with: .video)?.isActive == true else { return }
+        if appleLog { infoLabel.text = "Apple Log 仅录像"; return }
         if slowMo { infoLabel.text = "慢动作模式只录像：长按快门录制"; return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if photoFormat == 1 && !photoOutput.availablePhotoCodecTypes.contains(.hevc) {
@@ -872,7 +1016,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         }
         if seriesBusy { return }
         if CaptureQueue.lowSpace { setInterval(false); panoAlert("空间不足","请先清理手机存储。"); return }
-        if seriesKind != 0 { advancedPhoto(); return }
+        if seriesKind != 0 || skyMode != 0 { advancedPhoto(); return }
         if bracketMode {
             // 包围曝光：一次快门连拍 -2 / 0 / +2 三张。只能在自动曝光下做（P / A 档）；RAW 下不做。
             if mode == .m || mode == .s {
@@ -886,6 +1030,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 let bracketed = biases.map { AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: $0) }
                 let codec: AVVideoCodecType = photoFormat == 1 ? .hevc : .jpeg
                 let bs = AVCapturePhotoBracketSettings(rawPixelFormatType: 0, processedFormat: [AVVideoCodecKey: codec], bracketedSettings: bracketed)
+                if mergeSeries { brackets[bs.uniqueID] = [] }
                 captureProPhoto(bs)
                 return
             }
@@ -902,10 +1047,17 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             }
         default: settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
         }
+        if #available(iOS 16.0,*),photoFormat < 2,megapixels > 0,let d = device {
+            let limit = photoOutput.maxPhotoDimensions
+            if d.activeFormat.supportedMaxPhotoDimensions.contains(where:{ $0.width == limit.width && $0.height == limit.height }) {
+                settings.maxPhotoDimensions = limit
+            }
+        }
         captureProPhoto(settings)
     }
 
     private func captureProPhoto(_ settings:AVCapturePhotoSettings) {
+        if intervalMode && intervalMovie { collecting = true; intervalIDs.insert(settings.uniqueID) }
         optionLock.lock()
         captureOptions[settings.uniqueID] = (photoFormat,logOn)
         optionLock.unlock()
@@ -915,6 +1067,9 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     func photoOutput(_ output:AVCapturePhotoOutput,didFinishCaptureFor resolvedSettings:AVCaptureResolvedPhotoSettings,error:Error?) {
         optionLock.lock(); captureOptions[resolvedSettings.uniqueID] = nil; optionLock.unlock()
         DispatchQueue.main.async {
+            let id = resolvedSettings.uniqueID
+            self.intervalIDs.remove(id); self.finishIntervalIfReady()
+            self.brackets[id] = nil
             if self.focusID == resolvedSettings.uniqueID {
                 self.focusID = nil
                 if error != nil { self.endSequence() } else { self.advanceFocus() }
@@ -933,6 +1088,16 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pro-\(UUID().uuidString).\(ext)")
         try? outData.write(to: tmp)
         DispatchQueue.main.async {
+            let key = photo.resolvedSettings.uniqueID
+            if !photo.isRawPhoto {
+                if self.intervalIDs.contains(key) { self.lab.addInterval(data) }
+                if self.focusID == key && self.mergeSeries {
+                    self.focusFrames.append(data)
+                    if self.focusFrames.count == 3 { self.lab.fuse(self.focusFrames,focus:true) }
+                }
+                self.brackets[key]?.append(data)
+                if let batch = self.brackets[key],batch.count == 3 { self.lab.fuse(batch,focus:false) }
+            }
             CaptureQueue.shared.save(tmp) { ok, msg, id in
                 if ok { DualLibrary.add(id) } else { self.panoAlert("保存失败", msg ?? "无法保存照片") }
                 try? FileManager.default.removeItem(at: tmp)
@@ -1129,7 +1294,11 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private func resetAll() {
         guard ready, !recording, !configuringRate, let d = device else { return }
         setInterval(false)
+        if appleLog { setAppleLog(false) }
         if slowMo { setSlowMo(false) }
+        if megapixels > 0 && !configuringRate { changeSize(0) }
+        magnifier = false; lookPreview = false; simulatedEV = 0; skyMode = 0; mergeSeries = false; intervalMovie = false
+        peakOverlay.ink = .systemMint
         for sw in switches.values { sw.isOn = false }
         for control in segments.values { control.selectedSegmentIndex = 0 }
         seriesKind = 0; bracketMode = false; logOn = false; photoFormat = 0; intervalSec = 5
@@ -1184,6 +1353,8 @@ extension ProModeViewController {
             guard let self = self else { return }
             self.micDB = self.micDB * 0.7 + db * 0.3                        // 平滑，数字不乱跳
             let v = max(-60, min(0, self.micDB))
+            self.levels.progressTintColor = v > -3 ? .systemRed:(v > -12 ? .systemYellow:.systemGreen)
+            self.levels.progress = (v+60)/60
             self.micText = String(format: "🎙 %.0f dB", v)
         }
     }
@@ -1195,6 +1366,7 @@ extension ProModeViewController: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard !frameBusy, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         if let stack = stackExposure { stack.add(pb,at:CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds); return }
         frameBusy = true
+        updateAssist(pb)
         analyzeFrame(pb)
         analysisQueue.asyncAfter(deadline: .now() + 0.08) { [weak self] in self?.frameBusy = false }
     }
@@ -1225,6 +1397,7 @@ final class ProZebraOverlay: UIView {
 /// 对焦峰值：在分析帧里找「亮度变化剧烈」的地方（对焦清楚的边缘梯度大，没对焦的边缘发虚、梯度小），
 /// 把这些地方画成青色小格子。cells 是 cols × rows 的网格，每格是否有清晰边缘。
 final class ProPeakOverlay: UIView {
+    var ink = UIColor.systemMint { didSet { setNeedsDisplay() } }
     private var cells: [Bool] = []
     private var cols = 0, rows = 0
     override init(frame: CGRect) { super.init(frame: frame); backgroundColor = .clear; isOpaque = false }
@@ -1237,7 +1410,7 @@ final class ProPeakOverlay: UIView {
     override func draw(_ rect: CGRect) {
         guard cols > 0, rows > 0, cells.count == cols * rows, let c = UIGraphicsGetCurrentContext() else { return }
         let cw = bounds.width / CGFloat(cols), ch = bounds.height / CGFloat(rows)
-        c.setFillColor(UIColor(red: 0.1, green: 1.0, blue: 0.7, alpha: 0.85).cgColor)
+        c.setFillColor(ink.withAlphaComponent(0.85).cgColor)
         for y in 0..<rows {
             for x in 0..<cols where cells[y * cols + x] {
                 c.fill(CGRect(x: CGFloat(x) * cw, y: CGFloat(y) * ch, width: cw, height: ch).insetBy(dx: cw * 0.2, dy: ch * 0.2))

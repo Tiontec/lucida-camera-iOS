@@ -32,7 +32,9 @@ def validate(name, data, version, build, sha):
         require(z.testzip() is None, "Damaged package")
         if name.endswith(".zip"):
             require(z.comment.decode() == sha, "Source commit differs")
-            for path in ("project.yml", "CHANGES.md", ".github/workflows/ios.yml"):
+            paths = ["project.yml", "CHANGES.md", ".github/workflows/ios.yml", "Widget/LucidaWidget.swift"]
+            paths.extend(p.as_posix() for p in Path("Rebuild/Sources").rglob("*.swift"))
+            for path in paths:
                 require(z.read(path) == Path(path).read_bytes(), "Source mismatch: " + path)
         else:
             prefix = "Payload/LucidaRebuild.app/"
@@ -41,6 +43,12 @@ def validate(name, data, version, build, sha):
                     "IPA version or build differs")
             require(info["CFBundleIdentifier"] == "com.lucida.rebuild.ios", "Wrong app")
             require(z.getinfo(prefix + info["CFBundleExecutable"]).file_size > 0, "Missing executable")
+            widget = prefix + "PlugIns/LucidaWidget.appex/"
+            extension = plistlib.loads(z.read(widget + "Info.plist"))
+            require(extension["CFBundleIdentifier"] == info["CFBundleIdentifier"] + ".widget", "Wrong widget")
+            require(extension["CFBundleShortVersionString"] == version and extension["CFBundleVersion"] == build,
+                    "Widget version or build differs")
+            require(z.getinfo(widget + extension["CFBundleExecutable"]).file_size > 0, "Missing widget executable")
 
 
 def publish():

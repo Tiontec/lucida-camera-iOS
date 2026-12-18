@@ -12,6 +12,20 @@ enum PersonalPlanTests {
         var profile = StudioProfile()
         let rgb = StudioCube(profile).rgb(0.5,0.2,0.8)
         precondition(abs(rgb[0]-0.5)<0.0001 && abs(rgb[1]-0.2)<0.0001 && abs(rgb[2]-0.8)<0.0001)
+        var advanced = StudioProfile()
+        advanced["目标色相"] = 120; advanced["替换强度"] = 100
+        let cube = StudioCube(advanced)
+        precondition(cube.rgb(1,0,0) == [0,1,0] && cube.rgb(0,0,1) == [0,0,1])
+        advanced["高光柔化"] = 100; advanced["阴影染色"] = 80
+        let graded = StudioCube(advanced)
+        precondition(graded.rgb(1,1,1)[1] < 1 && graded.rgb(0,0,0)[0] > 0)
+        let lut = graded.cubeText(9).split(separator:"\n")
+        precondition(lut.count == 733 && lut[1] == "LUT_3D_SIZE 9")
+        for line in lut.dropFirst(4) {
+            let components = line.split(separator:" ").compactMap { Float($0) }
+            precondition(components.count == 3 && components.allSatisfy { $0.isFinite && (0...1).contains($0) })
+        }
+        print("PASS targeted hue replacement, shadow tint, highlights and cube file")
         profile["快门颜色"] = 2; profile["实况帧率"] = 4; profile["红中间调"] = 20
         profile["快门颜色"] = 999
         precondition(profile.valid && profile["快门颜色"] == 2 && profile.fps == 120)
@@ -71,7 +85,14 @@ enum PersonalPlanTests {
         try library.save(twin)
         do { try library.save(plan); preconditionFailure("same-name overwrite") } catch is PlanError {}
         var rename = plan; rename.name = "夜拍"
+        rename.author = "摄影师"; rename.scene = "城市"; rename.details = "霓虹灯"
         try library.save(rename,replacing:list[0])
+        let history = try fm.contentsOfDirectory(at:library.history(list[0]),includingPropertiesForKeys:nil)
+        let archived = try PersonalPlan.read(history[0],catalog:catalog)
+        precondition(history.count == 1 && archived == plan)
+        var tooLong = rename; tooLong.details = String(repeating:"x",count:241)
+        do { try tooLong.validate(catalog); preconditionFailure("invalid description") } catch is PlanError {}
+        print("PASS plan description bounds and rollback copy")
         let renamed = try library.all()
         precondition(renamed.count == 2 && renamed.contains { $0.plan == rename })
         print("PASS round-trip with \(settings.count) settings, pro, color, save, conflict, rename")

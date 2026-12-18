@@ -132,6 +132,15 @@ struct AlbumMedia {
         }
         lines += [dimensions, position]
         if action == .about {
+            if let note = CaptureNote.read(entry.id) {
+                lines += ["## 澄影拍摄记录","版本  \(note.version) (\(note.build)) · \(note.device)"]
+                if let facts = note.facts { lines.append(facts) }
+                if let p = note.plan { lines.append("拍摄时方案快照  \(p.rear.preset) · \(p.filter) · \(p.film)") }
+            }
+            if let recipe = OriginalVault.read(OriginalVault.folder(entry.id)) {
+                let fields = recipe.values.sorted { $0.key < $1.key }.map { $0.key+" "+String(format:"%.2f",$0.value) }
+                lines.append("调色参数  "+fields.joined(separator:" · "))
+            }
             lines += ["## 文件信息", "文件类型  " + (filename as NSString).pathExtension.uppercased()]
             if let bytes = data, let src = CGImageSourceCreateWithData(bytes as CFData,nil) {
                 if let type = CGImageSourceGetType(src) { lines.append("格式  " + (type as String)) }

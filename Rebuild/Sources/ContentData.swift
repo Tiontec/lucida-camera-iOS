@@ -8,7 +8,18 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.0.3", date: "2026-12-18", group: "new", items: [
+        UpdateEntry(version: "6.5.0", date: "2026-12-18", group: "new", items: [
+            UpdateItem(title: "高级调色", body: "吸管取色、局部色相替换、阴影中调高光分级、RGB 波形、撤销重做、版本对照与 .cube 导出。基础调色和已有预设保留。"),
+            UpdateItem(title: "实况编辑", body: "拖动时间轴或逐帧选择封面，按清晰度和睁眼估计推荐画面。新增长曝光、音量和淡入淡出、安静段降噪、高帧素材慢放及成片规格检查。"),
+            UpdateItem(title: "多帧与场景", body: "精细模式按内存使用亚像素配准叠帧。相机工具可分析明暗、运动、人脸和低反差，给出拍摄建议。"),
+            UpdateItem(title: "专业模式", body: "增加中央放大、峰值颜色、LUT 和曝光监看、录音电平条、兼容镜头的 Apple Log 和 24/48 MP 请求。包围曝光和焦点序列可额外合成，新增星夜、星轨和间隔视频。"),
+            UpdateItem(title: "相册", body: "支持年月日、地图、机型、RAW、个人方案筛选，本机相簿、系统收藏、相似画面与相同静态图查找、同步缩放对比和批量导出。"),
+            UpdateItem(title: "个人方案", body: "样张对照和参数差异、只导入调色或界面、复制、介绍和历史版本、分享海报及手动云盘文件夹同步。"),
+            UpdateItem(title: "全景", body: "预览只刷新受影响区域，紫色标记重叠差异。加入多视角背景判断、双屏查看和本机全景之间的导览链接。"),
+            UpdateItem(title: "拍摄检查", body: "增加存储估算、成片帧率与分辨率检查、镜头能力和可分享的性能报告。符合条件的保存失败会自动重试一次。"),
+            UpdateItem(title: "时光复拍", body: "按可用记录匹配参考焦距、恢复本机拍摄参数、查看照片地点，连续对齐后可自动拍一张，支持拼图与渐变视频。"),
+        ]),
+        UpdateEntry(version: "6.0.3", date: "2026-12-18", group: "old", items: [
             UpdateItem(title: "实况翻页", body: "翻页停稳后默认静音预览拍照帧前后各半秒，继续滑动即停。轻点橙黄色实况标记或按住照片，仍可完整播放。"),
             UpdateItem(title: "预览时长", body: "在「设置 → 拍摄工作室 → 快门与操作 → 实况翻页预览」选择居中 1 秒、居中 1.5 秒、系统短预览、完整播放或关闭。"),
             UpdateItem(title: "兼容性", body: "缺少拍照时间标记时取视频中点，无法及时读取片段时使用系统短预览。预览不会更改原片。"),

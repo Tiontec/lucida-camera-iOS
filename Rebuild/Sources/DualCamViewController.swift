@@ -1304,6 +1304,12 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let gesture = UITapGestureRecognizer(target:self,action:#selector(leaveMinimal))
         gesture.numberOfTouchesRequired = 2; stage.addGestureRecognizer(gesture)
         repeatGuide.snapshot = PlanTools.preview
+        repeatGuide.onAligned = { [weak self] in
+            guard let self = self,self.mode == .photo,self.presentedViewController == nil,
+                  self.view.window != nil,UIApplication.shared.applicationState == .active,!self.recUI,
+                  !self.counting,!self.engine.isRecording else { return }
+            self.shutterTapped()
+        }
         stage.addSubview(repeatGuide.image); stage.addSubview(repeatGuide.hint); repeatGuide.stop()
         stats.numberOfLines = 0; stats.backgroundColor = .black.withAlphaComponent(0.65)
         stats.textColor = .white; stats.textAlignment = .center; stats.font = .monospacedDigitSystemFont(ofSize:11,weight:.medium)
@@ -1360,6 +1366,61 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             }
         }
     }
+    private func repeatActions() {
+        let guide = repeatGuide
+        var list:[(String,()->Void)] = []
+        if guide.place != nil { list.append(("在地图查看拍摄点",{ guide.openMap() })) }
+        if let focal = guide.mm,focal > 0 {
+            list.append(("匹配约 \(focal) mm 视角",{
+                let back = self.mainIsBack
+                guard let camera = back ? self.engine.backDevice:self.engine.frontDevice else { return }
+                let fov = Double(camera.activeFormat.videoFieldOfView)
+                let now = 18*Double(camera.videoZoomFactor)/tan(max(1,fov) * .pi/360)
+                let z = self.engine.currentZoom(back:back)*CGFloat(Double(focal)/max(1,now))
+                self.engine.setZoom(back:back,z)
+                let actual = self.engine.currentZoom(back:back)
+                self.syncZoomRange(resetTo:actual); self.zoomSettled(actual)
+            }))
+        }
+        if let id = guide.id,let plan = CaptureNote.read(id)?.plan {
+            list.append(("恢复本机拍摄方案和调色",{
+                do {
+                    let runtime = try PlanRuntime.resolve(plan)
+                    self.activatePlan(runtime) { ok,note in self.say(note ?? (ok ? "已应用":"恢复失败")) }
+                } catch { self.say(error.localizedDescription) }
+            }))
+        }
+        if mode == .photo {
+            list.append((guide.armed ? "取消自动快门":"连续对齐后拍一张",{ guide.armed.toggle() }))
+        }
+        list += [("参考与当前取景 · 拼图",{ guide.compare(self,movie:false) }),
+                 ("参考与当前取景 · 渐变视频",{ guide.compare(self,movie:true) }),
+                 ("更换参考照片",{ guide.choose(self) })]
+        toolsMenu("时光复拍","位置与焦距按照片可用信息提供。自动快门仅对下一张生效。",options:list)
+    }
+    private func cameraChecks() {
+        let text = SessionHealth.report(engine.meter.text,seconds:liveSeconds)
+        toolsMenu("拍摄检查",text,options:[
+            ("判断当前场景与镜头清晰度",{
+                guard let a = PlanTools.preview?()?.cgImage else { self.say("请在取景稳定后重试"); return }
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.36) {
+                    guard let b = PlanTools.preview?()?.cgImage else { return }
+                    self.work("分析取景") { SceneCheck.inspect(a,b) } done:{ self.panoAlert("场景建议 · 仅供参考",$0) }
+                }
+            }),
+            ("查看镜头能力",{
+                self.work("读取相机规格") { SessionHealth.spec() } done:{ self.panoAlert("格式上限 · 实际以当前会话为准",$0) }
+            }),
+            ("分享性能报告",{
+                self.work("生成报告") {
+                    let url = AlbumMedia.temp("json")
+                    let report = ["运行":text,"镜头":SessionHealth.spec(),"机型":CaptureOrigin.deviceName]
+                    try JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted,.sortedKeys]).write(to:url,options:.atomic)
+                    return url
+                } done:{ self.shareResult($0) }
+            })
+        ])
+    }
     private func addCaptureTools(_ box:UIAlertController) {
         func add(_ title:String,_ f:@escaping ()->Void) {
             box.addAction(UIAlertAction(title:title,style:.default) { _ in f() })
@@ -1372,6 +1433,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
                 if StudioProfile.sections[3].1.contains(where:{ old[$0] != p[$0] }) { self.applySpec() }
             }
         }
+        add("场景建议、镜头能力与成片检测") { self.cameraChecks() }
+        if self.repeatGuide.image.image != nil { add("复拍 · 匹配、自动拍摄与对比") { self.repeatActions() } }
         add("极简取景 · 双指轻点恢复") { self.enterMinimal() }
         add(monitor == nil ? "显示性能仪表盘":"隐藏性能仪表盘") { self.toggleMeter(stress:false) }
         add(self.repeatGuide.image.image == nil ? "时光复拍 · 选择参考照片":"结束时光复拍") {
@@ -1700,6 +1763,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func doTakePhoto() {
         let live = st.liveOn
+        if live,let free = SessionHealth.available(),free < 180+SessionHealth.estimate(seconds:liveSeconds)*(saving+1) {
+            say("预估剩余空间不足以完成这组实况，请先释放存储",2); return
+        }
         let policy = StudioProfile.current["照片策略"]
         if !live,policy >= 2 {
             guard !nightBusy,engine.photoPending == 0,!memoryLow else { say("请等上一组合成完成"); return }

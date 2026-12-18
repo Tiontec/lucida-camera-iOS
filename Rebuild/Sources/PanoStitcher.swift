@@ -35,6 +35,84 @@ extension PanoStitcher {
 }
 
 enum PanoStitcher {
+    /// The preview queue serializes calls. Shot file names are immutable within a draft.
+    final class Preview {
+        private struct Layer {
+            let pose:[Float]
+            var pixels = [(Int,SIMD4<Float>)]()
+        }
+        private let w:Int,h:Int,tables:Tables
+        private var fov = 0.0
+        private var layers = [String:Layer]()
+        private var output = PanoStitchResult()
+        private(set) var updated = 0
+        init(width:Int = 384) {
+            w = width; h = width/2; tables = Tables(width,width/2)
+            output.w = width; output.h = width/2
+            output.rgba = [UInt8](repeating:0,count:width*width*2)
+            output.known = [Bool](repeating:false,count:width*width/2)
+            for i in output.known.indices { output.rgba[i*4+3] = 255 }
+        }
+        func render(_ keys:[String],poses:[[Float]],degrees:Double,load:(Int)->PanoShot?)->PanoStitchResult? {
+            guard keys.count == poses.count,Set(keys).count == keys.count else { return nil }
+            var next = layers,dirty = [Bool](repeating:false,count:w*h)
+            let kept = Set(keys)
+            for (id,old) in layers where fov != degrees || !kept.contains(id) {
+                for (p,_) in old.pixels { dirty[p] = true }
+                next[id] = nil
+            }
+            for i in keys.indices {
+                let key = keys[i],pose = poses[i]
+                if let existing = next[key] {
+                    if existing.pose == pose { continue }
+                    for (p,_) in existing.pixels { dirty[p] = true }
+                }
+                guard let shot = load(i) else { return nil }
+                var layer = Layer(pose:pose)
+                shot.rgba.withUnsafeBufferPointer { bytes in
+                    cover(shot,tan(degrees * .pi/360),tables,0,h-1) { p,x,y,weight in
+                        let rgb = sample(bytes,shot.w,shot.h,x,y)
+                        layer.pixels.append((p,SIMD4(rgb.0,rgb.1,rgb.2,weight)))
+                        dirty[p] = true
+                    }
+                }
+                next[key] = layer
+            }
+            layers = next; fov = degrees
+            updated = dirty.reduce(0) { $0+($1 ? 1:0) }
+            if updated == 0 { return output }
+            var peak = [SIMD4<Float>](repeating:.zero,count:w*h),sum = peak
+            var conflict = [Bool](repeating:false,count:w*h)
+            for id in keys {
+                guard let layer = layers[id] else { continue }
+                for (p,c) in layer.pixels where dirty[p] && c.w > peak[p].w { peak[p] = c }
+            }
+            for id in keys {
+                guard let layer = layers[id] else { continue }
+                for (p,c) in layer.pixels where dirty[p] {
+                    let d = c-peak[p],ratio = c.w/max(1e-12,peak[p].w)
+                    let err = (d.x*d.x+d.y*d.y+d.z*d.z)/675
+                    if err > 12 && ratio > 0.22 { conflict[p] = true }
+                    sum[p] += SIMD4(c.x,c.y,c.z,1)*(ratio/(1+err*err))
+                }
+            }
+            var area = 0.0,total = 0.0
+            for p in dirty.indices {
+                if dirty[p] {
+                    let k = p*4,s = sum[p]
+                    output.known[p] = s.w > 1e-5
+                    for i in 0..<3 { output.rgba[k+i] = UInt8(clamping:Int((s[i]/max(s.w,1e-5)).rounded())) }
+                    if conflict[p] { output.rgba[k] = 229; output.rgba[k+1] = 76; output.rgba[k+2] = 251 }
+                    output.rgba[k+3] = 255
+                }
+                let weight = Double(tables.cLat[p/w])
+                total += weight
+                if output.known[p] { area += weight }
+            }
+            output.coverage = area/max(1,total)
+            return output
+        }
+    }
     private static let LW = 512, LH = 256            // 求曝光增益用的低分辨率输出
 
     private struct Tables {
@@ -161,12 +239,14 @@ enum PanoStitcher {
         let strip = max(16, min(128, 4_000_000 / outW))
         var sR = [Float](repeating: 0, count: outW * strip), sG = sR, sB = sR, sW = sR
         var strongest = sR, hero = [SIMD3<Float>](repeating:.zero,count:outW*strip)
+        var candidate = hero
+        var votes = [Int16](repeating:0,count:outW*strip)
         var knownCount = 0
         var knownArea = 0.0
         var ys = 0
         while ys < outH {
             let ye = min(outH, ys + strip), rows = ye - ys, base = ys * outW
-            for q in 0..<(rows * outW) { sR[q] = 0; sG[q] = 0; sB[q] = 0; sW[q] = 0; strongest[q] = 0 }
+            for q in 0..<(rows * outW) { sR[q] = 0; sG[q] = 0; sB[q] = 0; sW[q] = 0; strongest[q] = 0; votes[q] = 0 }
             // Establish a deterministic best view before feathering. A moving subject
             // or parallax edge must not be averaged equally with a conflicting view.
             for i in 0..<n {
@@ -174,10 +254,16 @@ enum PanoStitcher {
                 s.rgba.withUnsafeBufferPointer { d in
                     cover(s,tanL,T,ys,ye-1) { idx,px,py,w in
                         let q = idx-base
-                        if w > strongest[q] {
-                            let c = sample(d,s.w,s.h,px,py)
-                            strongest[q] = w
-                            hero[q] = SIMD3(c.0*gains[3*i],c.1*gains[3*i+1],c.2*gains[3*i+2])
+                        guard w > strongest[q] || (!preview && w > 0.035) else { return }
+                        let c = sample(d,s.w,s.h,px,py)
+                        let sampleRGB = SIMD3(c.0*gains[3*i],c.1*gains[3*i+1],c.2*gains[3*i+2])
+                        if w > strongest[q] { strongest[q] = w; hero[q] = sampleRGB }
+                        // A repeated background can outvote one passing pedestrian or car.
+                        if !preview && w > 0.035 {
+                            if votes[q] == 0 { candidate[q] = sampleRGB }
+                            let d = candidate[q]-sampleRGB
+                            let close = d.x*d.x+d.y*d.y+d.z*d.z < 2700
+                            votes[q] += close ? 1 : -1
                         }
                     }
                 }
@@ -190,7 +276,8 @@ enum PanoStitcher {
                         let c = sample(d, s.w, s.h, px, py)
                         let q = idx - base
                         let color = SIMD3(gr*c.0,gg*c.1,gb*c.2)
-                        let diff = color-hero[q]
+                        let reference = votes[q] >= 2 ? candidate[q]:hero[q]
+                        let diff = color-reference
                         let residual = (diff.x*diff.x+diff.y*diff.y+diff.z*diff.z)/675
                         let ratio = w/max(1e-12,strongest[q])
                         let blend = ratio/(1+residual*residual)

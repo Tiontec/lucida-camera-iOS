@@ -61,8 +61,9 @@ struct PhotoChooser:UIViewControllerRepresentable {
 }
 
 private struct StudioForm:View {
-    init(draft:StudioProfile,image:UIImage?,colorOnly:Bool,complete:@escaping (StudioProfile?)->Void) {
-        _draft = State(initialValue:draft); self.image = image; self.colorOnly = colorOnly; self.complete = complete
+    let scope:String
+    init(draft:StudioProfile,image:UIImage?,colorOnly:Bool,scope:String,complete:@escaping (StudioProfile?)->Void) {
+        _draft = State(initialValue:draft); self.image = image; self.colorOnly = colorOnly; self.complete = complete; self.scope = scope
     }
     @State var draft:StudioProfile
     let image:UIImage?
@@ -75,13 +76,15 @@ private struct StudioForm:View {
     @State private var reset = false
     @State private var rendered:UIImage?
     @State private var notice = ""
-    private var names:[String] { StudioProfile.sections.map { $0.0 } + ["HSL","曲线","工具显示"] }
-    private var sections:[Int] { colorOnly ? [4,5,6,7,9,10] : [0,1,2,3,4,5,6,7,9,10,11,8] }
+    private var names:[String] { StudioProfile.sections.map { $0.0 } + ["HSL","曲线","工具显示","色彩分级","吸管与颜色替换","调色版本与 LUT"] }
+    private var sections:[Int] { colorOnly ? [4,5,6,7,9,10,12,13,14] : [0,1,2,3,4,5,6,7,9,10,12,13,14,11,8] }
     private var current:Int { sections[section] }
     private var fields:[String] {
         if current == 9 { return ["色相","饱和度","明度"].map { StudioProfile.hues[hue]+$0 } }
         if current == 10 { return ["暗部","中间调","亮部"].map { StudioProfile.channels[channel]+$0 } }
-        if current == 11 { return [] }
+        if current == 12 { return StudioProfile.splitKeys }
+        if current == 13 { return StudioProfile.replaceKeys }
+        if current >= 11 { return [] }
         return StudioProfile.sections[current].1
     }
     private var hint:String {
@@ -98,6 +101,8 @@ private struct StudioForm:View {
         case 7: return "参考照片只在本机分析，按亮度、对比度与颜色统计近似匹配。"
         case 8: return "大图需要足够的内存与素材分辨率。实际输出会按设备和原片调整。"
         case 10: return "固定黑白端点，调节 25%、50%、75% 三个控制点。"
+        case 13: return "在预览图上轻点取色。调整目标色相与替换强度，选区亮度和饱和度可独立修改。"
+        case 14: return "版本只记录高级调色参数。LUT 包含色域替换、HSL、曲线、参考色、色彩分级和高光柔化，不含空间滤镜、纹理、局部蒙版与水印。"
         case 11: return "在多功能面板中长按编辑排序。至少保留一个工具。"
         default: return "修改只在点「应用」后生效。"
         }
@@ -121,7 +126,10 @@ private struct StudioForm:View {
     private var sample:some View {
         ZStack {
             Color(white:0.1)
-            if let photo = rendered ?? image { Image(uiImage:photo).resizable().scaledToFit() }
+            if let photo = rendered ?? image {
+                if current == 13 { ColorDropper(photo:photo,source:image ?? photo,draft:$draft) }
+                else { Image(uiImage:photo).resizable().scaledToFit() }
+            }
             if current < 2 {
                 HStack(spacing:20) {
                     Text("澄影").padding(.horizontal,18).padding(.vertical,12)
@@ -139,7 +147,11 @@ private struct StudioForm:View {
                     ForEach(sections.indices,id:\.self) { i in Text(names[sections[i]]).tag(i) }
                 }.pickerStyle(.menu).padding(.vertical,4)
                 sample
+                if colorOnly || [4,5,6,7,9,10,12,13,14].contains(current) {
+                    ColorHistoryBar(draft:$draft,image:rendered ?? image)
+                }
                 Form {
+                    if current == 14 { LookLibrary(draft:$draft,source:image,scope:scope) }
                     Section(footer:Text(hint)) {
                         if current == 9 {
                             Picker("颜色",selection:$hue) {
@@ -226,8 +238,8 @@ enum StudioLimits {
     }
 }
 extension UIViewController {
-    func studio(_ color:StudioProfile? = nil,image:UIImage?,apply:@escaping (StudioProfile)->Void) {
-        let form = StudioForm(draft:color ?? StudioProfile.snapshot(),image:image,colorOnly:color != nil) { [weak self] value in
+    func studio(_ color:StudioProfile? = nil,image:UIImage?,scope:String = "camera",apply:@escaping (StudioProfile)->Void) {
+        let form = StudioForm(draft:color ?? StudioProfile.snapshot(),image:image,colorOnly:color != nil,scope:scope) { [weak self] value in
             self?.dismiss(animated:true) { if let value = value { apply(value) } }
         }
         let host = UIHostingController(rootView:form)

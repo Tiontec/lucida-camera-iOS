@@ -38,6 +38,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
     private let mini = UIButton(type:.custom)
     private let previewOps = OperationQueue()
     private var previewID = 0
+    private let localPreview = PanoStitcher.Preview()
     private func persist() {
         mini.isHidden = shots.isEmpty
         let list = shots,dir = directory
@@ -61,16 +62,16 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         previewOps.cancelAllOperations()
         guard !list.isEmpty else { return }
         let op = BlockOperation()
+        let cache = localPreview
         op.addExecutionBlock { [weak self,weak op] in
-            var input = [PanoShot]()
-            for s in list {
-                if op?.isCancelled != false { return }
-                autoreleasepool {
-                    guard let im = PanoStore.decode(s.jpg,maxW:128),let bytes = PanoStore.rgbaBytes(im) else { return }
-                    input.append(PanoShot(w:im.width,h:im.height,rgba:bytes,R:PanoStitcher.rotateYaw(s.R,-draft.lon)))
+            let poses = list.map { PanoStitcher.rotateYaw($0.R,-draft.lon) }
+            guard let result = cache.render(list.map { $0.name },poses:poses,degrees:draft.fov,load:{ i in
+                guard op?.isCancelled == false else { return nil }
+                return autoreleasepool {
+                    guard let im = PanoStore.decode(list[i].jpg,maxW:128),let bytes = PanoStore.rgbaBytes(im) else { return nil }
+                    return PanoShot(w:im.width,h:im.height,rgba:bytes,R:poses[i])
                 }
-            }
-            guard let result = try? PanoStitcher.stitch(input,fovLongDeg:draft.fov,outW:384,preview:true,progress:{ _,_ in op?.isCancelled == false }) else { return }
+            }),op?.isCancelled == false else { return }
             var rgba = result.rgba
             for i in result.known.indices where !result.known[i] {
                 rgba[i*4] = 148; rgba[i*4+1] = 36; rgba[i*4+2] = 34
@@ -179,7 +180,7 @@ final class PanoCaptureViewController: UIViewController, AVCapturePhotoCaptureDe
         scroll.addSubview(map)
         let label = UILabel(frame:CGRect(x:16,y:map.frame.maxY,width:width,height:66))
         label.textColor = .white; label.numberOfLines = 2; label.font = .systemFont(ofSize:14)
-        label.text = "红色为缺口，返回取景后对准补拍。\\n点击缩略图可微调方向或移除重拍。".replacingOccurrences(of:"\\n",with:"\n")
+        label.text = "红色为缺口，紫色为重叠画面差异较大。\\n点击缩略图可微调方向或移除重拍。".replacingOccurrences(of:"\\n",with:"\n")
         scroll.addSubview(label)
         let w = width/5
         for (i,s) in shots.enumerated() {

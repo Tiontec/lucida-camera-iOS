@@ -35,6 +35,18 @@ enum PanoGuideTests {
         precondition(!first.known[0] && first.known[96*384+192])
         precondition(next.coverage > first.coverage && next.coverage < 1)
         print("PASS preview distinguishes gaps and grows coverage")
+        let preview = PanoStitcher.Preview()
+        let ids = ["first","second","third"]
+        var count = 0
+        let full = preview.render(ids,poses:shots.map { $0.R },degrees:fov) { count += 1; return shots[$0] }!
+        precondition(count == 3 && full.known == next.known && abs(full.coverage-next.coverage) < 0.00001)
+        let revised = [shots[0],frame(0.58,error),shots[2]]
+        let partial = preview.render(ids,poses:revised.map { $0.R },degrees:fov) { count += 1; return revised[$0] }!
+        let recomputed = PanoStitcher.Preview().render(ids,poses:revised.map { $0.R },degrees:fov) { revised[$0] }!
+        precondition(count == 4 && preview.updated < 384*192 && partial.rgba == recomputed.rgba && partial.known == recomputed.known)
+        let restored = preview.render(["first"],poses:[shots[0].R],degrees:fov) { _ in preconditionFailure("Cache miss") }!
+        precondition(restored.known == first.known && restored.rgba == first.rgba)
+        print("PASS preview updates only changed views and matches fresh blend after undo")
         let aligned = try SphereAlignment.refine(shots,tanL,{ _,_ in })
         for i in 1...2 {
             let r = aligned[i].R

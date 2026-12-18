@@ -10,7 +10,8 @@ final class LightStack {
     private var count = 0
     private var last = -Double.infinity
     private let trails:Bool
-    init(trails:Bool) { self.trails = trails }
+    private let sky:Bool
+    init(trails:Bool,sky:Bool = false) { self.trails = trails; self.sky = sky }
     func add(_ pb:CVPixelBuffer,at time:Double) {
         guard time-last >= 0.08 else { return }
         last = time
@@ -33,7 +34,13 @@ final class LightStack {
     func finish()throws->URL {
         guard count > 1,let cg = composite else { throw PlanError("取景帧不足，请重试。") }
         let url = AlbumMedia.temp("jpg")
-        try ci.writeJPEGRepresentation(of:CIImage(cgImage:cg),to:url,colorSpace:CGColorSpaceCreateDeviceRGB())
+        var image = CIImage(cgImage:cg)
+        if sky {
+            image = image.applyingFilter("CINoiseReduction",parameters:["inputNoiseLevel":0.025])
+                .applyingFilter("CIExposureAdjust",parameters:["inputEV":1.3])
+                .applyingFilter("CIHighlightShadowAdjust",parameters:["inputHighlightAmount":0.7])
+        }
+        try ci.writeJPEGRepresentation(of:image,to:url,colorSpace:CGColorSpaceCreateDeviceRGB())
         return url
     }
 }

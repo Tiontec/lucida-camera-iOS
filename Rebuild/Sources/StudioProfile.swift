@@ -38,12 +38,18 @@ struct StudioProfile: Codable, Equatable {
         "日期印章":["关闭","白色","橙色"],"胶片边框":["关闭","白边","黑边","暖白"],
         "拼接上限":["自动","8K","12K","16K"],"模糊提示":["开启","关闭"]
     ]
+    static let zones = ["阴影","中调","高光"]
+    static let splitKeys = zones.flatMap { [$0+"色相",$0+"染色"] }+["高光柔化"]
+    static let replaceKeys = ["选取色相","目标色相","色域宽度","替换强度","选区饱和","选区亮度"]
     static let permitted:[String:ClosedRange<Int>] = {
         var map = [String:ClosedRange<Int>]()
         for key in sections.flatMap({ $0.1 }) {
             if let options = choices[key] { map[key] = 0...(options.count-1) }
             else if ["区域曝光","区域饱和","区域冷暖","红偏移","绿偏移","蓝偏移","明暗对比"].contains(key) { map[key] = -100...100 }
             else { map[key] = 0...100 }
+        }
+        for key in splitKeys+replaceKeys {
+            map[key] = key.hasSuffix("色相") ? 0...359 : (key.hasPrefix("选区") ? -100...100:0...100)
         }
         for h in hues { for k in ["色相","饱和度","明度"] { map[h+k] = -100...100 } }
         for c in channels { for k in ["暗部","中间调","亮部"] { map[c+k] = -40...40 } }
