@@ -25,7 +25,7 @@ extension AlbumMedia {
         let asset = try editableAsset()
         guard asset.hasAdjustments else { throw PlanError("这张照片已经是原件。") }
         try await PHPhotoLibrary.shared().performChanges {
-            PHAssetChangeRequest(for:asset)?.revertAssetContentToOriginal()
+            PHAssetChangeRequest(for:asset).revertAssetContentToOriginal()
         }
     }
 
@@ -99,7 +99,7 @@ extension AlbumMedia {
         }
         _ = try editableAsset()
         try await PHPhotoLibrary.shared().performChanges {
-            PHAssetChangeRequest(for:asset)?.contentEditingOutput = output
+            PHAssetChangeRequest(for:asset).contentEditingOutput = output
         }
     }
 }
