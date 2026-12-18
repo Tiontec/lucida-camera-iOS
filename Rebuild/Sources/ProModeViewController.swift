@@ -213,6 +213,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         UIApplication.shared.isIdleTimerDisabled = false
         motion.stopDeviceMotionUpdates()
         setInterval(false)
+        if seriesBusy && seriesKind != 1 { analysisQueue.async { self.finishLight() } }
         ready = false
         sessionQueue.async { [session] in if session.isRunning { session.stopRunning() } }
     }
@@ -796,6 +797,14 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         configuringRate = true; syncCaptureButton()
         sessionQueue.async {
             self.session.beginConfiguration()
+            guard d.activeFormat.supportedMaxPhotoDimensions.contains(where:{ $0.width == size.width && $0.height == size.height }) else {
+                self.session.commitConfiguration()
+                DispatchQueue.main.async {
+                    self.segments["像素"]?.selectedSegmentIndex = self.megapixels
+                    self.configuringRate = false; self.syncCaptureButton()
+                }
+                return
+            }
             self.photoOutput.maxPhotoDimensions = size
             self.session.commitConfiguration()
             DispatchQueue.main.async {
@@ -991,6 +1000,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             display(2,d.iso)
         }
         let mm = 18*Double(d.videoZoomFactor)/tan(max(1,Double(d.activeFormat.videoFieldOfView)) * .pi/360)
+        if seriesBusy && seriesKind != 1 { return }
         let isoT = String(format:"≈%.0fmm  ISO %d", mm,Int(d.iso))
         let sh = d.exposureDuration.seconds
         let shT = sh > 0 && sh < 1 ? String(format: "1/%.0fs", 1 / sh) : String(format: "%.1fs", sh)
@@ -1111,7 +1121,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     @objc private func shutterLongPress(_ g: UILongPressGestureRecognizer) {
         switch g.state {
         case .began:
-            guard ready, !recording else { return }
+            guard ready,!recording,!seriesBusy,!configuringRate else { return }
             infoLabel.text = "● 录像中…（松手结束）"
             recordTapped()
         case .ended, .cancelled, .failed:
@@ -1125,7 +1135,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     }
 
     private func recordTapped() {
-        guard ready, !recording else { return }
+        guard ready,!recording,!seriesBusy,!configuringRate else { return }
         setInterval(false)
         recording = true; syncCaptureButton()
         sessionQueue.async { [weak self] in

@@ -1304,6 +1304,11 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let gesture = UITapGestureRecognizer(target:self,action:#selector(leaveMinimal))
         gesture.numberOfTouchesRequired = 2; stage.addGestureRecognizer(gesture)
         repeatGuide.snapshot = PlanTools.preview
+        repeatGuide.exportFrame = { [weak self] in
+            guard let buffer = self?.engine.snapshotPreview() else { return nil }
+            let frame = CIImage(cvPixelBuffer:buffer)
+            return StudioColor.context.createCGImage(frame,from:frame.extent)
+        }
         repeatGuide.onAligned = { [weak self] in
             guard let self = self,self.mode == .photo,self.presentedViewController == nil,
                   self.view.window != nil,UIApplication.shared.applicationState == .active,!self.recUI,
@@ -1510,6 +1515,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         nc.addObserver(self,selector:#selector(statusChanged),name:CaptureQueue.changed,object:nil)
         nc.addObserver(self,selector:#selector(statusChanged),name:UIDevice.orientationDidChangeNotification,object:nil)
         nc.addObserver(self,selector:#selector(thermal),name:ProcessInfo.thermalStateDidChangeNotification,object:nil)
+        nc.addObserver(self,selector:#selector(disarmRepeat),name:UIApplication.willResignActiveNotification,object:nil)
         nc.addObserver(self,selector:#selector(cancelKey),name:UIApplication.willResignActiveNotification,object:nil)
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         if #available(iOS 17.2, *) {
@@ -1533,6 +1539,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         }
         statusChanged()
     }
+    @objc private func disarmRepeat() { repeatGuide.armed = false }
     @objc private func cancelKey() {
         keyTimer?.invalidate(); keyTimer = nil
         if keyHeld { keyHeld = false; engine.endSeries() }

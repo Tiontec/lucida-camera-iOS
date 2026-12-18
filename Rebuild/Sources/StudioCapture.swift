@@ -95,7 +95,8 @@ final class RepeatOverlay:NSObject,PHPickerViewControllerDelegate {
     private var timer:Timer?
     private var pending = false
     private var steady = 0
-    var armed = false
+    var armed = false { didSet { steady = 0 } }
+    var exportFrame:(()->CGImage?)?
     var onAligned:(()->Void)?
     var id:String?
     var place:CLLocation?
@@ -147,7 +148,7 @@ final class RepeatOverlay:NSObject,PHPickerViewControllerDelegate {
         item.name = "参考照片拍摄地点"; item.openInMaps()
     }
     func compare(_ host:UIViewController,movie:Bool) {
-        guard let a = image.image?.cgImage,let b = snapshot?()?.cgImage else { host.panoAlert("无法对比","请先选择参考照片并回到取景。"); return }
+        guard let a = image.image?.cgImage,let b = exportFrame?() ?? snapshot?()?.cgImage else { host.panoAlert("无法对比","请先选择参考照片并回到取景。"); return }
         host.work("生成前后对比") {
             let first = CIImage(cgImage:a),box = first.extent
             let next = FrameMovie.fit(CIImage(cgImage:b),in:box)

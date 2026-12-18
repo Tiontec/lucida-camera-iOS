@@ -222,11 +222,13 @@ struct PhotoComparison:View {
 struct PhotoExport:View {
     let entries:[DualEntry]
     @Environment(\.dismiss) private var dismiss
-    @State private var codec = 0,edge = 0
+    @State private var codec = 0
+    @State private var edge = 0
     @State private var text = ""
     @State private var progress = 0
     @State private var results = [URL]()
-    @State private var running = false,sharing = false
+    @State private var running = false
+    @State private var sharing = false
     @State private var task:Task<Void,Never>?
     @State private var failed = 0
     var body:some View {
