@@ -154,6 +154,12 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     // 界面
     private let stage = UIView()
     private let proZoom = DualZoomControl()
+    private let proZoomRequests = ZoomMailbox()
+    private var ultraDevice: AVCaptureDevice?
+    private var wideDevice: AVCaptureDevice?
+    private var multiDevice: AVCaptureDevice?
+    private var switchingLens = false
+    private var applyingLens = false
     private let toolsBar = UIStackView()
     private let mediaMode = UISegmentedControl(items: ["照片", "视频"])
     private var toolRows: [Int: [UIView]] = [:]
@@ -170,6 +176,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     private let infoLabel = UILabel()
     private let tabBar = UISegmentedControl(items: ["P", "EV", "S", "M"])   // A 档实际只调曝光补偿（iPhone 不能手动设光圈），标签如实写 EV
     private let panelScroll = UIScrollView()
+    private let proPanelBackground = DualBackdrop(radius:22)
     private let panelStack = UIStackView()
     private let shutterBtn = UIButton(type: .custom)
     private let shutterRing = UIView()
@@ -199,6 +206,8 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         view.backgroundColor = .black
         overrideUserInterfaceStyle = .dark
         buildUi()
+        for button in [closeBtn, resetButton] { button.cameraSurface(20) }
+        for button in toolsBar.arrangedSubviews { button.cameraSurface(16) }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -247,6 +256,10 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 DispatchQueue.main.async { self.fail("找不到后置摄像头") }
                 return
             }
+            self.wideDevice = dev
+            self.ultraDevice = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+            self.multiDevice = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back)
+                ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
             self.device = dev; self.input = input
             self.session.beginConfiguration()
             self.session.sessionPreset = .photo
@@ -285,8 +298,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 self.previewLayer = pl
                 self.configured = true
                 if let c = pl.connection, c.isVideoOrientationSupported { c.videoOrientation = .portrait }
-                let high = min(30, dev.maxAvailableVideoZoomFactor)
-                self.proZoom.setRange(lo: 1, hi: max(1, high), current: 1)
+                self.syncProZoom(reset: true)
                 self.startPreview()
             }
         }))
@@ -310,6 +322,101 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         }
     }
 
+    // 手动控制保留单颗物理镜头。常规自动录像可以交给系统虚拟多摄做跨镜头变焦。
+    private func zoomBase(_ d: AVCaptureDevice) -> CGFloat {
+        if d.deviceType == .builtInUltraWideCamera { return 2 }
+        if d.isVirtualDevice, let wide = d.virtualDeviceSwitchOverVideoZoomFactors.first { return CGFloat(truncating: wide) }
+        return 1
+    }
+
+    private var canChangePhysicalLens: Bool {
+        !recording && !configuringRate && !seriesBusy && !intervalMode && !slowMo && !appleLog && megapixels == 0 && photoFormat < 2
+    }
+
+    private func syncProZoom(reset: Bool = false) {
+        guard let d = device else { return }
+        let base = zoomBase(d)
+        let canSwap = canChangePhysicalLens && ultraDevice != nil
+        let lower = canSwap ? CGFloat(0.5) : max(0.5, d.minAvailableVideoZoomFactor / base)
+        let upper = min(30, canSwap ? (wideDevice?.maxAvailableVideoZoomFactor ?? 1) : d.maxAvailableVideoZoomFactor / base)
+        let value = min(max(lower, upper), max(lower, reset ? 1 : proZoom.zoom))
+        if reset || proZoom.lo != lower || proZoom.hi != max(lower, upper) {
+            proZoom.setRange(lo: lower, hi: upper, current: value)
+        }
+        updateProZoom(value)
+    }
+
+    private var hasPendingPhoto: Bool {
+        optionLock.lock(); defer { optionLock.unlock() }
+        return !captureOptions.isEmpty
+    }
+
+    private func updateProZoom(_ value: CGFloat) {
+        guard !switchingLens, let d = device else { return }
+        if !d.isVirtualDevice, canChangePhysicalLens, ultraDevice != nil, !hasPendingPhoto,
+           let next = value < 1 ? ultraDevice : wideDevice, next !== d {
+            switchProLens(next)
+            return
+        }
+        let base = zoomBase(d)
+        proZoomRequests.send(value, on: sessionQueue) { [weak d] z in
+            guard let d = d, (try? d.lockForConfiguration()) != nil else { return }
+            defer { d.unlockForConfiguration() }
+            d.videoZoomFactor = min(d.maxAvailableVideoZoomFactor, max(d.minAvailableVideoZoomFactor, z * base))
+        }
+    }
+
+    private func switchProLens(_ next: AVCaptureDevice, completion: (() -> Void)? = nil) {
+        guard let old = input, !switchingLens, !recording, !configuringRate else { return }
+        switchingLens = true
+        panelScroll.isUserInteractionEnabled = false
+        tabBar.isEnabled = false
+        shutterBtn.isEnabled = false; resetButton.isEnabled = false; mediaMode.isEnabled = false
+        let requested = proZoom.zoom, base = zoomBase(next)
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            var replacement: AVCaptureDeviceInput?
+            if let candidate = try? AVCaptureDeviceInput(device: next) {
+                self.session.beginConfiguration()
+                self.session.removeInput(old)
+                if self.session.canAddInput(candidate) {
+                    self.session.addInput(candidate)
+                    replacement = candidate
+                    if (try? next.lockForConfiguration()) != nil {
+                        next.videoZoomFactor = max(next.minAvailableVideoZoomFactor, min(next.maxAvailableVideoZoomFactor, requested * base))
+                        next.unlockForConfiguration()
+                    }
+                } else if self.session.canAddInput(old) { self.session.addInput(old) }
+                self.session.commitConfiguration()
+            }
+            let connected = replacement
+            DispatchQueue.main.async {
+                self.switchingLens = false
+                self.panelScroll.isUserInteractionEnabled = true
+                self.tabBar.isEnabled = true
+                guard let connected = connected else {
+                    if next === self.ultraDevice || next === self.wideDevice { self.ultraDevice = nil }
+                    if let d = self.device { self.proZoom.jump(to: d.videoZoomFactor / self.zoomBase(d)) }
+                    self.syncCaptureButton()
+                    self.infoLabel.text = "当前配置无法切换镜头"
+                    if next.isVirtualDevice { completion?() }
+                    return
+                }
+                self.input = connected; self.device = next
+                guard !self.stopping else { return }
+                if let c = self.previewLayer?.connection, c.isVideoOrientationSupported { c.videoOrientation = .portrait }
+                self.applyingLens = true
+                self.syncCapabilities()
+                self.applyingLens = false
+                self.applyExposure()
+                if self.focusManual { self.applyFocus() } else { self.restoreAuto(wb:false,focus:true) }
+                if self.wbManual { self.applyWB() } else { self.restoreAuto(wb:true,focus:false) }
+                self.updateProZoom(self.proZoom.zoom)
+                completion?()
+            }
+        }
+    }
+
     private func buildUi() {
         let g = view.safeAreaLayoutGuide
         let album = UIButton(type: .system)
@@ -320,8 +427,9 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         for (b, icon, title) in controls {
             b.setImage(UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)), for: .normal)
             b.accessibilityLabel = title
+            b.cameraSurface(22)
             b.tintColor = .white
-            b.backgroundColor = UIColor(white: 1, alpha: 0.1)
+            b.backgroundColor = .clear
             b.layer.cornerRadius = 22
             b.widthAnchor.constraint(equalToConstant: 44).isActive = true
             b.heightAnchor.constraint(equalToConstant: 44).isActive = true
@@ -351,13 +459,8 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         histogramView.layer.cornerRadius = 8
         proZoom.glass = DualSettings.shared.glass
         stage.addSubview(proZoom)
-        proZoom.onZoom = { [weak self] zoom in
-            self?.sessionQueue.async { [weak self] in
-                guard let d = self?.device, (try? d.lockForConfiguration()) != nil else { return }
-                d.videoZoomFactor = min(d.maxAvailableVideoZoomFactor, max(d.minAvailableVideoZoomFactor, zoom))
-                d.unlockForConfiguration()
-            }
-        }
+        proZoom.onZoom = { [weak self] z in self?.updateProZoom(z) }
+        proZoom.onSettle = { [weak self] z in self?.updateProZoom(z) }
         for s in [tabBar, mediaMode] {
             s.selectedSegmentIndex = 0
             s.backgroundColor = UIColor(white: 1, alpha: 0.08)
@@ -411,7 +514,9 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             b.addAction(UIAction { [weak self] _ in self?.toggleGroup(i) }, for: .touchUpInside)
             toolsBar.addArrangedSubview(b)
         }
-        panelScroll.backgroundColor = UIColor(white: 0.085, alpha: 0.97)
+        panelScroll.backgroundColor = .clear
+        proPanelBackground.apply(glass:cameraGlassEnabled,flat:UIColor(white:0.085,alpha:0.97))
+        proPanelBackground.isHidden = true
         panelScroll.layer.cornerRadius = 22
         panelScroll.contentInsetAdjustmentBehavior = .never
         panelScroll.isHidden = true
@@ -431,7 +536,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         lp.minimumPressDuration = 0.5
         shutterBtn.addGestureRecognizer(lp)
         syncCaptureButton()
-        for v in [stage, closeBtn, tabBar, mediaMode, infoLabel, toolsBar, album, options, shutterRing, shutterBtn, panelScroll] as [UIView] {
+        for v in [stage, closeBtn, tabBar, mediaMode, infoLabel, toolsBar, album, options, shutterRing, shutterBtn, proPanelBackground, panelScroll] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
@@ -468,6 +573,10 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             album.centerYAnchor.constraint(equalTo: shutterRing.centerYAnchor),
             options.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -26),
             options.centerYAnchor.constraint(equalTo: shutterRing.centerYAnchor),
+            proPanelBackground.leadingAnchor.constraint(equalTo:panelScroll.leadingAnchor),
+            proPanelBackground.trailingAnchor.constraint(equalTo:panelScroll.trailingAnchor),
+            proPanelBackground.topAnchor.constraint(equalTo:panelScroll.topAnchor),
+            proPanelBackground.bottomAnchor.constraint(equalTo:panelScroll.bottomAnchor),
             panelScroll.leadingAnchor.constraint(equalTo: stage.leadingAnchor, constant: 6),
             panelScroll.trailingAnchor.constraint(equalTo: stage.trailingAnchor, constant: -6),
             panelScroll.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -4), panelHeight,
@@ -484,6 +593,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         for (index, rows) in toolRows { rows.forEach { $0.isHidden = index != openGroup } }
         for (index, tool) in toolsBar.arrangedSubviews.enumerated() { tool.tintColor = index == openGroup ? mint : .white }
         panelHeight.constant = min(stage.bounds.height * 0.58, 28 + CGFloat(toolRows[group]?.count ?? 1) * 44)
+        proPanelBackground.isHidden = openGroup == nil
         panelScroll.isHidden = openGroup == nil
         panelScroll.contentOffset = .zero
         proZoom.isHidden = openGroup != nil
@@ -492,10 +602,11 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     }
 
     private func syncCaptureButton() {
+        if !switchingLens, !applyingLens, !configuringRate, ready { syncProZoom() }
         intervalSwitch?.isEnabled = !recording && mediaMode.selectedSegmentIndex == 0
         mediaMode.isEnabled = !recording && !configuringRate
         resetButton.isEnabled = ready && !recording && !configuringRate
-        shutterBtn.isEnabled = !configuringRate
+        shutterBtn.isEnabled = !configuringRate && !switchingLens
         let photo = mediaMode.selectedSegmentIndex == 0 && !recording
         segments["格式"]?.isEnabled = photo
         switches["包围曝光"]?.isEnabled = photo && photoFormat < 2 && mode != .m && mode != .s && photoOutput.maxBracketedCapturePhotoCount >= 3
@@ -635,7 +746,8 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             slider.accessibilityValue = v?.text
             change(slider.value)
         }, for: .valueChanged)
-        let row = UIStackView(arrangedSubviews: [l, s, v])
+        let reset = sliderReset(s, name:title, initial:value)
+        let row = UIStackView(arrangedSubviews: [l, s, v, reset])
         row.axis = .horizontal; row.spacing = 10; row.alignment = .center
         panelStack.addArrangedSubview(row)
     }
@@ -752,7 +864,8 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     @objc private func pointMeter(_ tap:UITapGestureRecognizer) {
         let p = tap.location(in:stage)
-        guard (mode == .p || mode == .a), metering == 1, !resetButton.frame.contains(p), let preview = previewLayer else { return }
+        guard (mode == .p || mode == .a), metering == 1, !resetButton.frame.contains(p),
+              proZoom.hitTest(stage.convert(p, to: proZoom), with: nil) == nil, let preview = previewLayer else { return }
         let normalized = preview.captureDevicePointConverted(fromLayerPoint:p)
         setMeter(1,point:normalized)
         let box = UIView(frame:CGRect(x:p.x-23,y:p.y-23,width:46,height:46))
@@ -1135,8 +1248,16 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     }
 
     private func recordTapped() {
-        guard ready,!recording,!seriesBusy,!configuringRate else { return }
+        guard ready,!recording,!seriesBusy,!configuringRate,!switchingLens else { return }
         setInterval(false)
+        if canChangePhysicalLens, !wbManual, !focusManual, mode == .p || mode == .a,
+           let multi = multiDevice, device !== multi {
+            switchProLens(multi) { [weak self] in self?.startProRecording() }
+        } else { startProRecording() }
+    }
+
+    private func startProRecording() {
+        guard ready, !stopping, !recording, !configuringRate else { return }
         recording = true; syncCaptureButton()
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
@@ -1146,7 +1267,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 self.session.commitConfiguration()
             }
             guard let connection = self.movieOutput.connection(with: .video) else {
-                DispatchQueue.main.async { self.recording = false; self.syncCaptureButton(); self.panoAlert("无法录像", "当前相机配置不支持录像") }
+                DispatchQueue.main.async { self.endProRecording(); self.panoAlert("无法录像", "当前相机配置不支持录像") }
                 return
             }
             if connection.isVideoOrientationSupported { connection.videoOrientation = .portrait }
@@ -1156,11 +1277,18 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         }
     }
 
+    private func endProRecording() {
+        recording = false
+        if device?.isVirtualDevice == true, let next = proZoom.zoom < 1 ? ultraDevice : wideDevice {
+            switchProLens(next) { [weak self] in self?.syncProZoom() }
+        } else { syncCaptureButton() }
+    }
+
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: (any Error)?) {
         let u = outputFileURL
         DispatchQueue.main.async {
             if let failure = error as NSError?, failure.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool != true {
-                self.recording = false; self.syncCaptureButton()
+                self.endProRecording()
                 self.panoAlert("录像失败", failure.localizedDescription)
                 try? FileManager.default.removeItem(at: u)
                 return
@@ -1169,7 +1297,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 if ok { DualLibrary.add(id) } else { self.panoAlert("保存失败", msg ?? "无法保存视频") }
                 try? FileManager.default.removeItem(at: u)
             }
-            self.recording = false; self.syncCaptureButton()
+            self.endProRecording()
         }
     }
 
@@ -1302,7 +1430,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
     }
 
     private func resetAll() {
-        guard ready, !recording, !configuringRate, let d = device else { return }
+        guard ready, !recording, !configuringRate, !switchingLens, device != nil else { return }
         setInterval(false)
         if appleLog { setAppleLog(false) }
         if slowMo { setSlowMo(false) }
@@ -1318,11 +1446,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         for v in [zebraOverlay,peakOverlay,gridOverlay,histogramView] as [UIView] { v.isHidden = true }
         mode = .p; tabBar.selectedSegmentIndex = 0
         evBias = 0; restoreAuto(wb:true,focus:true); setMeter(0)
-        proZoom.setRange(lo:1,hi:max(1,min(30,d.maxAvailableVideoZoomFactor)),current:1)
-        sessionQueue.async {
-            guard (try? d.lockForConfiguration()) != nil else { return }
-            d.videoZoomFactor = max(1,d.minAvailableVideoZoomFactor); d.unlockForConfiguration()
-        }
+        syncProZoom(reset: true)
         applyMode()
         infoLabel.text = "已恢复自动"
     }

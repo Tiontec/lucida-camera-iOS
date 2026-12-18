@@ -458,7 +458,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         }
         repeatGuide.image.frame = stage.bounds
         repeatGuide.hint.frame = CGRect(x:0,y:stage.bounds.midY+60,width:stage.bounds.width,height:30)
-        stats.frame = CGRect(x:0,y:86,width:stage.bounds.width,height:82)
+        stats.frame = CGRect(x:max(6,stage.bounds.width-124),y:50,width:116,height:28)
         layoutShortcuts()
         spinner.center = stage.center
         layoutBottom()
@@ -659,7 +659,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func applyGlass() {
-        let g = st.glass
+        let g = cameraGlassEnabled
+        quick.cameraSurface(18)
+        stats.cameraSurface(12)
+        advancedColor.cameraSurface(19)
         roundBtns.forEach { $0.setGlass(g) }
         modeSlider.glass = g
         zoomCtl.glass = g
@@ -1125,6 +1128,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private let advancedColor = UIButton(type:.system)
     private func installAdvancedColor() {
         advancedColor.setTitle("高级",for:.normal)
+        advancedColor.cameraSurface(19)
         advancedColor.titleLabel?.font = .systemFont(ofSize:14,weight:.semibold)
         advancedColor.accessibilityLabel = "高级调色"
         advancedColor.accessibilityHint = "在原有调色之后叠加，适用于合成后的整幅画面"
@@ -1145,13 +1149,50 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self = self else { return }
             self.advancedColor.isEnabled = true
             guard self.paletteOpen,self.presentedViewController == nil,!self.recUI,self.saving == 0 else { return }
-            self.studio(StudioProfile.current.look,image:base) { [weak self] look in
-                var profile = StudioProfile.current
-                profile.replaceLook(look)
-                StudioProfile.current = profile
-                self?.paletteChanged()
-            }
+            self.openLiveGrade(base)
         }
+    }
+    private var liveGrade: UIViewController?
+    private func openLiveGrade(_ base:UIImage?) {
+        guard liveGrade == nil else { return }
+        let before = StudioProfile.current.look
+        let child = liveColorCard(look:before,image:base,shutter:{ [weak self] look in
+            self?.finishLiveGrade(look, shoot:true)
+        },finish:{ [weak self] look in
+            self?.finishLiveGrade(look ?? before, shoot:false)
+        })
+        liveGrade = child
+        addChild(child)
+        let card = child.view!
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.layer.cornerRadius = 26; card.layer.cornerCurve = .continuous; card.clipsToBounds = true
+        view.addSubview(card)
+        let height = min(view.bounds.height * 0.49, 420)
+        NSLayoutConstraint.activate([card.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor,constant:-4),
+            card.leadingAnchor.constraint(equalTo:view.leadingAnchor,constant:6),
+            card.trailingAnchor.constraint(equalTo:view.trailingAnchor,constant:-6),
+            card.heightAnchor.constraint(equalToConstant:height)])
+        child.didMove(toParent:self)
+        view.layoutIfNeeded()
+        card.transform = CGAffineTransform(translationX:0,y:height+54)
+        UIView.animate(withDuration:StudioProfile.current.reduced ? 0:0.4,delay:0,options:.curveEaseOut) {
+            card.transform = .identity
+            self.palette.alpha = 0; self.presetLabel.alpha = 0; self.pageDots.alpha = 0
+        }
+    }
+
+    private func finishLiveGrade(_ look:StudioProfile,shoot:Bool) {
+        guard let child = liveGrade else { return }
+        liveGrade = nil
+        child.view.isUserInteractionEnabled = false
+        StudioProfile.commitLook(look)
+        paletteChanged()
+        child.willMove(toParent:nil)
+        UIView.animate(withDuration:StudioProfile.current.reduced ? 0:0.26,delay:0,options:.curveEaseIn,animations:{
+            child.view.transform = CGAffineTransform(translationX:0,y:child.view.bounds.height+54)
+            self.palette.alpha = 1; self.presetLabel.alpha = 1; self.pageDots.alpha = 1
+        },completion:{ _ in child.view.removeFromSuperview(); child.removeFromParent() })
+        if shoot { shutterTapped() }
     }
     private func paletteChanged() {
         advancedColor.tintColor = StudioProfile.current.look.values.isEmpty ? .white:dualYellow
@@ -1292,7 +1333,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private var minimal = false
     private var hiddenBefore = [UIView]()
     private let repeatGuide = RepeatOverlay()
-    private let stats = UILabel()
+    private let stats = UIButton(type:.system)
+    private var meterReport = ""
     private var monitor:Timer?
     @objc private func accessibilityChanged() {
         applyGlass(); refreshStudio()
@@ -1316,9 +1358,16 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             self.shutterTapped()
         }
         stage.addSubview(repeatGuide.image); stage.addSubview(repeatGuide.hint); repeatGuide.stop()
-        stats.numberOfLines = 0; stats.backgroundColor = .black.withAlphaComponent(0.65)
-        stats.textColor = .white; stats.textAlignment = .center; stats.font = .monospacedDigitSystemFont(ofSize:11,weight:.medium)
-        stats.isHidden = true; stats.isUserInteractionEnabled = false; stage.addSubview(stats)
+        stats.titleLabel?.font = .monospacedDigitSystemFont(ofSize:11,weight:.semibold)
+        stats.setTitleColor(.white,for:.normal)
+        stats.titleLabel?.adjustsFontSizeToFitWidth = true
+        stats.accessibilityLabel = "拍摄性能，点按查看详情"
+        stats.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.panoAlert("拍摄性能",self.meterReport)
+        },for:.touchUpInside)
+        stats.isHidden = true; stage.addSubview(stats)
+        stats.cameraSurface(12)
     }
     @objc private func leaveMinimal() {
         guard minimal else { return }
@@ -1359,13 +1408,15 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         if monitor != nil { monitor?.invalidate(); monitor = nil; stats.isHidden = true; return }
         let begin = Date()
         stats.isHidden = false
-        stats.text = stress ? "开始 30 秒实况编码负载检测":"正在测量…"
+        meterReport = stress ? "开始 30 秒实况编码负载检测":"正在测量…"
+        stats.setTitle(stress ? "检测 0/30 秒":"正在测量…",for:.normal)
         monitor = Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] timer in
             guard let self = self else { timer.invalidate(); return }
             let seconds = Int(Date().timeIntervalSince(begin))
-            self.stats.text = self.engine.meter.text+"\n保存 \(self.saving) · 排队 \(CaptureQueue.shared.waiting)"+(stress ? " · \(seconds)/30 秒":"")
+            self.stats.setTitle(stress ? "检测 \(seconds)/30 秒" : self.engine.meter.compactText,for:.normal)
+            self.meterReport = self.engine.meter.text+"\n保存 \(self.saving) · 排队 \(CaptureQueue.shared.waiting)"+(stress ? " · \(seconds)/30 秒":"")
             if stress && (seconds >= 30 || CaptureQueue.capacity == 1) {
-                let report = self.stats.text ?? ""
+                let report = self.meterReport
                 self.toggleMeter(stress:false)
                 self.panoAlert(seconds >= 30 ? "实况编码检测结束":"资源紧张，检测已结束",report)
             }
@@ -1491,7 +1542,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             guard let cg = CIContext().createCGImage(small,from:small.extent) else { return nil }
             return UIImage(cgImage:cg)
         }
-        quick.tintColor = yellow; quick.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        quick.tintColor = yellow; quick.cameraSurface(18)
         quick.layer.cornerRadius = 18; quick.titleLabel?.font = .systemFont(ofSize:12,weight:.semibold)
         quick.addTarget(self,action:#selector(shortcutMenu),for:.touchUpInside)
         quick.accessibilityLabel = "方案与拍摄状态"

@@ -107,8 +107,15 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var virtualWideAt: CGFloat = 1
 
     // 每个摄像头各记各的变焦倍数（等效倍数：后置 1× = 广角；超广角 0.5×）
-    private(set) var backZoom: CGFloat = 1
-    private(set) var frontZoom: CGFloat = 1
+    private let backRequests = ZoomMailbox(), frontRequests = ZoomMailbox()
+    private var backZoom: CGFloat {
+        get { backRequests.value }
+        set { backRequests.value = newValue }
+    }
+    private var frontZoom: CGFloat {
+        get { frontRequests.value }
+        set { frontRequests.value = newValue }
+    }
 
     // 最新一帧（数据队列写、其它线程读）
     private let lock = NSLock()
@@ -506,8 +513,6 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             return (hasUltraWide ? max(lo, Self.uwMin()) : 1, max(1, hi))
         }
         if back {
-            let wide = backDevice?.deviceType == .builtInWideAngleCamera ? backDevice : AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-            _ = wide
             let hi = CGFloat(max(30, DualSettings.shared.zoomRange))
             return (hasUltraWide ? Self.uwMin() : 1, max(1, hi))
         }
@@ -521,44 +526,47 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func setZoom(back: Bool, _ ez: CGFloat) {
         let (lo, hi) = zoomRange(back: back)
         let v = min(hi, max(lo, ez))
-        if back { backZoom = v } else { frontZoom = v }
-        sessionQueue.async { self.applyZoom(back: back) }
+        let requests = back ? backRequests : frontRequests
+        requests.send(v, on: sessionQueue) { [weak self] value in
+            self?.applyZoom(back: back, value: value)
+        }
     }
 
-    private func applyZoom(back: Bool) {
+    private func applyZoom(back: Bool, value: CGFloat? = nil) {
         guard let d = back ? backDevice : frontDevice else { return }
+        let ez = value ?? currentZoom(back: back)
         var vz: CGFloat
         if back {
-            let ez = backZoom
             if backVirtual { vz = ez * virtualWideAt }
             else if d.deviceType == .builtInUltraWideCamera { vz = ez / 0.5 }
             else if d.deviceType == .builtInTelephotoCamera { vz = ez / teleRatio }
             else { vz = ez }
-        } else { vz = frontZoom }
+        } else { vz = ez }
         let hi = min(d.activeFormat.videoMaxZoomFactor, d.maxAvailableVideoZoomFactor)
         let want = vz
         // 到达长焦小窗阈值后至少留出 1.5 倍的环境视野。优先保留光学焦段。
-        if back {
-            let start = CGFloat(Double(DualSettings.shared.zoomFrame) ?? 10)
-            if backZoom >= start - 0.001 {
-                let optical = hasTele ? teleRatio : 1
-                let overview = max(optical, min(8, start / 1.5))
-                vz = min(want, want * overview / max(1, backZoom))
-            }
+        let start = CGFloat(Double(DualSettings.shared.zoomFrame) ?? 10)
+        let showOverview = back && ez >= start - 0.001
+        if showOverview {
+            let optical = hasTele ? teleRatio : 1
+            let overview = max(optical, min(8, start / 1.5))
+            vz = min(want, want * overview / max(1, ez))
         }
         vz = min(hi, max(d.minAvailableVideoZoomFactor, vz))
         // 硬件到顶后剩下的倍数，交给软件裁剪（只有后置用）
 
         do {
-            try d.lockForConfiguration()
-            d.videoZoomFactor = vz
+            if d.videoZoomFactor != vz {
+                try d.lockForConfiguration()
+                d.videoZoomFactor = vz
+                d.unlockForConfiguration()
+            }
             if back {
                 lock.lock()
                 digitalFactor = max(1, want / max(vz, 0.01))
-                overviewActive = backZoom >= CGFloat(Double(DualSettings.shared.zoomFrame) ?? 10) - 0.001
+                overviewActive = showOverview
                 lock.unlock()
             }
-            d.unlockForConfiguration()
         } catch { /* 变焦失败不影响取景 */ }
     }
 

@@ -1,4 +1,5 @@
 import UIKit
+import Photos
 import AVFoundation
 
 final class AlbumEditor: UIViewController {
@@ -48,9 +49,18 @@ final class AlbumEditor: UIViewController {
         let title = label(action.rawValue, size:17)
         let cancel = button("取消") { $0.dismiss(animated:true) }
         let save = button("另存", selected:true) { $0.saveCopy() }
+        let replace = button("覆盖") { $0.saveCopy(overwrite:true) }
+        replace.isEnabled = media.canOverwrite(action)
+        replace.accessibilityHint = replace.isEnabled ? "保存到同一项目，可在更多里还原系统原件" : "此项目只支持另存"
         let more = button("更多") { $0.editOptions() }
-        let top = UIStackView(arrangedSubviews:[cancel,title,more,save])
-        cancel.widthAnchor.constraint(equalTo:save.widthAnchor).isActive = true
+        let top = UIStackView(arrangedSubviews:[cancel,title,more,replace,save])
+        top.spacing = 3
+        title.adjustsFontSizeToFitWidth = true; title.minimumScaleFactor = 0.6
+        title.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        for control in [cancel,more,replace,save] {
+            control.configuration?.contentInsets = NSDirectionalEdgeInsets(top:5,leading:6,bottom:5,trailing:6)
+            control.widthAnchor.constraint(equalToConstant:52).isActive = true
+        }
         top.heightAnchor.constraint(equalToConstant:42).isActive = true
         body.addArrangedSubview(top)
         canvas.contentMode = .scaleAspectFit; canvas.clipsToBounds = true
@@ -103,7 +113,7 @@ final class AlbumEditor: UIViewController {
         actions.heightAnchor.constraint(equalToConstant:38).isActive = true
         body.addArrangedSubview(actions)
         panel.axis = .vertical; panel.spacing = 5
-        panel.backgroundColor = UIColor(white:0.085, alpha:1)
+        panel.cameraSurface(24,flat:UIColor(white:0.085,alpha:1))
         panel.layer.cornerRadius = 24; panel.layer.cornerCurve = .continuous
         panel.isLayoutMarginsRelativeArrangement = true
         panel.directionalLayoutMargins = NSDirectionalEdgeInsets(top:10,leading:12,bottom:10,trailing:12)
@@ -146,6 +156,10 @@ final class AlbumEditor: UIViewController {
         let b = UIButton(configuration:c,primaryAction:UIAction { [weak self] _ in
             if let self = self { handler(self) }
         })
+        if cameraGlassEnabled && !selected {
+            c.baseBackgroundColor = .clear
+            b.cameraSurface(17)
+        }
         b.configuration = c
         b.titleLabel?.adjustsFontSizeToFitWidth = true; b.titleLabel?.minimumScaleFactor = 0.8
         return b
@@ -226,7 +240,8 @@ final class AlbumEditor: UIViewController {
             if key == "扩展" { self.plan.repaired = nil }
             self.render()
         },for:.valueChanged)
-        let line = UIStackView(arrangedSubviews:[value,slider])
+        let initial = max(slider.minimumValue,Float(AlbumEditPlan.defaultValues[key] ?? 0))
+        let line = UIStackView(arrangedSubviews:[value,slider,sliderReset(slider,name:key,initial:initial)])
         line.spacing = 6; line.heightAnchor.constraint(equalToConstant:42).isActive = true
         panel.addArrangedSubview(line)
     }
@@ -318,6 +333,23 @@ final class AlbumEditor: UIViewController {
     }
     private func editOptions() {
         let box = UIAlertController(title:"编辑工具",message:"长按查看原片，横向拖动可分屏对比。画笔工具请使用按住对比。",preferredStyle:.actionSheet)
+        if media.entry.ph?.hasAdjustments == true, media.entry.ph?.canPerform(.content) == true {
+            box.addAction(UIAlertAction(title:"还原系统原件",style:.destructive) { [weak self] _ in
+                guard let self = self else { return }
+                let confirm = UIAlertController(title:"还原到系统原件？",message:"会移除这张照片在澄影和其他 App 中保存的所有编辑。",preferredStyle:.alert)
+                confirm.addAction(UIAlertAction(title:"取消",style:.cancel))
+                confirm.addAction(UIAlertAction(title:"还原",style:.destructive) { _ in
+                    self.busy(true)
+                    Task {
+                        do {
+                            try await self.media.revertInPhotos()
+                            self.saved?(); self.dismiss(animated:true)
+                        } catch { self.busy(false); self.panoAlert("还原失败",error.localizedDescription) }
+                    }
+                })
+                self.present(confirm,animated:true)
+            })
+        }
         if action == .palette || action == .edit || action == .filter {
             box.addAction(UIAlertAction(title:"高级调色 · HSL、曲线与参考图",style:.default) { _ in
                 self.studio(self.plan.studio,image:UIImage(cgImage:self.media.preview),scope:self.media.entry.id) { look in
@@ -447,16 +479,20 @@ final class AlbumEditor: UIViewController {
         }
     }
 
-    private func saveCopy() {
+    private func saveCopy(overwrite:Bool = false) {
         if action == .erase && (plan.selection != nil || !plan.strokes.isEmpty) { panoAlert("还有选区","请先点「修复选区」或清空选区。"); return }
         if (action == .expand || action == .erase) && plan.repaired == nil { panoAlert("还没有处理图片","请先生成扩图或修复选区。"); return }
         busy(true)
         Task {
             do {
-                _ = try await media.save(plan,action:action)
+                if overwrite { try await media.overwrite(plan,action:action) }
+                else { _ = try await media.save(plan,action:action) }
                 saved?()
                 let host = presentingViewController
-                dismiss(animated:true) { host?.panoAlert("副本已保存","可在相册中查看，原件已保留。") }
+                dismiss(animated:true) {
+                    if overwrite { host?.panoAlert("已覆盖","再次编辑时可从「更多」还原系统原件。") }
+                    else { host?.panoAlert("副本已保存","可在相册中查看，原件已保留。") }
+                }
             } catch { busy(false); panoAlert("保存失败",error.localizedDescription) }
         }
     }

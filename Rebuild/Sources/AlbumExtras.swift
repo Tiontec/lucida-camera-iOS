@@ -78,6 +78,7 @@ final class MotionTrim:UIViewController {
         tools.menu = UIMenu(children:["上一帧","下一帧","循环预览","往返预览","保存封面照片","另存 0.5× 慢动作视频","推荐封面 · 最佳瞬间","另存长曝光照片","声音设置","实况文件规格","另存原生高帧慢动作"].enumerated().map { index,name in
             UIAction(title:name) { [weak self] _ in self?.tool(index) }
         })
+        for button in [cancel,tools,save] { button.cameraSurface(16) }
         let bar = UIStackView(arrangedSubviews:[cancel,UIView(),tools,UIView(),save])
         stack.addArrangedSubview(bar)
         photo.contentMode = .scaleAspectFit
@@ -98,7 +99,8 @@ final class MotionTrim:UIViewController {
             s.maximumValue = duration
             s.addTarget(self,action:#selector(changed(_:)),for:.valueChanged)
             let l = UILabel(); l.text = title
-            let row = UIStackView(arrangedSubviews:[l,s]); row.spacing = 10
+            let initial = s === start ? Float(0) : (s === end ? duration : duration/2)
+            let row = UIStackView(arrangedSubviews:[l,s,sliderReset(s,name:title,initial:initial)]); row.spacing = 10
             stack.addArrangedSubview(row)
         }
         end.value = duration; cover.value = duration/2

@@ -9,6 +9,7 @@ struct AlbumStroke {
 }
 
 struct AlbumEditPlan {
+    static let defaultValues:[String:Double] = ["强度":100,"浓度":100,"模糊程度":45,"笔刷":7,"大小":100,"透明度":40,"折射":60,"日期":1,"参数":1,"扩展":20]
     var studio = StudioProfile()
     var film = Cinema.stock[0]
     var secondGrade:GradeState?

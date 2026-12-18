@@ -122,7 +122,7 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
     }
     override func numberOfSections(in tableView:UITableView)->Int { 2 }
     override func tableView(_ tableView:UITableView,numberOfRowsInSection section:Int)->Int {
-        section == 0 ? (onboarding ? 1 : 3) : items.count
+        section == 0 ? (onboarding ? 1 : 4) : items.count
     }
     override func tableView(_ tableView:UITableView,titleForHeaderInSection section:Int)->String? {
         section == 0 ? nil : "已保存的方案 · \(items.count)"
@@ -139,8 +139,8 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
         cfg.textProperties.numberOfLines = 2; cfg.secondaryTextProperties.numberOfLines = 0
         if path.section == 0 {
             let i = onboarding ? 1 : path.row
-            cfg.text = ["保存当前设置为方案","导入 JSON","导出当前设置为 JSON"][i]
-            cfg.image = UIImage(systemName:["plus.circle.fill","square.and.arrow.down","square.and.arrow.up"][i])
+            cfg.text = ["保存当前设置为方案","导入 JSON","导出当前设置为 JSON","生成当前方案二维码"][i]
+            cfg.image = UIImage(systemName:["plus.circle.fill","square.and.arrow.down","square.and.arrow.up","qrcode"][i])
         } else {
             let plan = items[path.row].plan
             cfg.text = plan.name; cfg.secondaryText = (plan.category ?? "其他")+" · "+plan.summary
@@ -152,6 +152,10 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
             cell.accessoryType = .disclosureIndicator
         }
         cell.contentConfiguration = cfg
+        if cameraGlassEnabled {
+            let bg = DualBackdrop(radius:14); bg.apply(glass:true)
+            cell.backgroundView = bg; cell.backgroundColor = .clear
+        }
         return cell
     }
     override func tableView(_ tableView:UITableView,didSelectRowAt path:IndexPath) {
@@ -163,6 +167,9 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
             case 1:
                 let picker = UIDocumentPickerViewController(forOpeningContentTypes:[.json],asCopy:true)
                 picker.delegate = self; present(picker,animated:true)
+            case 3:
+                do { try showPlanCode(PlanRuntime.snapshot("澄影当前设置").plan) }
+                catch { panoAlert("生成失败",error.localizedDescription) }
             default:
                 do { try export(PlanRuntime.snapshot("澄影当前设置").plan) }
                 catch { panoAlert("导出失败",error.localizedDescription) }
@@ -236,10 +243,7 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
         })
         menu.addAction(UIAlertAction(title:"分享方案二维码（仅参数）",style:.default) { _ in
             do {
-                let code = try PlanCode.render(item.plan)
-                let share = UIActivityViewController(activityItems:[code],applicationActivities:nil)
-                share.popoverPresentationController?.sourceView = self.tableView.cellForRow(at:path) ?? self.view
-                self.present(share,animated:true)
+                try self.showPlanCode(item.plan)
             } catch { self.panoAlert("分享失败",error.localizedDescription) }
         })
         let id = item.file.lastPathComponent
@@ -277,6 +281,39 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
         menu.popoverPresentationController?.sourceView = tableView.cellForRow(at:path)
         present(menu,animated:true)
     }
+    private func showPlanCode(_ plan:PersonalPlan) throws {
+        let code = try PlanCode.render(plan)
+        let page = UIViewController()
+        page.title = plan.name
+        page.view.backgroundColor = .systemBackground
+        let image = UIImageView(image:code)
+        image.layer.magnificationFilter = .nearest
+        image.contentMode = .scaleAspectFit
+        image.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        image.setContentCompressionResistancePriority(.defaultLow,for:.vertical)
+        let note = UILabel()
+        note.text = "请用另一台手机拍下二维码，在澄影「个人方案」顶部的扫码入口选取照片。二维码只包含配置，外部 LUT 与皮肤需另外导入。"
+        note.numberOfLines = 0; note.font = .preferredFont(forTextStyle:.footnote); note.textColor = .secondaryLabel
+        let send = UIButton(type:.system)
+        send.setTitle("分享或保存二维码",for:.normal)
+        send.addAction(UIAction { [weak page, weak send] _ in
+            let share = UIActivityViewController(activityItems:[code],applicationActivities:nil)
+            share.popoverPresentationController?.sourceView = send
+            page?.present(share,animated:true)
+        },for:.touchUpInside)
+        let stack = UIStackView(arrangedSubviews:[image,note,send])
+        stack.axis = .vertical; stack.spacing = 18; stack.translatesAutoresizingMaskIntoConstraints = false
+        page.view.addSubview(stack)
+        let guide = page.view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo:guide.leadingAnchor,constant:16),
+            stack.trailingAnchor.constraint(equalTo:guide.trailingAnchor,constant:-16),
+            stack.topAnchor.constraint(equalTo:guide.topAnchor,constant:12),
+            stack.bottomAnchor.constraint(equalTo:guide.bottomAnchor,constant:-20),
+            send.heightAnchor.constraint(equalToConstant:48)])
+        send.cameraSurface(24, flat:.secondarySystemBackground)
+        navigationController?.pushViewController(page,animated:true)
+    }
+
     private func confirm(_ title:String,_ message:String,_ action:String,perform:@escaping () throws -> Void) {
         let alert = UIAlertController(title:title,message:message,preferredStyle:.alert)
         alert.addAction(UIAlertAction(title:"取消",style:.cancel))

@@ -62,8 +62,9 @@ struct PhotoChooser:UIViewControllerRepresentable {
 
 private struct StudioForm:View {
     let scope:String
-    init(draft:StudioProfile,image:UIImage?,colorOnly:Bool,scope:String,complete:@escaping (StudioProfile?)->Void) {
-        _draft = State(initialValue:draft); self.image = image; self.colorOnly = colorOnly; self.complete = complete; self.scope = scope
+    let shutter: ((StudioProfile) -> Void)?
+    init(draft:StudioProfile,image:UIImage?,colorOnly:Bool,scope:String,shutter:((StudioProfile)->Void)? = nil,complete:@escaping (StudioProfile?)->Void) {
+        _draft = State(initialValue:draft); self.image = image; self.colorOnly = colorOnly; self.complete = complete; self.scope = scope; self.shutter = shutter
     }
     @State var draft:StudioProfile
     let image:UIImage?
@@ -107,7 +108,15 @@ private struct StudioForm:View {
         default: return "修改只在点「应用」后生效。"
         }
     }
-    @ViewBuilder private func control(_ key:String)->some View {
+    private func control(_ key:String)->some View {
+        HStack(spacing:8) {
+            field(key)
+            Button { draft[key] = 0 } label: {
+                Image(systemName:"arrow.counterclockwise").frame(width:32,height:40)
+            }.buttonStyle(.borderless).accessibilityLabel("重置" + key).disabled(draft[key] == 0)
+        }
+    }
+    @ViewBuilder private func field(_ key:String)->some View {
         if let options = StudioProfile.choices[key] {
             Picker(key,selection:Binding(get:{draft[key]},set:{ value in
                 draft[key] = value
@@ -143,10 +152,18 @@ private struct StudioForm:View {
     var body:some View {
         NavigationView {
             VStack(spacing:0) {
+                HStack {
                 Picker("分类",selection:$section) {
                     ForEach(sections.indices,id:\.self) { i in Text(names[sections[i]]).tag(i) }
                 }.pickerStyle(.menu).padding(.vertical,4)
-                sample
+                if let shutter = shutter {
+                    Spacer()
+                    Button { shutter(draft) } label: {
+                        Image(systemName:"camera.fill").foregroundColor(.black).frame(width:58,height:40).background(.yellow,in:Capsule())
+                    }.accessibilityLabel("应用并拍摄")
+                }
+                }.padding(.horizontal,16)
+                if shutter == nil || current == 13 { sample }
                 if colorOnly || [4,5,6,7,9,10,12,13,14].contains(current) {
                     ColorHistoryBar(draft:$draft,image:rendered ?? image)
                 }
@@ -180,7 +197,7 @@ private struct StudioForm:View {
                         if current == 11 { draft.hiddenTools = nil }
                     }
                     Button(colorOnly ? "清空高级调色":"恢复全部工作室默认值",role:.destructive) { reset = true }
-                }.id(current)
+                }.id(current).cameraForm()
             }
             .navigationTitle(colorOnly ? "高级调色":"拍摄工作室").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -199,6 +216,9 @@ private struct StudioForm:View {
                     picking = false
                     if let base = image { StudioColor.match(base,ref,into:&draft) }
                 }
+            }
+            .onChange(of:draft) { value in
+                if shutter != nil { StudioProfile.previewLook(value) }
             }
             .task(id:draft) {
                 guard let source = image,let cg = source.cgImage else { return }
@@ -238,6 +258,12 @@ enum StudioLimits {
     }
 }
 extension UIViewController {
+    func liveColorCard(look:StudioProfile,image:UIImage?,shutter:@escaping (StudioProfile)->Void,finish:@escaping (StudioProfile?)->Void) -> UIViewController {
+        let form = StudioForm(draft:look,image:image,colorOnly:true,scope:"camera",shutter:shutter,complete:finish)
+        let card = UIHostingController(rootView:form)
+        card.view.backgroundColor = .clear
+        return card
+    }
     func studio(_ color:StudioProfile? = nil,image:UIImage?,scope:String = "camera",apply:@escaping (StudioProfile)->Void) {
         let form = StudioForm(draft:color ?? StudioProfile.snapshot(),image:image,colorOnly:color != nil,scope:scope) { [weak self] value in
             self?.dismiss(animated:true) { if let value = value { apply(value) } }

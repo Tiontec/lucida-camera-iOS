@@ -75,8 +75,7 @@ final class FunctionsViewController: UIViewController {
         if st.glass {
             sheetBg.apply(glass: true)
         } else {
-            sheetBg.effect = UIBlurEffect(style: .systemThickMaterialDark)
-            sheetBg.backgroundColor = UIColor(white: 0.08, alpha: 0.45)
+            sheetBg.apply(glass: false, flat: UIColor(white: 0.08, alpha: 0.98))
         }
         sheet.addSubview(sheetBg)
 

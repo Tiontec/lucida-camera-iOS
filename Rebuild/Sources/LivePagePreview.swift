@@ -82,7 +82,13 @@ final class LivePagePreview:UIView {
     private var length = 0.0
     private var completion:((Bool)->Void)?
 
-    func start(_ photo:PHLivePhoto,mode:LivePreviewMode,finished:@escaping (Bool)->Void) {
+    private var mayPlay = true
+    func activate() {
+        mayPlay = true
+        playIfReady()
+    }
+    func start(_ photo:PHLivePhoto,mode:LivePreviewMode,paused:Bool = false,finished:@escaping (Bool)->Void) {
+        mayPlay = !paused
         completion = finished
         alpha = 0; isUserInteractionEnabled = false; isAccessibilityElement = false
         video.videoGravity = .resizeAspectFill
@@ -96,7 +102,7 @@ final class LivePagePreview:UIView {
         options.isNetworkAccessAllowed = false
         let copy = LivePreviewMovie()
         movie = copy
-        armTimeout(1.0)
+        armTimeout(paused ? 2.5:1.0)
         request = PHAssetResourceManager.default().requestData(for:resource,options:options,dataReceivedHandler:{ bytes in
             copy.append(bytes)
         }) { [weak self] error in
@@ -155,7 +161,7 @@ final class LivePagePreview:UIView {
     }
 
     private func playIfReady() {
-        guard completion != nil,!playing,didSeek,video.isReadyForDisplay,let player = video.player else { return }
+        guard mayPlay,completion != nil,!playing,didSeek,video.isReadyForDisplay,let player = video.player else { return }
         guard window != nil, UIApplication.shared.applicationState == .active else { cancel(); return }
         playing = true
         player.play()

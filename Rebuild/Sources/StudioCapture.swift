@@ -12,6 +12,15 @@ final class CaptureMeter {
     private var live = ""
     private var bitrate = 0.0
     private var measured = false
+    private var displayedFPS = 0
+    var compactText: String {
+        lock.lock()
+        let fps = displayedFPS, rate = bitrate
+        lock.unlock()
+        let bytes = (try? FileManager.default.temporaryDirectory.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? 0
+        let space = rate > 0 ? "\(Int(Double(bytes) * 8 / rate / 60)) 分" : String(format:"%.1f GB",Double(bytes) / 1e9)
+        return "\(fps) fps  ·  \(space)"
+    }
     var text:String {
         lock.lock(); defer { lock.unlock() }
         let free = (try? FileManager.default.temporaryDirectory.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? 0
@@ -37,6 +46,7 @@ final class CaptureMeter {
         let line = String(format:"取景 %.1f · 录制 %.1f fps · 估丢 %.1f%%",Double(preview)/dt,Double(record)/dt,dropped)
         let info = encoder?.metrics ?? ("实况未缓存",0.0)
         lock.lock()
+        displayedFPS = Int((Double(record > 0 ? record : preview) / dt).rounded())
         status = line; live = info.0
         bitrate = info.1 > 0 ? info.1:estimate
         lock.unlock()

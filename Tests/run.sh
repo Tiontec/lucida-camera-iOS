@@ -9,3 +9,5 @@ swiftc -swift-version 5 Rebuild/Sources/LivePreviewPolicy.swift Rebuild/Sources/
 "$tmpdir/plans"
 swiftc -swift-version 5 Rebuild/Sources/LivePreviewPolicy.swift Rebuild/Sources/StudioProfile.swift Tests/LivePreviewTests.swift -o "$tmpdir/preview"
 "$tmpdir/preview"
+swiftc -swift-version 5 Rebuild/Sources/ZoomMotion.swift Tests/ZoomMotionTests.swift -o "$tmpdir/zoom"
+"$tmpdir/zoom"

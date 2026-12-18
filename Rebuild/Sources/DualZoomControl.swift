@@ -1,11 +1,6 @@
 import UIKit
 
-/// 双摄界面的变焦控件 —— 逐行移植自澄影主页面的「变焦胶囊 + 弧形转盘」：
-///  · 底部胶囊：.5 1 2 3 5 10 15 20 25 30，当前档显示为深色圆里的黄色「1.0×」，点档位直接跳过去
-///  · 在胶囊上按住 300ms 或拖动超过 6pt → 展开弧形转盘（刻度 / 数字 / MM 焦段 / 黄色指针 / 读数）
-///  · 手指沿圆弧滑动变焦，弹簧阻尼 + 磁吸档位 + 橡皮筋边界 + 松手惯性；松手 1.7 秒后收起
-///  · 点转盘上的大刻度直接跳过去
-/// 纯原生 UIKit / CoreGraphics 绘制，没有任何 HTML。
+/// 普通与专业相机共用的变焦条。点按确认目标，长按或横滑展开转盘。
 final class DualZoomControl: UIView {
     // MARK: 对外接口
     /// 每帧当前（平滑后的）倍数
@@ -17,12 +12,12 @@ final class DualZoomControl: UIView {
 
     private(set) var lo: CGFloat = 1
     private(set) var hi: CGFloat = 10
-    var zoom: CGFloat { exp(lz) }
+    var zoom: CGFloat { motion.camera }
 
     // MARK: 主页面同款常量
     private let STOPS: [CGFloat] = [0.5, 1, 2, 3, 5, 10, 15, 20, 25, 30, 50, 80, 100]   // 50 / 80 / 100 只在设置的变焦上限够大时显示
     private let MMS: [Double: Int] = [0.5: 13, 0.6: 16, 1: 26, 2: 52, 3: 77, 5: 120, 10: 240, 15: 360, 20: 480, 25: 600, 30: 720]
-    private let LPRI = ["1", "10", "30", "5", "2", "3", "0.5", "0.6", "20", "15", "25"]
+    private let LPRI = ["1", "10", "30", "5", "2", "3", "0.5", "0.6", "20", "15", "25", "50", "80", "100"]
     /// 变焦速度档（设置「变焦速度」：1× → 10 / 15 / 20 / 25 / 30× 走 34.7% 屏宽；默认 30×）
     private var zspdMax: CGFloat { let i = DualSettings.shared.zoomSpeed; return [10, 15, 20, 25, 30][max(0, min(4, i))] }
     private let dH: CGFloat = 140
@@ -30,22 +25,21 @@ final class DualZoomControl: UIView {
     private struct Tick { let l: CGFloat; let maj: Bool; let txt: String; let mm: Int }
     private var ticks: [Tick] = []
     private var mags: [CGFloat] = []            // 磁吸档位（ln）
-    private var lmax: CGFloat = log(30)
-
-    // 物理状态（对应 JS 的 S.raw / S.lt / S.lz / S.lv / S.om / S.drag / S.fling）
-    private var raw: CGFloat = 0, lt: CGFloat = 0, lz: CGFloat = 0, lv: CGFloat = 0, om: CGFloat = 11.5
-    private var drag = false
-    private var fling: CGFloat = 0
-
-    // 手势状态（对应 JS 的 G）
-    private var gOn = false, gSrcDial = false, gMoved = false, gOpened = false
-    private var gX0: CGFloat = 0, gY0: CGFloat = 0, gS0: CGFloat = 0, gPx: CGFloat = 0, gRaw0: CGFloat = 0, gV: CGFloat = 0
-    private var gPt: CFTimeInterval = 0
+    private var motion = ZoomMotion(lower: 1, upper: 10, initial: 1)
+    private var gesture: ZoomGesture?
+    private var needsSettle = false
+    private var edge: CGFloat = 0
+    private var gOn = false, gOpened = false
+    private var origin = CGPoint.zero, previous = CGPoint.zero
+    private var beganAt: TimeInterval = 0
+    private var pressedStop: CGFloat?
     private var holdTimer: Timer?, hideTimer: Timer?
     private var touch: UITouch?
 
     // 视图
     private let pill = UIView()
+    private let highlight = UIView()
+    private var activeIndex = -1
     private let pillBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private var pillLabels: [UILabel] = []
     private var pillStops: [CGFloat] = []
@@ -57,7 +51,7 @@ final class DualZoomControl: UIView {
     private var lastT: CFTimeInterval = 0
     private var lastNotified: CGFloat = -1
     private var zKey = ""
-    private var pxln: CGFloat { max(25, bounds.width * 0.347 / log(zspdMax)) }
+    private var pxln: CGFloat { max(50, bounds.width * 0.31) }
 
     // MARK: 初始化
     override init(frame: CGRect) {
@@ -81,12 +75,18 @@ final class DualZoomControl: UIView {
         pill.clipsToBounds = true
         pillBlur.isUserInteractionEnabled = false
         pill.addSubview(pillBlur)
+        highlight.backgroundColor = UIColor(white: 0, alpha: 0.42)
+        highlight.layer.borderWidth = 0.5
+        highlight.layer.borderColor = UIColor(white: 1, alpha: 0.12).cgColor
+        pill.addSubview(highlight)
         pill.isUserInteractionEnabled = false
         addSubview(pill)
 
         setRange(lo: 1, hi: 10, current: 1)
         link = CADisplayLink(target: WeakProxy(self), selector: #selector(WeakProxy.tick(_:)))
         link?.isPaused = true
+        let fps = Float(UIScreen.main.maximumFramesPerSecond)
+        link?.preferredFrameRateRange = CAFrameRateRange(minimum: min(30, fps), maximum: fps, preferred: fps)
         link?.add(to: .main, forMode: .common)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -97,24 +97,21 @@ final class DualZoomControl: UIView {
     // MARK: 范围 / 外部设值
     /// 设置可用范围并把倍数放到 current（不触发 onZoom）
     func setRange(lo l: CGFloat, hi h: CGFloat, current: CGFloat) {
-        lo = l; hi = max(l, h); lmax = log(hi)
+        lo = max(0.01, l); hi = max(lo, h)
         buildTicks()
         buildPill()
-        let c = clamp(log(max(0.01, current)))
-        raw = c; lt = c; lz = c; lv = 0; fling = 0; drag = false
-        lastNotified = zoom
-        zKey = ""
-        updPill()
-        dial.setNeedsDisplay()
-        layoutPill()
+        jump(to: current)
     }
 
-    /// 外部直接设置（例如切到前置后回到 1×），不触发回调
     func jump(to z: CGFloat) {
-        let c = clamp(log(max(0.01, z)))
-        raw = c; lt = c; lz = c; lv = 0; fling = 0
-        lastNotified = zoom
-        updPill(); dial.setNeedsDisplay()
+        holdTimer?.invalidate()
+        touch = nil; gesture = nil; gOn = false; needsSettle = false
+        edge = 0; link?.isPaused = true
+        motion = ZoomMotion(lower: lo, upper: hi, initial: z)
+        lastNotified = zoom; zKey = ""; activeIndex = -1
+        updPill()
+        dial.setNeedsDisplay()
+        if dialOpen { scheduleHide() }
     }
 
     private func buildTicks() {
@@ -142,6 +139,7 @@ final class DualZoomControl: UIView {
         pillLabels.forEach { $0.removeFromSuperview() }
         pillLabels = []
         pillStops = STOPS.filter { $0 >= lo - 0.001 && $0 <= hi + 0.001 }
+        if lo < 1, pillStops.first != lo { pillStops.insert(lo, at: 0) }
         for _ in pillStops {
             let l = UILabel()
             l.textAlignment = .center
@@ -153,13 +151,12 @@ final class DualZoomControl: UIView {
 
     // MARK: 外观
     private func applyChrome() {
-        pillBlur.effect = glass ? dualGlassEffect() : UIBlurEffect(style: .systemUltraThinMaterialDark)
+        pillBlur.effect = glass && cameraGlassEnabled ? dualGlassEffect() : nil
+        pillBlur.backgroundColor = pillBlur.effect == nil ? UIColor(white:0.12,alpha:0.94) : nil
         pill.layer.borderWidth = glass ? 0.6 : 0
         pill.layer.borderColor = UIColor(white: 1, alpha: 0.25).cgColor
     }
 
-    private func clamp(_ l: CGFloat) -> CGFloat { min(lmax, max(log(lo), l)) }
-    private func minLn() -> CGFloat { log(lo) }
 
     // MARK: 布局
     override func layoutSubviews() {
@@ -182,13 +179,11 @@ final class DualZoomControl: UIView {
     private func layoutPill() {
         let n = pillLabels.count
         guard n > 0 else { return }
-        let cur = zoom
-        var a = 0
-        for (i, s) in pillStops.enumerated() where cur >= s - 0.001 { a = i }
+        let a = activeIndex
         // 档位多、取景框窄时，把没选中的按钮收窄，保证整条胶囊完整落在取景框里（两端不再被切掉）
-        let avail = bounds.width - 24
+        let avail = max(50, bounds.width - 24)
         let gaps = CGFloat(n - 1) * 2 + 8
-        let inactive = max(22, min(34, (avail - 44 - gaps) / CGFloat(max(1, n - 1))))
+        let inactive = max(12, min(34, (avail - 44 - gaps) / CGFloat(max(1, n - 1))))
         let widths: [CGFloat] = (0..<n).map { $0 == a ? 44 : inactive }
         let total = min(widths.reduce(0, +) + gaps, avail)
         let h: CGFloat = 52
@@ -201,6 +196,7 @@ final class DualZoomControl: UIView {
             let w = widths[i]
             l.frame = CGRect(x: x, y: (h - w) / 2, width: w, height: w)
             l.layer.cornerRadius = w / 2
+            if i == a { highlight.frame = l.frame; highlight.layer.cornerRadius = w / 2 }
             l.adjustsFontSizeToFitWidth = true; l.minimumScaleFactor = 0.7
             x += w + 2
         }
@@ -212,191 +208,150 @@ final class DualZoomControl: UIView {
     }
 
     private func updPill() {
-        let z = zoom
+        let z = motion.selection
         var a = 0
         for (i, s) in pillStops.enumerated() where z >= s - 0.001 { a = i }
         let key = "\(a)|\(Int((z * 10).rounded()))"
         if key == zKey { return }
         zKey = key
+        guard a != activeIndex else {
+            if pillLabels.indices.contains(a) { pillLabels[a].text = fmtZ(z) }
+            return
+        }
+        let animate = activeIndex >= 0 && window != nil && !dialOpen
+        activeIndex = a
         for (i, l) in pillLabels.enumerated() {
             let on = i == a
-            l.backgroundColor = on ? UIColor(white: 0, alpha: 0.42) : .clear
             l.textColor = on ? UIColor(red: 1, green: 0.84, blue: 0.04, alpha: 1) : .white
-            l.font = .systemFont(ofSize: on ? 13 : 12, weight: .semibold)
-            l.text = on ? fmtZ(z) : (pillStops[i] < 1 ? ".5" : String(Int(pillStops[i])))
-            l.layer.borderWidth = on ? 0.5 : 0
-            l.layer.borderColor = UIColor(white: 1, alpha: 0.12).cgColor
+            l.font = .monospacedDigitSystemFont(ofSize: on ? 13 : 12, weight: .semibold)
+            l.text = on ? fmtZ(z) : (pillStops[i] < 1 ? String(format: "%.1f", pillStops[i]) : String(Int(pillStops[i])))
         }
-        UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.layoutPill()
-        }
+        if animate {
+            UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutPill()
+            }
+        } else { layoutPill() }
     }
 
     // MARK: 命中（和 HTML 一样：胶囊 / 展开的转盘接收触摸，其余穿透）
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
         if !dialOpen && pill.frame.insetBy(dx: -4, dy: -6).contains(point) { return self }
         if dialOpen && dial.frame.contains(point) { return self }
         if dialOpen && gOn { return self }
         return nil
     }
 
-    // MARK: 触摸（= JS pointerdown / move / up）
+    // MARK: 触摸
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard touch == nil, let t = touches.first else { return }
-        touch = t
+        touch = t; gOn = true; gOpened = false
         let p = t.location(in: self)
-        gStart(p, srcDial: dialOpen && !pill.frame.contains(p))
-    }
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let t = touch, touches.contains(t) else { return }
-        gMove(t.location(in: self))
-    }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let t = touch, touches.contains(t) else { return }
-        gEnd(t.location(in: self)); touch = nil
-    }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let t = touch, touches.contains(t) else { return }
-        gEnd(t.location(in: self)); touch = nil
-    }
-
-    /// 手指在转盘圆弧上的弧长位置
-    private func arcPos(_ p: CGPoint) -> CGFloat {
-        let R = dialR, cx = bounds.width / 2, cy = bounds.height - dH + 8 + R
-        return atan2(p.x - cx, cy - p.y) * R
-    }
-
-    private func gStart(_ p: CGPoint, srcDial: Bool) {
-        gOn = true; gSrcDial = srcDial
-        gX0 = p.x; gPx = p.x; gY0 = p.y
-        gPt = CACurrentMediaTime(); gV = 0; gMoved = false; gOpened = false
-        fling = 0; gRaw0 = lz
+        origin = p; previous = p; beganAt = t.timestamp
         hideTimer?.invalidate()
         holdTimer?.invalidate()
-        if !srcDial {
+        if dialOpen {
+            let pos = arcPos(p)
+            let center = log(motion.dial) + edge
+            let nearest = mags.min { abs(($0 - center) * pxln - pos) < abs(($1 - center) * pxln - pos) }
+            if let n = nearest, abs((n - center) * pxln - pos) < 29 {
+                pressedStop = exp(n)
+            } else { pressedStop = nil }
+        } else {
+            let x = convert(p, to: pill).x
+            let centers = pillLabels.map { ($0.layer.presentation()?.frame ?? $0.frame).midX }
+            pressedStop = centers.indices.min { abs(centers[$0] - x) < abs(centers[$1] - x) }.map { pillStops[$0] }
             holdTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
-                guard let s = self, s.gOn, !s.gMoved else { return }
-                s.openDial(); s.gOpened = true
+                guard let self = self, self.gOn, self.gesture == nil else { return }
+                self.gOpened = true; self.openDial()
             }
         }
-        wake()
     }
 
-    private func gMove(_ p: CGPoint) {
-        guard gOn else { return }
-        if !gMoved && hypot(p.x - gX0, p.y - gY0) > 6 {
-            gMoved = true
-            gS0 = arcPos(p); gPx = gS0
-            gRaw0 = lz; raw = lz
-            drag = true; fling = 0
+    private func arcPos(_ p: CGPoint) -> CGFloat {
+        let r = dialR, cy = bounds.height - dH + 8 + r
+        return atan2(p.x - bounds.midX, cy - p.y) * r
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touch, touches.contains(t) else { return }
+        for sample in event?.coalescedTouches(for: t) ?? [t] { drag(sample) }
+    }
+
+    private func drag(_ t: UITouch) {
+        let p = t.location(in: self)
+        if gesture == nil {
+            let length = hypot(p.x - origin.x, p.y - origin.y)
+            guard length > 6 else { return }
+            previous = CGPoint(x: origin.x + (p.x - origin.x) * 6 / length, y: origin.y + (p.y - origin.y) * 6 / length)
+            gesture = ZoomGesture(zoom: motion.dial, lower: lo, upper: hi, logStops: mags,
+                                  width: bounds.width, sweep: zspdMax, time: beganAt)
             holdTimer?.invalidate()
             openDial()
         }
-        guard gMoved else { return }
-        let now = CACurrentMediaTime(), dt = now - gPt, sp = arcPos(p)
-        if dt > 0 {
-            let inst = -(sp - gPx) / pxln / CGFloat(dt)
-            gV = gV * 0.6 + max(-14, min(14, inst)) * 0.4
-        }
-        gPx = sp; gPt = now
-        raw = gRaw0 - (sp - gS0) / pxln
-        lt = rub(mag(raw))
+        let radius = hypot(previous.x - bounds.midX, bounds.height - dH + 8 + dialR - previous.y)
+        let travel = (arcPos(previous) - arcPos(p)) * min(1, radius / dialR)
+        previous = p
+        guard abs(travel) > 0.001, let value = gesture?.move(points: travel, time: t.timestamp) else { return }
+        motion.follow(value)
+        needsSettle = true
+        wake()
     }
 
-    private func gEnd(_ p: CGPoint) {
-        guard gOn else { return }
-        gOn = false
-        holdTimer?.invalidate()
-        if gMoved {
-            drag = false
-            let lo0 = minLn()
-            if raw < lo0 || raw > lmax {
-                raw = clamp(raw); lt = raw; fling = 0; scheduleHide()
-            } else {
-                let stale = CACurrentMediaTime() - gPt > 0.09, v = stale ? 0 : gV
-                if abs(v) > 0.12 { fling = max(-10, min(10, v)) } else { detent(); scheduleHide() }
-            }
-        } else if gSrcDial {
-            // 点转盘上的大刻度：跳过去
-            let cx = bounds.width / 2, px = p.x
-            for t in ticks where t.maj {
-                let th = (t.l - lz) * pxln / dialR, sx = cx + dialR * sin(th)
-                if abs(px - sx) < 30 && abs(th) < 1 { zoomTo(exp(t.l)); break }
-            }
-            scheduleHide()
-        } else if gOpened {
-            scheduleHide()
-        } else {
-            // 在胶囊上点按：跳到被点的那个档位
-            for (i, l) in pillLabels.enumerated() where l.frame.insetBy(dx: -2, dy: -8).contains(convert(p, to: pill)) {
-                zoomTo(pillStops[i]); break
-            }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touch, touches.contains(t) else { return }
+        drag(t)
+        endTouch(t, cancelled: false)
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touch, touches.contains(t) else { return }
+        endTouch(t, cancelled: true)
+    }
+    private func endTouch(_ t: UITouch, cancelled: Bool) {
+        touch = nil; gOn = false; holdTimer?.invalidate()
+        if let gesture = gesture {
+            motion.follow(gesture.released(at: t.timestamp, cancelled: cancelled))
+            self.gesture = nil
+            needsSettle = true
+        } else if !cancelled, !gOpened, let z = pressedStop {
+            zoomTo(z)
         }
+        pressedStop = nil
+        if dialOpen { scheduleHide() }
         wake()
     }
 
     func zoomTo(_ z: CGFloat) {
-        fling = 0
-        let c = clamp(log(max(0.01, z)))
-        raw = c; lt = c
+        motion.tap(z)
+        needsSettle = true
+        updPill()
         wake()
     }
 
-    // MARK: 物理（主页面 rub / mag / detent / step / fling 的原样移植）
-    private func rub(_ x: CGFloat) -> CGFloat {
-        let l0 = minLn()
-        if x < l0 { return l0 - 0.12 * CGFloat(tanh(Double((l0 - x) / 0.3))) }
-        if x > lmax { return lmax + 0.12 * CGFloat(tanh(Double((x - lmax) / 0.3))) }
-        return x
+    private func wake() {
+        guard link?.isPaused == true else { return }
+        lastT = CACurrentMediaTime()
+        link?.isPaused = false
     }
-    private func mag(_ l: CGFloat) -> CGFloat {
-        for c in mags {
-            let d = l - c, W: CGFloat = 0.04
-            if abs(d) < W { return c + (d < 0 ? -1 : 1) * W * CGFloat(pow(Double(abs(d) / W), 2.2)) }
-        }
-        return l
-    }
-    private func detent() {
-        let l0 = minLn()
-        for c in mags where c >= l0 - 0.001 && abs(raw - c) < 0.06 { raw = c; lt = c; return }
-    }
-
-    private func stepPhysics(_ dt: CGFloat) {
-        if !drag && fling != 0 {
-            raw += fling * dt
-            fling *= CGFloat(exp(Double(-dt) * 3.6))
-            if raw > lmax || raw < minLn() {
-                raw = clamp(raw); fling = 0; lt = raw; scheduleHide()
-            } else {
-                lt = mag(raw)
-                if abs(fling) < 0.03 { fling = 0; detent(); scheduleHide() }
-            }
-        }
-        om += ((drag ? 48 : 11.5) - om) * min(1, dt * 20)
-        let w = om, ze: CGFloat = drag ? 1 : 0.9
-        let n = max(1, Int(ceil(dt / 0.006))), h = dt / CGFloat(n)
-        for _ in 0..<n {
-            let a = w * w * (lt - lz) - 2 * ze * w * lv
-            lv += a * h
-            lz += lv * h
-        }
-    }
-
-    private var moving: Bool { drag || gOn || fling != 0 || abs(lt - lz) > 0.004 || abs(lv) > 0.012 }
-
-    private func wake() { link?.isPaused = false; lastT = CACurrentMediaTime() }
 
     fileprivate func tick(_ l: CADisplayLink) {
-        let now = CACurrentMediaTime()
-        let dt = CGFloat(min(0.05, max(0.001, now - lastT))); lastT = now
-        let wasMoving = moving
-        stepPhysics(dt)
+        let now = l.targetTimestamp
+        guard now > lastT else { return }
+        let dt = now - lastT
+        lastT = now
+        motion.advance(dt)
+        let offset = gesture?.edgeOffset ?? 0
+        edge += (offset - edge) * CGFloat(1 - exp(-dt / 0.045))
+        if abs(edge - offset) < 0.0002 { edge = offset }
         let z = zoom
-        if abs(z - lastNotified) > 1e-4 { lastNotified = z; onZoom?(z) }
-        updPill()
-        if dialOpen { dial.setNeedsDisplay() }
-        if wasMoving && !moving && !dialOpen { onSettle?(z) }
-        if !moving && !dialOpen { link?.isPaused = true }
+        if z != lastNotified { lastNotified = z; onZoom?(z) }
+        if dialOpen { dial.setNeedsDisplay() } else { updPill() }
+        guard !motion.isMoving, edge == offset else { return }
+        l.isPaused = true
+        if !gOn && needsSettle {
+            needsSettle = false
+            onSettle?(z)
+        }
     }
 
     // MARK: 转盘开合
@@ -414,16 +369,15 @@ final class DualZoomControl: UIView {
     }
 
     private func closeDial() {
-        if gOn || fling != 0 { return }
+        if gOn { return }
         guard dialOpen else { return }
+        updPill()
         dialOpen = false
         UIView.animate(withDuration: 0.4, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
             self.dial.alpha = 0
             self.dial.transform = CGAffineTransform(translationX: 0, y: 50).scaledBy(x: 0.94, y: 0.94)
             self.pill.alpha = 1; self.pill.transform = .identity
         }
-        onSettle?(zoom)
-        wake()
     }
 
     private func scheduleHide() {
@@ -436,7 +390,7 @@ final class DualZoomControl: UIView {
         guard let c = UIGraphicsGetCurrentContext() else { return }
         let W = dial.bounds.width, R = dialR, cx = W / 2, cy = 8 + R
         let lim = asin(min(1, (W / 2 + 34) / R))
-        let cur = lz, l0 = minLn(), px = pxln
+        let cur = log(motion.dial) + edge, l0 = log(lo), px = pxln
         // 轨道弧线
         c.setStrokeColor(UIColor(white: 1, alpha: 0.2).cgColor)
         c.setLineWidth(1)
@@ -481,7 +435,7 @@ final class DualZoomControl: UIView {
         c.setFillColor(yellow.cgColor)
         c.move(to: CGPoint(x: cx - 5, y: 2)); c.addLine(to: CGPoint(x: cx + 5, y: 2)); c.addLine(to: CGPoint(x: cx, y: 10.5))
         c.closePath(); c.fillPath()
-        drawCentered(fmtZ(zoom), at: CGPoint(x: cx, y: 48),
+        drawCentered(fmtZ(motion.dial), at: CGPoint(x: cx, y: 48),
                      attrs: [.font: UIFont.systemFont(ofSize: 16, weight: .semibold), .foregroundColor: yellow])
     }
 

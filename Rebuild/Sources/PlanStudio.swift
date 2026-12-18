@@ -104,7 +104,7 @@ struct PlanReview:View {
                     if diff.isEmpty { Text("拍摄参数一致") }
                     ForEach(diff,id:\.self) { label in Text(label).font(.footnote) }
                 }
-            }.navigationTitle(plan.name).navigationBarTitleDisplayMode(.inline)
+            }.cameraForm().navigationTitle(plan.name).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消") { choose(-1) } } }
             .sheet(isPresented:$choosing) { PhotoChooser { p in picture = p; choosing = false } }
             .task(id:selection) { await update() }.onChange(of:picture) { _ in Task { await update() } }

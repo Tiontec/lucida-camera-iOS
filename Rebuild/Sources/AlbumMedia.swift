@@ -47,7 +47,7 @@ struct AlbumMedia {
             } else {
                 let opt = PHImageRequestOptions()
                 opt.isNetworkAccessAllowed = true; opt.deliveryMode = .highQualityFormat
-                if action == .apple || action == .palette { opt.version = .original }
+                if action == .apple || (action == .palette && !asset.hasAdjustments) { opt.version = .original }
                 data = await withCheckedContinuation { continuation in
                     PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opt) { bytes, _, _, _ in
                         continuation.resume(returning: bytes)
@@ -57,7 +57,7 @@ struct AlbumMedia {
         }
         var masterMovie:URL?, recipe:CaptureRecipe?
         var hasOriginal = false
-        if action == .palette {
+        if action == .palette && entry.ph?.hasAdjustments != true {
             let dir = OriginalVault.folder(entry.id), clip = dir.appendingPathComponent("master.mov")
             let stored = OriginalVault.read(dir)
             if stored != nil && (entry.isVideo || entry.isLive) && FileManager.default.fileExists(atPath:clip.path) {
@@ -86,7 +86,7 @@ struct AlbumMedia {
         guard let cg = image else { throw PanoError.message("无法读取原件，请检查相册权限或 iCloud 网络连接。") }
         var media = AlbumMedia(entry: entry, preview: cg, data: data, video: video)
         var plan = AlbumEditPlan()
-        plan.values = ["强度":100, "浓度":100, "模糊程度":45, "笔刷":7, "大小":100, "透明度":40, "折射":60, "日期":1, "参数":1, "扩展":20]
+        plan.values = AlbumEditPlan.defaultValues
         media.hasOriginal = hasOriginal; media.masterMovie = masterMovie
         media.stillTime = OriginalVault.read(OriginalVault.folder(entry.id))?.still
         if hasOriginal, let saved = OriginalVault.read(OriginalVault.folder(entry.id)) {
@@ -340,7 +340,7 @@ extension DualPhotoViewer {
                     present(sheet, animated:true); return
                 }
                 let editor = AlbumEditor(media:media, action:action)
-                editor.saved = { [weak self] in self?.onDeleted?() }
+                editor.saved = { [weak self] in self?.refreshEdited(entry.id); self?.onDeleted?() }
                 present(editor, animated:true)
             } catch { panoAlert("打开失败",error.localizedDescription) }
         }

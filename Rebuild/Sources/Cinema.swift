@@ -161,7 +161,9 @@ final class StudioPanel: UITableViewController, UIDocumentPickerDelegate {
         case 2:
             if i == 0 {
                 cell.textLabel?.text = "强度"; slider.frame = CGRect(x:0,y:0,width:180,height:34)
-                cell.accessoryView = slider
+                let group = UIStackView(arrangedSubviews:[slider,sliderReset(slider,name:"电影强度",initial:0.85)])
+                group.frame = CGRect(x:0,y:0,width:214,height:36)
+                cell.accessoryView = group
             } else { cell.textLabel?.text = "智能锐化"; cell.accessoryType = Cinema.sharp ? .checkmark : .none }
         default:
             cell.textLabel?.text = ["关闭","标准","增强"][i]; cell.accessoryType = Cinema.stabilizer == i ? .checkmark : .none

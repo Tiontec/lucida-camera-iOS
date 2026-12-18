@@ -14,10 +14,12 @@ root = sys.argv[1]
 files = sorted(f for f in os.listdir(root) if f.endswith('.swift'))
 db = {}   # 类型 -> 成员名集合（含嵌套类型名、枚举 case）
 srcs = {}
+local_types = set()
 for f in files:
     s = strip(open(os.path.join(root, f), encoding='utf-8').read()); srcs[f] = s
     for kind, name, st, en in blocks(s):
         short = name.split('.')[-1]
+        if kind != 'extension': local_types.add(short)
         d = db.setdefault(short, {'kind': kind, 'm': set()})
         for k, n, lab in members(s, st, en): d['m'].add(n)
     # 嵌套类型名也算成员
@@ -29,7 +31,8 @@ problems = []
 for f, s in srcs.items():
     for m in re.finditer(r'\b([A-Z][A-Za-z0-9_]*)\.([a-zA-Z_]\w*)', s):
         t, mem = m.group(1), m.group(2)
-        if t not in db: continue
+        # UIKit 等外部类型可能有本地 extension，无法从扩展推断框架的全部成员。
+        if t not in local_types: continue
         if mem in universal: continue
         if mem in db[t]['m']: continue
         # 枚举里 .case 和隐式成员等：只对 enum / struct / class 报

@@ -85,7 +85,7 @@ struct PhotoIndexScan:View {
                         }
                     }
                 }
-            }.navigationTitle(["机型","静态图相同","画面相似","RAW"][mode])
+            }.cameraForm().navigationTitle(["机型","静态图相同","画面相似","RAW"][mode])
                 .toolbar { Button(active ? "停止":"完成") { worker?.cancel(); dismiss() } }
         }.navigationViewStyle(.stack)
         .onDisappear { worker?.cancel() }
@@ -246,7 +246,7 @@ struct PhotoExport:View {
                     Button("停止") { task?.cancel() }
                 } else { Button("开始导出") { start() } }
                 if failed > 0 { Text("跳过或失败 \(failed) 项") }
-            }.navigationTitle("批量导出").toolbar { Button("关闭") { dismiss() }.disabled(running) }
+            }.cameraForm().navigationTitle("批量导出").toolbar { Button("关闭") { dismiss() }.disabled(running) }
         }.navigationViewStyle(.stack).interactiveDismissDisabled(running)
             .sheet(isPresented:$sharing) { FileShare(items:results) }
             .onDisappear { if !sharing { task?.cancel(); for url in results { try? FileManager.default.removeItem(at:url) } } }

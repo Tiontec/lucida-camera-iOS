@@ -398,7 +398,7 @@ extension SettingsPageViewController {
         m3Add(c0, after: 22)
 
         // 新版本记录：默认展开
-        let news = ContentData.updates.filter { $0.group == "new" }
+        let news = ContentData.updates.filter { $0.version == AppInfo.version }
         m3Add(SettingsText.subhead("新版本记录"), after: 8)
         if news.isEmpty {
             m3Add(SettingsText.note("新版本的更新记录正在整理，稍后在这里显示。"), after: 18)
@@ -406,19 +406,35 @@ extension SettingsPageViewController {
             for e in news { m3UpdateEntry(e) }
         }
 
-        // 旧版记录（11.x）：默认折叠，点一下展开
-        let olds = ContentData.updates.filter { $0.group == "old" }
+        let olds = ContentData.updates.filter { $0.version != AppInfo.version }
+        m3Add(SettingsText.subhead("历史版本 · \(olds.count) 条记录"), after: 8)
+        // 按时间顺序保留全部版本，最近版本直接可见。长说明按需打开。
+        let recent = Array(olds.prefix(18))
+        func history(_ list:[UpdateEntry]) {
+            let card = m3Card()
+            for e in list {
+                let topics = e.items.map(\.title).filter { !$0.isEmpty }.prefix(3).joined(separator:" · ")
+                card.addRow(tapRow("v\(e.version)　\(e.date)",sub:topics.isEmpty ? "查看更新内容" : topics,accessory:chevron()) { [weak self] in
+                    let sheet = ReadingSheet()
+                    sheet.heading = "v\(e.version)　\(e.date)"
+                    sheet.lines = e.items.map { $0.title.isEmpty ? $0.body : $0.title + "\n" + $0.body }
+                    self?.present(sheet,animated:true)
+                })
+            }
+            m3Add(card,after:18)
+        }
+        history(recent)
+        guard olds.count > recent.count else { return }
         let arrow = chevron()
         arrow.transform = versionOldExpanded ? CGAffineTransform(rotationAngle: CGFloat.pi / 2) : .identity
         let c1 = m3Card()
-        c1.addRow(tapRow("旧版记录（11.x）", sub: "共 \(olds.count) 条，点一下\(versionOldExpanded ? "收起" : "展开")", accessory: arrow) { [weak self] in
-            guard let self = self else { return }
-            self.versionOldExpanded.toggle()
-            self.rebuild()
+        c1.addRow(tapRow("更早版本", sub: "共 \(olds.count - recent.count) 条，点一下\(versionOldExpanded ? "收起" : "展开")", accessory: arrow) { [weak self] in
+            self?.versionOldExpanded.toggle()
+            self?.rebuild()
         })
         m3Add(c1, after: 18)
         if versionOldExpanded {
-            for e in olds { m3UpdateEntry(e) }
+            history(Array(olds.dropFirst(recent.count)))
         }
     }
 

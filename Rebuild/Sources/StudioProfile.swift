@@ -82,6 +82,15 @@ struct StudioProfile: Codable, Equatable {
            let p = try? JSONDecoder().decode(StudioProfile.self,from:data),p.valid { return p }
         return StudioProfile()
     }()
+    static func previewLook(_ look:StudioProfile) {
+        // 拖动时直接更新渲染线程读取的缓存，禁止每帧编码和写入偏好设置。
+        lock.lock(); cache.replaceLook(look); lock.unlock()
+    }
+    static func commitLook(_ look:StudioProfile) {
+        var next = current
+        next.replaceLook(look)
+        current = next
+    }
     static var current:StudioProfile {
         get { lock.lock(); defer { lock.unlock() }; return cache }
         set {
