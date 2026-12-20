@@ -166,7 +166,7 @@ final class AlbumIndex: ObservableObject {
     @Published private(set) var ready = false
     private static let worker = DispatchQueue(label:"lucida.album.catalog",qos:.utility)
 
-    init(_ entries:[DualEntry]) {
+    init(_ entries:[DualEntry], completed:((AlbumIndex)->Void)? = nil) {
         self.entries = entries
         Self.worker.async { [weak self] in
             guard self != nil else { return }
@@ -174,6 +174,7 @@ final class AlbumIndex: ObservableObject {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.groups = result.0; self.albums = result.1; self.ready = true
+                completed?(self)
             }
         }
     }

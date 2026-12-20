@@ -120,9 +120,12 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
         do { items = try library.all().filter { group == nil || ($0.plan.category ?? "其他") == group }; title = group ?? "个人方案"; tableView.reloadData() }
         catch { DispatchQueue.main.async { self.panoAlert("无法读取方案",error.localizedDescription) } }
     }
+    override func tableView(_ tableView:UITableView,heightForRowAt path:IndexPath)->CGFloat {
+        path.section == 0 ? 58 : UITableView.automaticDimension
+    }
     override func numberOfSections(in tableView:UITableView)->Int { 2 }
     override func tableView(_ tableView:UITableView,numberOfRowsInSection section:Int)->Int {
-        section == 0 ? (onboarding ? 1 : 4) : items.count
+        section == 0 ? (onboarding ? 1 : 5) : items.count
     }
     override func tableView(_ tableView:UITableView,titleForHeaderInSection section:Int)->String? {
         section == 0 ? nil : "已保存的方案 · \(items.count)"
@@ -139,8 +142,8 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
         cfg.textProperties.numberOfLines = 2; cfg.secondaryTextProperties.numberOfLines = 0
         if path.section == 0 {
             let i = onboarding ? 1 : path.row
-            cfg.text = ["保存当前设置为方案","导入 JSON","导出当前设置为 JSON","生成当前方案二维码"][i]
-            cfg.image = UIImage(systemName:["plus.circle.fill","square.and.arrow.down","square.and.arrow.up","qrcode"][i])
+            cfg.text = ["保存当前设置为方案","导入 JSON","导出当前设置为 JSON","生成当前方案二维码","重置引导"][i]
+            cfg.image = UIImage(systemName:["plus.circle.fill","square.and.arrow.down","square.and.arrow.up","qrcode","arrow.counterclockwise"][i])
         } else {
             let plan = items[path.row].plan
             cfg.text = plan.name; cfg.secondaryText = (plan.category ?? "其他")+" · "+plan.summary
@@ -153,8 +156,15 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
         }
         cell.contentConfiguration = cfg
         if cameraGlassEnabled {
+            let holder = UIView()
             let bg = DualBackdrop(radius:14); bg.apply(glass:true)
-            cell.backgroundView = bg; cell.backgroundColor = .clear
+            bg.frame = holder.bounds.insetBy(dx:0,dy:0)
+            holder.addSubview(bg)
+            bg.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([bg.topAnchor.constraint(equalTo:holder.topAnchor,constant:4),
+                bg.bottomAnchor.constraint(equalTo:holder.bottomAnchor,constant:-4),
+                bg.leadingAnchor.constraint(equalTo:holder.leadingAnchor),bg.trailingAnchor.constraint(equalTo:holder.trailingAnchor)])
+            cell.backgroundView = holder; cell.backgroundColor = .clear
         }
         return cell
     }
@@ -163,6 +173,11 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
         guard !busy else { return }
         if path.section == 0 {
             switch onboarding ? 1 : path.row {
+            case 4:
+                let guide = CameraSetup()
+                guide.modalPresentationStyle = .fullScreen
+                guide.completed = { [weak guide] in guide?.dismiss(animated:true) }
+                present(guide,animated:true)
             case 0: namePlan(nil)
             case 1:
                 let picker = UIDocumentPickerViewController(forOpeningContentTypes:[.json],asCopy:true)

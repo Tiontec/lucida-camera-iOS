@@ -240,6 +240,10 @@ struct AlbumMedia {
         if track.minFrameDuration.isValid && track.minFrameDuration.seconds > 0 { composition.frameDuration = track.minFrameDuration }
         else if track.nominalFrameRate > 0 { composition.frameDuration = CMTime(seconds:1/Double(track.nominalFrameRate),preferredTimescale:60000) }
         export.videoComposition = composition
+        let tags = asset.metadata(forFormat:.quickTimeMetadata)
+        if tags.contains(where:{ $0.identifier == .quickTimeMetadataSoftware && $0.stringValue?.hasPrefix(CaptureOrigin.signature) == true }) {
+            export.metadata = tags
+        }
         export.outputURL = output; export.outputFileType = .mov
         await export.export()
         if export.status != .completed { throw export.error ?? PanoError.message("视频导出未完成") }

@@ -48,7 +48,23 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     private var cols = 4
     private let dateTitle = UILabel()
     private let libraryDock = UIStackView()
-    private let periods = UISegmentedControl(items:["年","月","全部"])
+    private let periods = UIStackView()
+    private let sourceArrow = UIButton(type:.system)
+    private var requestedPeriod = 2 {
+        didSet {
+            for (i,button) in periods.arrangedSubviews.enumerated() {
+                button.backgroundColor = i == requestedPeriod ? UIColor.white.withAlphaComponent(0.22) : .clear
+                button.accessibilityTraits = i == requestedPeriod ? [.button,.selected] : .button
+            }
+        }
+    }
+    @objc private func scrubAlbum(_ pan:UIPanGestureRecognizer) {
+        guard let strip = pan.view, strip.bounds.width > 0, pan.state == .changed || pan.state == .ended else { return }
+        let index = max(0,min(2,Int(pan.location(in:strip).x * 3 / strip.bounds.width)))
+        if strip === periods {
+            if index != requestedPeriod { showPeriod(index) }
+        } else if index != libraryTab { switchLibrary(index) }
+    }
     private var catalogs = [Int:UIViewController]()
     private var catalogIndex:AlbumIndex?
     private let cards = AlbumPeriodsView()
@@ -119,7 +135,12 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         selectBtn.titleLabel?.font = .systemFont(ofSize: 16, weight: .regular)
         selectBtn.addTarget(self, action: #selector(toggleSelect), for: .touchUpInside)
         let bar = UIView(); bar.translatesAutoresizingMaskIntoConstraints = false
-        [back, titleLabel, selectBtn, importBtn].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview($0) }
+        sourceArrow.setImage(UIImage(systemName:"chevron.down",withConfiguration:UIImage.SymbolConfiguration(pointSize:11,weight:.bold)),for:.normal)
+        sourceArrow.tintColor = .white
+        sourceArrow.accessibilityLabel = "切换照片来源"
+        sourceArrow.cameraSurface(13)
+        sourceArrow.addTarget(self,action:#selector(filterAlbum),for:.touchUpInside)
+        [back, titleLabel, sourceArrow, selectBtn, importBtn].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview($0) }
 
         dateTitle.font = .systemFont(ofSize:12,weight:.medium)
         dateTitle.textColor = .secondaryLabel
@@ -161,7 +182,11 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             back.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14), back.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             titleLabel.leadingAnchor.constraint(equalTo:back.trailingAnchor,constant:10),
             titleLabel.centerYAnchor.constraint(equalTo:bar.centerYAnchor,constant:-9),
-            titleLabel.trailingAnchor.constraint(equalTo:selectBtn.leadingAnchor,constant:-6),
+            sourceArrow.leadingAnchor.constraint(equalTo:titleLabel.trailingAnchor,constant:5),
+            sourceArrow.centerYAnchor.constraint(equalTo:titleLabel.centerYAnchor),
+            sourceArrow.widthAnchor.constraint(equalToConstant:26),
+            sourceArrow.heightAnchor.constraint(equalToConstant:26),
+            sourceArrow.trailingAnchor.constraint(lessThanOrEqualTo:selectBtn.leadingAnchor,constant:-4),
             dateTitle.leadingAnchor.constraint(equalTo:titleLabel.leadingAnchor),
             dateTitle.trailingAnchor.constraint(equalTo:selectBtn.leadingAnchor,constant:-4),
             dateTitle.topAnchor.constraint(equalTo:titleLabel.bottomAnchor,constant:1),
@@ -244,12 +269,12 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         transitionCover?.removeFromSuperview(); transitionCover = nil
         dateRevision &+= 1
         preparingDates = false; timeline = nil
-        period = 2; periods.selectedSegmentIndex = 2
+        period = 2; requestedPeriod = 2
         cards.display([],entries:[],focus:nil)
         entries = filtering.map { allEntries.filter($0) } ?? allEntries
         if oldestFirst { entries.reverse() }
         if !picked.isEmpty { picked.formIntersection(entries.lazy.map { $0.id }) }
-        titleLabel.text = (filterName.isEmpty ? (portfolio == nil ? "图库":"方案作品") : filterName)+" \(entries.count) ⌄"
+        titleLabel.text = (filterName.isEmpty ? (portfolio == nil ? "图库":"方案作品") : filterName)+" \(entries.count)"
         emptyLabel.text = filtering == nil ? (portfolio == nil ? "还没有拍摄内容":"没有可读取的方案作品") : "没有匹配项，点击顶部清除筛选"
         if libraryMode && catalogIndex == nil { emptyLabel.text = "正在读取图库…" }
         emptyLabel.isHidden = !entries.isEmpty
@@ -304,12 +329,23 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         }
         libraryDock.cameraSurface(32)
         view.addSubview(libraryDock)
-        periods.selectedSegmentIndex = 2
+        requestedPeriod = 2
         periods.translatesAutoresizingMaskIntoConstraints = false
-        periods.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            self.showPeriod(self.periods.selectedSegmentIndex)
-        },for:.valueChanged)
+        periods.distribution = .fillEqually
+        periods.isLayoutMarginsRelativeArrangement = true
+        periods.layoutMargins = UIEdgeInsets(top:3,left:3,bottom:3,right:3)
+        for (i,name) in ["年","月","全部"].enumerated() {
+            let button = UIButton(type:.system)
+            button.setTitle(name,for:.normal)
+            button.tintColor = .white
+            button.layer.cornerRadius = 17
+            button.addAction(UIAction { [weak self] _ in self?.showPeriod(i) },for:.touchUpInside)
+            periods.addArrangedSubview(button)
+        }
+        requestedPeriod = period
+        for strip in [libraryDock,periods] {
+            strip.addGestureRecognizer(UIPanGestureRecognizer(target:self,action:#selector(scrubAlbum(_:))))
+        }
         periods.cameraSurface(16)
         view.addSubview(periods)
         NSLayoutConstraint.activate([
@@ -345,9 +381,10 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         selectBtn.isHidden = tab != 0 || !libraryMode || entries.isEmpty
         emptyLabel.isHidden = tab != 0 || !entries.isEmpty
         dateTitle.isHidden = tab != 0 || period != 2
+        sourceArrow.isHidden = tab != 0
         titleLabel.isUserInteractionEnabled = tab == 0
         if tab == 0 {
-            titleLabel.text = (filterName.isEmpty ? (portfolio == nil ? "图库" : "方案作品") : filterName) + " \(entries.count) ⌄"
+            titleLabel.text = (filterName.isEmpty ? (portfolio == nil ? "图库" : "方案作品") : filterName) + " \(entries.count)"
             lastDateKey = ""; updateDate()
             return
         }
@@ -514,7 +551,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     private func showPeriod(_ level:Int,focus:AlbumDay? = nil,animated:Bool = true) {
-        periods.selectedSegmentIndex = level
+        requestedPeriod = level
         if level != 2 && timeline == nil {
             guard !preparingDates else { return }
             preparingDates = true
@@ -527,15 +564,15 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
                     guard let self = self, self.dateRevision == revision else { return }
                     self.preparingDates = false; self.timeline = result
                     self.lastDateKey = ""; self.updateDate()
-                    if self.periods.selectedSegmentIndex != 2 {
-                        self.showPeriod(self.periods.selectedSegmentIndex,focus:focus,animated:animated)
+                    if self.requestedPeriod != 2 {
+                        self.showPeriod(self.requestedPeriod,focus:focus,animated:animated)
                     }
                 }
             }
             return
         }
         if level != 2 && timeline?.years.isEmpty != false {
-            periods.selectedSegmentIndex = 2; dateTitle.text = "暂无可用日期"
+            requestedPeriod = 2; dateTitle.text = "暂无可用日期"
             return
         }
         guard level != period else { return }

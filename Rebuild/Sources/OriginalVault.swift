@@ -123,12 +123,12 @@ enum OriginalVault {
         return try? JSONDecoder().decode(CaptureRecipe.self,from:data)
     }
 
-    static func savePhoto(_ url:URL, master:CIImage, processed:CIImage, recipe:CaptureRecipe?, heif:Bool, id:String?, ci:CIContext) throws {
-        try CaptureOrigin.write(CapturePreferences.mark(processed),context:ci,url:url,heif:heif,live:id)
+    static func savePhoto(_ url:URL, master:CIImage, processed:CIImage, recipe:CaptureRecipe?, heif:Bool, id:String?, ci:CIContext, metadata:[String:Any]) throws {
+        try CaptureOrigin.write(CapturePreferences.mark(processed),context:ci,url:url,heif:heif,live:id,metadata:metadata)
         guard let recipe = recipe else { return }
         let dir = try prepare(url,recipe:recipe)
         let raw = dir.appendingPathComponent(heif ? "master.heic" : "master.jpg")
-        try CaptureOrigin.write(master,context:ci,url:raw,heif:heif,live:id)
+        try CaptureOrigin.write(master,context:ci,url:raw,heif:heif,live:id,metadata:metadata)
         if !heif {
             let output = try TravelingOriginal.pack(Data(contentsOf:url),master:Data(contentsOf:raw),recipe:recipe)
             try output.write(to:url,options:.atomic)

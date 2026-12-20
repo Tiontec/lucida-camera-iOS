@@ -10,6 +10,7 @@ final class AlbumCache: NSObject, PHPhotoLibraryChangeObserver {
     private var access:PHAuthorizationStatus?
     private var observing = false
     private var generation = 0
+    private var building:AlbumIndex?
     private var pending = false
 
     private override init() {
@@ -26,7 +27,7 @@ final class AlbumCache: NSObject, PHPhotoLibraryChangeObserver {
         if access != current {
             let previouslyKnown = access != nil
             access = current
-            generation &+= 1; pending = false; index = nil
+            generation &+= 1; pending = false; building = nil; index = nil
             if readable && !observing { PHPhotoLibrary.shared().register(self); observing = true }
             if !readable && observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
             if previouslyKnown { notify() }
@@ -64,8 +65,20 @@ final class AlbumCache: NSObject, PHPhotoLibraryChangeObserver {
                     guard self.access == PHPhotoLibrary.authorizationStatus(for:.readWrite), PhotoSaver.canRead else {
                         self.preheat(); return
                     }
-                    self.index = AlbumIndex(entries)
-                    self.notify()
+                    // Refresh in the background. Never publish an empty interim catalogue.
+                    if self.index == nil {
+                        self.building = nil
+                        self.index = AlbumIndex(entries)
+                        self.notify()
+                    } else {
+                        self.building = AlbumIndex(entries) { [weak self] fresh in
+                            guard let self = self, self.building === fresh else { return }
+                            self.building = nil
+                            guard self.generation == ticket, self.access == PHPhotoLibrary.authorizationStatus(for:.readWrite) else { return }
+                            self.index = fresh
+                            self.notify()
+                        }
+                    }
                 }
             }
         }

@@ -37,7 +37,7 @@ final class CaptureQueue {
         return 6
     }
     func save(_ file:URL,movie:Bool = false,pair:URL? = nil,duration:Double? = nil,still:Double? = nil,tag:String? = nil,photoID:String? = nil,completion:@escaping ResultBlock) {
-        let record = Record(original:file,movie:movie,duration:duration,still:still,tag:tag,photoID:photoID,planFile:PlanWorks.active,fix:movie ? nil : CapturePreferences.shared.fix)
+        let record = Record(original:file,movie:movie,duration:duration,still:still,tag:tag,photoID:photoID,planFile:PlanWorks.active,fix:CapturePreferences.shared.fix)
         let profile = StudioProfile.current
         let snapshot = try? PlanRuntime.snapshot("复拍参数").plan
         let dir = root.appendingPathComponent(UUID().uuidString)

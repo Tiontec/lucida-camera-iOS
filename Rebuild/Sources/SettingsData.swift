@@ -224,16 +224,6 @@ extension SettingsRegistry {
             var items: [SItem] = []
             do {
                 var opts: [SOption] = []
-                opts.append(SOption(v: "pair", title: "照片 + 视频", sub: "实况存成一张照片和一段 3 秒视频两个文件，苹果 / 安卓都一样，都能保存", short: "照片 + 视频", soon: false))
-                opts.append(SOption(v: "native", title: "只存实况", sub: "优先适配 iPhone：保存时按 iPhone 实况照片的格式存入系统相册（需要原生 App 壳）", short: "只存实况", soon: false))
-                items.append(SItem(id: "sLiveStill", title: "实况保存方式", sub: "", type: .radio, scope: .single, status: .live, def: "pair", options: opts, notes: ["原生 App：保存时会把照片 + 视频交给系统，写成系统「实况照片」。"], dest: "", inline: false, reconfigure: false, icon: "livephoto", min: 0, max: 0))
-            }
-            groups.append(SGroup(head: "实况保存", foot: "", items: items))
-        }
-        do {
-            var items: [SItem] = []
-            do {
-                var opts: [SOption] = []
                 items.append(SItem(id: "sLiveTimer", title: "实况计时显示", sub: "拍实况时在取景框左上角显示已经拍到第几秒、有没有拍完", type: .toggle, scope: .single, status: .live, def: "1", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "clock", min: 0, max: 0))
             }
             groups.append(SGroup(head: "", foot: "", items: items))
@@ -355,16 +345,6 @@ extension SettingsRegistry {
                 opts.append(SOption(v: "6", title: "6 秒", sub: "", short: "6 秒", soon: false))
                 opts.append(SOption(v: "8", title: "8 秒", sub: "", short: "8 秒", soon: false))
                 items.append(SItem(id: "liveDur", title: "实况时长", sub: "快门前固定记录 1.5 秒", type: .seg, scope: .dual, status: .live, def: "3", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "", min: 0, max: 0))
-            }
-            groups.append(SGroup(head: "", foot: "", items: items))
-        }
-        do {
-            var items: [SItem] = []
-            do {
-                var opts: [SOption] = []
-                opts.append(SOption(v: "0", title: "只存实况", sub: "", short: "只存实况", soon: false))
-                opts.append(SOption(v: "1", title: "实况 + 静态照片", sub: "", short: "实况 + 静态照片", soon: false))
-                items.append(SItem(id: "liveStill", title: "实况保存方式", sub: "", type: .seg, scope: .dual, status: .live, def: "0", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "", min: 0, max: 0))
             }
             groups.append(SGroup(head: "", foot: "", items: items))
         }

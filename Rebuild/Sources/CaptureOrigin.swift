@@ -72,6 +72,46 @@ final class CaptureOrigin: NSObject, AVCapturePhotoFileDataRepresentationCustomi
         return names[code] ?? code
     }()
 
+    static func parameters(_ device:AVCaptureDevice?) -> [String:Any] {
+        guard let d = device else { return [:] }
+        let lens = d.activePrimaryConstituentDevice ?? d
+        var exif = [String:Any]()
+        let time = CMTimeGetSeconds(d.exposureDuration)
+        if time.isFinite && time > 0 { exif[kCGImagePropertyExifExposureTime as String] = time }
+        if d.iso.isFinite && d.iso > 0 { exif[kCGImagePropertyExifISOSpeedRatings as String] = [Int(d.iso.rounded())] }
+        if lens.lensAperture > 0 { exif[kCGImagePropertyExifFNumber as String] = lens.lensAperture }
+        exif[kCGImagePropertyExifLensModel as String] = lens.localizedName
+        exif[kCGImagePropertyExifExposureBiasValue as String] = d.exposureTargetBias
+        let angle = Double(d.activeFormat.videoFieldOfView)
+        if angle > 0 && angle < 180 {
+            let equivalent = 18 * Double(d.videoZoomFactor) / tan(angle * .pi / 360)
+            exif[kCGImagePropertyExifFocalLenIn35mmFilm as String] = Int(equivalent.rounded())
+        }
+        return [kCGImagePropertyExifDictionary as String:exif]
+    }
+
+    static func movieTags(_ device:AVCaptureDevice?) -> [AVMetadataItem] {
+        func item(_ key:AVMetadataIdentifier,_ text:String) -> AVMetadataItem {
+            let tag = AVMutableMetadataItem()
+            tag.identifier = key
+            tag.value = text as NSString
+            tag.dataType = "com.apple.metadata.datatype.UTF-8"
+            return tag
+        }
+        var caption = "在澄影录入"
+        if let d = device {
+            let time = CMTimeGetSeconds(d.exposureDuration)
+            let lens = d.activePrimaryConstituentDevice ?? d
+            caption += " · " + lens.localizedName
+            if d.iso.isFinite && d.iso > 0 { caption += String(format:" · ISO %.0f",d.iso) }
+            if time.isFinite && time > 0 { caption += String(format:" · %.5f s",time) }
+            if lens.lensAperture > 0 { caption += String(format:" · f/%.1f",lens.lensAperture) }
+        }
+        return [item(.quickTimeMetadataMake,"Apple"),item(.quickTimeMetadataModel,deviceName),
+                item(.quickTimeMetadataSoftware,signature + " " + AppInfo.version),
+                item(.quickTimeMetadataDescription,caption)]
+    }
+
     static func properties(_ base: [String:Any] = [:]) -> [String:Any] {
         var out = base
         let key = kCGImagePropertyTIFFDictionary as String

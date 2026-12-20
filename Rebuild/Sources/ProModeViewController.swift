@@ -1278,6 +1278,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             }
             if connection.isVideoOrientationSupported { connection.videoOrientation = .portrait }
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("pro-\(UUID().uuidString).mov")
+            self.movieOutput.metadata = CaptureOrigin.movieTags(self.device)
             self.movieOutput.startRecording(to: url, recordingDelegate: self)
 
         }
@@ -1299,7 +1300,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 try? FileManager.default.removeItem(at: u)
                 return
             }
-            PhotoSaver.saveWithID(file: u, isVideo: true, capture: true) { ok, msg, id in
+            PhotoSaver.saveWithID(file: u, isVideo: true, capture: true,fix:CapturePreferences.shared.fix) { ok, msg, id in
                 if ok { DualLibrary.add(id) } else { self.panoAlert("保存失败", msg ?? "无法保存视频") }
                 try? FileManager.default.removeItem(at: u)
             }

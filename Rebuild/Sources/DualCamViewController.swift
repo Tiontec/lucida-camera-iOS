@@ -1927,7 +1927,6 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             DualLibrary.add(id)
             self.updateThumb(t.photo)
             t.phase = ok ? 2 : 3; if !ok { t.note = msg ?? "" }
-            if ok,t.output == 0,self.liveAlsoStill { PhotoSaver.saveWithID(file: t.photo, isVideo: false, capture: true,fix:CapturePreferences.shared.fix) { _, _, id in DualLibrary.add(id) } }
             self.liveTaskEnded(t, msg: ok ? "实况 · "+MediaAudit.report(AVURLAsset(url:mov)) : "实况没存进系统相册：\(msg ?? "")")
         }
     }
@@ -2033,7 +2032,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         if cfg["快门后"] > 0 { return cfg.before+Double(cfg["快门后"]) }
         return max(cfg.before+1,engine.dual ? st.liveDur:(st.sLiveDur > 0 ? st.sLiveDur:3))
     }
-    private var liveAlsoStill: Bool { engine.dual ? st.liveAlsoStill : st.sLiveStill }
+
     private var liveTimerOn: Bool { engine.dual ? st.liveTimer : st.sLiveTimer }
 
     private func startRecording() {
@@ -2121,7 +2120,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
                     guard let self = self else { return }
                     if let u = url {
                         self.saving += 1
-                        PhotoSaver.saveWithID(file: u, isVideo: true, capture: true) { ok, _, id in
+                        PhotoSaver.saveWithID(file: u, isVideo: true, capture: true,fix:CapturePreferences.shared.fix) { ok, _, id in
                             OriginalVault.bind(u,id)
                             self.saving -= 1; self.items.append(Item(kind: "video", url: u, saved: ok)); DualLibrary.add(id); self.finish(code: nil, msg: nil)
                         }

@@ -250,7 +250,7 @@ final class LiveEncoder {
                 idItem.key = AVMetadataKey.quickTimeMetadataKeyContentIdentifier as NSString
                 idItem.value = cid as NSString
                 idItem.dataType = "com.apple.metadata.datatype.UTF-8"
-                w.metadata = [idItem]
+                w.metadata = [idItem] + CaptureOrigin.movieTags(nil)
                 let spec: [String: Any] = [
                     kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String: "mdta/com.apple.quicktime.still-image-time",
                     kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String: "com.apple.metadata.datatype.int8"

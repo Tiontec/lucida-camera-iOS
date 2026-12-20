@@ -8,7 +8,13 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.7.2", date: "2026-12-20", group: "new", items: [
+        UpdateEntry(version: "6.7.3", date: "2026-12-20", group: "new", items: [
+            UpdateItem(title: "", body: "相册底栏支持拖动切换。年、月、全部直接在原位过渡，图库来源箭头使用玻璃按钮。精选集后台刷新时保留上次分类，权限变化时清除缓存。"),
+            UpdateItem(title: "", body: "个人方案增大行距，点「重置引导」可重新设置或跳过，不删除方案。"),
+            UpdateItem(title: "", body: "常规实况直接保存为系统实况照片，移除单摄和双摄重复的保存方式设置。保留创作输出和失败时的静态照片保护。"),
+            UpdateItem(title: "", body: "照片补入 ISO、曝光时间、光圈和估算等效焦距。新录像记录机型、软件及开录参数。打开「拍摄保留位置」且定位可用时，录像也会在系统照片中附带位置。"),
+        ]),
+        UpdateEntry(version: "6.7.2", date: "2026-12-20", group: "old", items: [
             UpdateItem(title: "", body: "设置新增「拍摄保留位置」。默认关闭，允许定位后在系统照片中查看拍摄地。没有近期定位仍可保存，分享原图可能包含位置。"),
             UpdateItem(title: "", body: "轻点图库标题选择「全部照片」或「由澄影拍摄」。按拍摄文件标识识别，旧图改名后可能无法识别。"),
             UpdateItem(title: "", body: "拍摄水印可选液态玻璃药丸或简洁文字，可加深底色。优化圆角边缘和背景模糊。应用于照片与实况封面，RAW 和动态片段不加印。"),

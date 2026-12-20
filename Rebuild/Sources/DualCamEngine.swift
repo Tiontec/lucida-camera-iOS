@@ -1113,7 +1113,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 let snap = self.recipe
                 let image = self.compose(back:b,front:f,size:self.canvas)
                 let original = snap == nil ? image : self.compose(back:b,front:f,size:self.canvas,raw:true)
-                do { try OriginalVault.savePhoto(url,master:original,processed:image,recipe:snap,heif:false,id:nil,ci:self.ciPhoto) }
+                do { try OriginalVault.savePhoto(url,master:original,processed:image,recipe:snap,heif:false,id:nil,ci:self.ciPhoto,metadata:CaptureOrigin.parameters(self.layout.backIsMain ? self.backDevice : self.frontDevice)) }
                 catch { count = 0 }
             }
             self.lock.lock(); self._photoPending -= 1; self.seriesActive = false; self.lock.unlock()
@@ -1142,7 +1142,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             do {
                 let original = try fusion.result(), snap = self.recipe
                 let result = snap.map { $0.plan.render(original,grade:$0.plan.grade(),still:true) } ?? original
-                try OriginalVault.savePhoto(url,master:original,processed:result,recipe:snap,heif:heif,id:nil,ci:self.ciPhoto)
+                try OriginalVault.savePhoto(url,master:original,processed:result,recipe:snap,heif:heif,id:nil,ci:self.ciPhoto,metadata:CaptureOrigin.parameters(self.layout.backIsMain ? self.backDevice : self.frontDevice))
                 LensInfo.record(self.layout.backIsMain ? self.backDevice:self.frontDevice,to:url)
                 completion(fusion.count,nil)
             }
@@ -1168,7 +1168,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 let img = self.compose(back:back,front:f,size:self.canvas,raw:plain)
                 let master = snap == nil ? img : self.compose(back:back,front:f,size:self.canvas,raw:true)
                 let final = snap != nil && [2,4].contains(p["区域"]) && contentID == nil ? snap!.plan.render(master,grade:snap!.plan.grade(),still:true) : img
-                try OriginalVault.savePhoto(url,master:master,processed:final,recipe:snap,heif:heif,id:contentID,ci:self.ciPhoto)
+                try OriginalVault.savePhoto(url,master:master,processed:final,recipe:snap,heif:heif,id:contentID,ci:self.ciPhoto,metadata:CaptureOrigin.parameters(self.layout.backIsMain ? self.backDevice : self.frontDevice))
                 LensInfo.record(self.layout.backIsMain ? self.backDevice : self.frontDevice,to:url)
                 completion(true, nil, contentID != nil)
             } catch { completion(false, error.localizedDescription, false) }
@@ -1194,6 +1194,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         try? FileManager.default.removeItem(at: url)
         do {
             let w = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            w.metadata = CaptureOrigin.movieTags(layout.backIsMain ? backDevice : frontDevice)
             let big = max(canvas.width, canvas.height) > 2600
             let fps = actualBackFps
             let bitrate = Int(canvas.width * canvas.height * CGFloat(fps) * (big ? 0.07 : 0.1))

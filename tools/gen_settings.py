@@ -117,7 +117,7 @@ C.append(coll("photo", "拍照与实况", "inline", [
         head="实况时长",
         foot=PV("只影响之后拍的实况。快门前固定记录 1.5 秒，其余时间在按下快门后继续记录；时间越长，合成越久。",
                 "只影响之后拍的实况。安卓的动态照片从按下快门开始录，没有快门前 1.5 秒；时间越长，合成越久。")),
-    group([item("sLiveStill", "实况保存方式", "radio", scope="single", default="pair", icon="livephoto", options=[
+    group([item("sLiveStill", "实况保存方式", "radio", platform="android", scope="single", default="pair", icon="livephoto", options=[
         opt("pair", "照片 + 视频", "实况存成一张照片和一段 3 秒视频两个文件，苹果 / 安卓都一样，都能保存", short="照片 + 视频"),
         opt("native", "只存实况", "优先适配 iPhone：保存时按 iPhone 实况照片的格式存入系统相册（需要原生 App 壳）", short="只存实况", plat="ios")],
         notes=["原生 App：保存时会把照片 + 视频交给系统，写成系统「实况照片」。"])],
@@ -196,7 +196,7 @@ C.append(coll("dual", "双摄设置", "page", summary="实况 · 片门 · 小�
     group([item("liveDur", "实况时长", "seg", scope="dual", default="3",
                 sub=PV("快门前固定记录 1.5 秒", "从按下快门开始录"),
                 options=[opt("3", "3 秒"), opt("5", "5 秒"), opt("6", "6 秒"), opt("8", "8 秒")])]),
-    group([item("liveStill", "实况保存方式", "seg", scope="dual", default="0",
+    group([item("liveStill", "实况保存方式", "seg", platform="android", scope="dual", default="0",
                 options=[opt("0", PV("只存实况", "动态照片（单文件）")), opt("1", PV("实况 + 静态照片", "照片 + 视频分开"))],
                 notes=[PV("", "安卓没有苹果那种实况照片：动态照片 = 一张 JPEG 里内嵌从按下快门开始的短视频，Google 相册等支持动态照片的相册可播放；没有快门前 1.5 秒。")])]),
     group([item("liveTimer", "实况计时显示", "switch", scope="dual", default="1",

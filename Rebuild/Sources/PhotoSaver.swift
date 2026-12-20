@@ -32,7 +32,7 @@ enum PhotoSaver {
             var newID: String?
             PHPhotoLibrary.shared().performChanges({
                 let req = PHAssetCreationRequest.forAsset()
-                if capture && !isVideo { req.location = fix?.location }
+                if capture { req.location = fix?.location }
                 let o = capture ? CaptureOrigin.options(for: file) : PHAssetResourceCreationOptions()
                 o.shouldMoveFile = false
                 req.addResource(with: isVideo ? .video : .photo, fileURL: file, options: o)
