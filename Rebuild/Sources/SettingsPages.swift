@@ -230,6 +230,26 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
         matches.isHidden = true; self.matches = matches
         stack.addArrangedSubview(matches); spaceAfterLast(18)
         let card = SettingsCard(glass:st.glass)
+        let prefs = UserDefaults.standard
+        for (key,name,note) in [
+            ("captureGPS","拍摄保留位置","需允许定位，分享原图可能包含坐标"),
+            ("captureMark","拍摄水印","应用于照片与实况封面，保留原始底片"),
+            ("plainMark","简洁文字","关闭时使用液态玻璃药丸"),
+            ("darkMark","加深药丸底色","提高明亮背景上的可读性")
+        ] {
+            if ["plainMark","darkMark"].contains(key) && !prefs.bool(forKey:"captureMark") { continue }
+            if key == "darkMark" && prefs.bool(forKey:"plainMark") { continue }
+            let sw = GlassSwitch(on:prefs.bool(forKey:key))
+            sw.glass = st.glass
+            sw.widthAnchor.constraint(equalToConstant:50).isActive = true
+            sw.heightAnchor.constraint(equalToConstant:28).isActive = true
+            sw.onChange = { [weak self] value in
+                if key == "captureGPS" { CapturePreferences.shared.toggle(value) }
+                else { prefs.set(value,forKey:key) }
+                DispatchQueue.main.async { self?.ctx.refreshAll() }
+            }
+            card.addRow(SettingsRowView(title:name,sub:note,accessory:sw,interactiveAccessory:true))
+        }
         let plans = SettingsRowView(title:"个人方案",sub:"保存当前设置 · 导入或导出 JSON",accessory:chevron())
         plans.onTap = { [weak self] in
             guard let self = self else { return }

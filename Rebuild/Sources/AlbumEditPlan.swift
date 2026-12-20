@@ -159,28 +159,39 @@ struct AlbumEditPlan {
         let h = min(68*scale, e.height*0.3)
         let inset: CGFloat = style == 0 ? e.width*0.035 : 0
         let light = style == 1 || style == 3
-        let rect = CGRect(x:inset,y:inset,width:e.width-2*inset,height:h)
+        let available = e.width-2*inset
+        let compact = style == 0 && caption.isEmpty && date.isEmpty && position.isEmpty
+        let rect = CGRect(x:inset,y:inset,width:compact ? min(available,h*5.5) : available,height:h)
         let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1
         let icon = ["","◉  ","●  ","◆  "][Int(self["标识"])]
         let title = icon + (text.isEmpty ? "澄影  /  LUCIDA" : text)
         let details = [(self["参数"] > 0 ? caption : ""), (self["日期"] > 0 ? date : ""), (self["位置"] > 0 ? position : "")].filter { !$0.isEmpty }.joined(separator: "  ·  ")
         let layer = UIGraphicsImageRenderer(size:rect.size,format:fmt).image { _ in
-            let path = UIBezierPath(roundedRect:CGRect(origin:.zero,size:rect.size),cornerRadius:style == 0 ? h*0.27 : 0)
+            let path = UIBezierPath(roundedRect:CGRect(origin:.zero,size:rect.size),cornerRadius:style == 0 ? h*0.5 : 0)
             let opacity = style == 0 ? CGFloat(self["透明度"]/100) : 1
             UIColor(white: light ? 1 : 0.04, alpha:opacity).setFill(); path.fill()
-            let font = min(h*0.28,rect.width/16)
+            if style == 0 {
+                UIColor.white.withAlphaComponent(0.58).setStroke()
+                path.lineWidth = max(1,h*0.026); path.stroke()
+            }
+            let font = min(h*(compact ? 0.4 : 0.28),rect.width/12)
             let ink = light ? UIColor.black : .white
             let para = NSMutableParagraphStyle()
-            para.lineBreakMode = .byTruncatingTail; para.alignment = style == 3 ? .center : .left
-            let x = rect.width*0.05
-            (title as NSString).draw(in: CGRect(x:x,y:h*0.16,width:rect.width-2*x,height:h*0.4),withAttributes:[.font:UIFont.boldSystemFont(ofSize:font),.foregroundColor:ink,.paragraphStyle:para])
+            para.lineBreakMode = .byTruncatingTail; para.alignment = style == 3 || compact ? .center : .left
+            let x = style == 0 ? min(h*0.48,rect.width*0.12) : rect.width*0.05
+            (title as NSString).draw(in: CGRect(x:x,y:h*(compact ? 0.24 : 0.16),width:rect.width-2*x,height:h*0.55),withAttributes:[.font:UIFont.boldSystemFont(ofSize:font),.foregroundColor:ink,.paragraphStyle:para])
             (details as NSString).draw(in:CGRect(x:x,y:h*0.58,width:rect.width-2*x,height:h*0.34),withAttributes:[.font:UIFont.systemFont(ofSize:font*0.63),.foregroundColor:ink.withAlphaComponent(0.82),.paragraphStyle:para])
         }
         guard let cg = layer.cgImage else { return img }
         let mark = CIImage(cgImage:cg).transformed(by:CGAffineTransform(translationX:inset,y:inset))
         if style == 0 {
             let blur = img.clampedToExtent().applyingGaussianBlur(sigma: self["折射"]/100 * Double(h)*0.3).cropped(to:rect)
-            return mark.composited(over:blur.composited(over:img)).cropped(to:e)
+            let mask = CIFilter(name:"CIRoundedRectangleGenerator",parameters:[
+                "inputExtent":CIVector(cgRect:rect),"inputRadius":h/2,"inputColor":CIColor.white
+            ])?.outputImage ?? mark
+            let glass = blur.applyingFilter("CIBlendWithAlphaMask",parameters:[
+                kCIInputBackgroundImageKey:img,kCIInputMaskImageKey:mask])
+            return mark.composited(over:glass).cropped(to:e)
         }
         if style >= 4 {
             let size = min(e.width/16,e.height/9) * CGFloat(self["大小"]/100)

@@ -92,11 +92,12 @@ final class CaptureOrigin: NSObject, AVCapturePhotoFileDataRepresentationCustomi
 
     func replacementMetadata(for photo: AVCapturePhoto) -> [String:Any]? { Self.properties(photo.metadata) }
 
-    static func write(_ image: CIImage, context: CIContext, url: URL, heif: Bool, live: String? = nil) throws {
+    static func write(_ image: CIImage, context: CIContext, url: URL, heif: Bool, live: String? = nil,metadata:[String:Any] = [:]) throws {
         guard let cg = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()),
               let out = CGImageDestinationCreateWithURL(url as CFURL, (heif ? "public.heic" : "public.jpeg") as CFString, 1, nil)
         else { throw PanoError.message("无法创建照片") }
-        var props = properties()
+        var props = properties(metadata)
+        props[kCGImagePropertyOrientation as String] = 1
         props[kCGImageDestinationLossyCompressionQuality as String] = heif ? 0.90 : 0.93
         if let id = live { props[kCGImagePropertyMakerAppleDictionary as String] = ["17": id] }
         CGImageDestinationAddImage(out, cg, props as CFDictionary)

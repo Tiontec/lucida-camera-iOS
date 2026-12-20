@@ -5,7 +5,7 @@ enum AlbumAction: String {
     case edit = "编辑", palette = "调色盘", filter = "滤镜影调", spatial = "空间重构"
     case about = "关于", delete = "删除", mosaic = "马赛克", watermark = "水印"
     case apple = "苹果摄影风格 · HEIC"
-    case erase = "魔法橡皮擦", expand = "扩图", share = "分享", models = "模型管理"
+    case erase = "消除", expand = "扩图", share = "分享", models = "模型管理"
 }
 
 final class AlbumNavBar: UIView {

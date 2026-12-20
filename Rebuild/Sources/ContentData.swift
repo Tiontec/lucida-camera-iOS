@@ -8,7 +8,13 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.7.1", date: "2026-12-20", group: "new", items: [
+        UpdateEntry(version: "6.7.2", date: "2026-12-20", group: "new", items: [
+            UpdateItem(title: "", body: "设置新增「拍摄保留位置」。默认关闭，允许定位后在系统照片中查看拍摄地。没有近期定位仍可保存，分享原图可能包含位置。"),
+            UpdateItem(title: "", body: "轻点图库标题选择「全部照片」或「由澄影拍摄」。按拍摄文件标识识别，旧图改名后可能无法识别。"),
+            UpdateItem(title: "", body: "拍摄水印可选液态玻璃药丸或简洁文字，可加深底色。优化圆角边缘和背景模糊。应用于照片与实况封面，RAW 和动态片段不加印。"),
+            UpdateItem(title: "", body: "相册的魔法橡皮擦入口改为「消除」。可选择背景人物或灰尘斑点，双指横滑对比原图。默认保护最大人物区域，建议先手动修正选区，再点消除所选。"),
+        ]),
+        UpdateEntry(version: "6.7.1", date: "2026-12-20", group: "old", items: [
             UpdateItem(title: "", body: "从精选集打开最近 7 天等分类后，轻点左上角箭头回到精选集。搜索结果也可返回搜索页。"),
             UpdateItem(title: "", body: "全部、月、年之间切换时，屏幕上对应的照片随卡片缩放移动。开启减弱动态效果时直接切换。"),
             UpdateItem(title: "", body: "图库默认从旧到新排列，打开时定位到底部最新照片。仍可手动切换排序。"),

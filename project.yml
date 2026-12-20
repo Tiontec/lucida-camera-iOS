@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "6.7.1"
-    CURRENT_PROJECT_VERSION: "70"
+    MARKETING_VERSION: "6.7.2"
+    CURRENT_PROJECT_VERSION: "71"
     DEVELOPMENT_TEAM: ""
     ENABLE_BITCODE: NO
 targets:
@@ -59,6 +59,7 @@ targets:
         UIUserInterfaceStyle: Dark
         UIFileSharingEnabled: false
         CADisableMinimumFrameDurationOnPhone: true
+        NSLocationWhenInUseUsageDescription: 开启拍摄保留位置后，将拍摄地点存入系统相册，方便在地图上查看照片。
         NSCameraUsageDescription: 澄影重构版需要使用相机来取景、拍照和录像。
         NSMotionUsageDescription: 澄影重构版使用设备姿态显示水平仪和全景拍摄方向。
         NSMicrophoneUsageDescription: 澄影重构版需要使用麦克风来录制视频的声音。

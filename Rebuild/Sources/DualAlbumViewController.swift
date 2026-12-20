@@ -678,7 +678,25 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         menu.addAction(UIAlertAction(title:oldestFirst ? "按时间从新到旧":"按时间从旧到新",style:.default) { _ in
             self.oldestFirst.toggle(); self.setFilter(self.filterName,self.filtering)
         })
-        menu.addAction(UIAlertAction(title:"显示全部",style:.default) { _ in self.setFilter("",nil) })
+        menu.addAction(UIAlertAction(title:"全部照片",style:.default) { _ in self.setFilter("",nil) })
+        menu.addAction(UIAlertAction(title:"由澄影拍摄",style:.default) { _ in
+            let pool = self.allEntries, registered = self.knownIDs
+            let revision = self.dateRevision
+            self.titleLabel.text = "识别拍摄来源…"
+            Task {
+                let ids = await Task.detached(priority:.userInitiated) {
+                    Set(pool.compactMap { item -> String? in
+                        guard let asset = item.ph else { return item.id }
+                        let known = registered.contains(asset.localIdentifier)
+                        return PHAssetResource.assetResources(for:asset).contains {
+                            CaptureOrigin.namedCapture($0.originalFilename,registered:known)
+                        } ? item.id : nil
+                    })
+                }.value
+                guard self.dateRevision == revision, self.libraryTab == 0 else { return }
+                self.setFilter("由澄影拍摄") { ids.contains($0.id) }
+            }
+        })
         menu.addAction(UIAlertAction(title:"日期、地图、相簿与查重…",style:.default) { _ in self.smartLibrary() })
         for (name,n) in [("今天",1),("近 7 天",7),("近 30 天",30)] {
             menu.addAction(UIAlertAction(title:name,style:.default) { _ in

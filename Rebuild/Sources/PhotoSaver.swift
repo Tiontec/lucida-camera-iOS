@@ -26,12 +26,13 @@ enum PhotoSaver {
     }
 
     /// 同上，并且把新资源在系统相册里的 localIdentifier 交回来（双摄相册靠它认出「这是澄影双摄拍的」）
-    static func saveWithID(file: URL, isVideo: Bool, capture: Bool = false, completion: @escaping (Bool, String?, String?) -> Void) {
+    static func saveWithID(file: URL, isVideo: Bool, capture: Bool = false, fix:CaptureFix? = nil, completion: @escaping (Bool, String?, String?) -> Void) {
         auth { ok in
             guard ok else { completion(false, "没有系统相册权限（设置 → 澄影 → 照片 → 读取和写入）", nil); return }
             var newID: String?
             PHPhotoLibrary.shared().performChanges({
                 let req = PHAssetCreationRequest.forAsset()
+                if capture && !isVideo { req.location = fix?.location }
                 let o = capture ? CaptureOrigin.options(for: file) : PHAssetResourceCreationOptions()
                 o.shouldMoveFile = false
                 req.addResource(with: isVideo ? .video : .photo, fileURL: file, options: o)

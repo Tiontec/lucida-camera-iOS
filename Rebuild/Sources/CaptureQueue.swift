@@ -22,6 +22,7 @@ final class CaptureQueue {
         var photoID:String?
         var planFile:String?
         var note:CaptureNote?
+        var fix:CaptureFix?
         func media(_ dir:URL)->URL { dir.appendingPathComponent("capture").appendingPathExtension(original.pathExtension) }
         func paired(_ dir:URL)->URL { dir.appendingPathComponent("paired.mov") }
     }
@@ -36,7 +37,7 @@ final class CaptureQueue {
         return 6
     }
     func save(_ file:URL,movie:Bool = false,pair:URL? = nil,duration:Double? = nil,still:Double? = nil,tag:String? = nil,photoID:String? = nil,completion:@escaping ResultBlock) {
-        let record = Record(original:file,movie:movie,duration:duration,still:still,tag:tag,photoID:photoID,planFile:PlanWorks.active)
+        let record = Record(original:file,movie:movie,duration:duration,still:still,tag:tag,photoID:photoID,planFile:PlanWorks.active,fix:movie ? nil : CapturePreferences.shared.fix)
         let profile = StudioProfile.current
         let snapshot = try? PlanRuntime.snapshot("复拍参数").plan
         let dir = root.appendingPathComponent(UUID().uuidString)
@@ -97,8 +98,8 @@ final class CaptureQueue {
                 self.active = false; self.run()
             }
             if let pair = pair,let duration = info.duration {
-                LivePhotoSaver.saveWithID(photo:file,video:pair,duration:duration,still:info.still,pretaggedID:info.tag,photoID:info.photoID,completion:finish)
-            } else { PhotoSaver.saveWithID(file:file,isVideo:info.movie,capture:true,completion:finish) }
+                LivePhotoSaver.saveWithID(photo:file,video:pair,duration:duration,still:info.still,pretaggedID:info.tag,photoID:info.photoID,fix:info.fix,completion:finish)
+            } else { PhotoSaver.saveWithID(file:file,isVideo:info.movie,capture:true,fix:info.fix,completion:finish) }
         }
         run()
     }

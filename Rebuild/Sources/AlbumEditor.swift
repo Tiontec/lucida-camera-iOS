@@ -80,6 +80,10 @@ final class AlbumEditor: UIViewController {
         if action == .erase || action == .mosaic {
             canvas.isUserInteractionEnabled = true
             let paint = UILongPressGestureRecognizer(target:self, action:#selector(draw(_:)))
+            paint.maximumNumberOfTouches = 1
+            let split = UIPanGestureRecognizer(target:self,action:#selector(splitComparison(_:)))
+            split.minimumNumberOfTouches = 2
+            canvas.addGestureRecognizer(split)
             paint.minimumPressDuration = 0
             canvas.addGestureRecognizer(paint)
         }
@@ -273,8 +277,11 @@ final class AlbumEditor: UIViewController {
         case .mosaic,.erase:
             if action == .mosaic { choices("样式",["柔焦","像素","六边形","网点"]) }
             else {
+                panel.addArrangedSubview(label("双指横滑对比原图 · 可用还原笔修正选区"))
+                row([button("背景人物") { $0.process(selectPeople:true,selectionMode:1) },
+                     button("灰尘斑点") { $0.process(selectPeople:true,selectionMode:2) }])
                 row([button("选择人物") { $0.process(selectPeople:true) },
-                     button("修复选区",selected:true) { $0.process() },button("模型管理") { $0.albumModelManager() }])
+                     button("消除所选",selected:true) { $0.process() },button("模型管理") { $0.albumModelManager() }])
             }
             let brushes = ["画笔","矩形","还原"].enumerated().map { i,name in
                 button(name,selected:i == selectedBrush) { e in e.selectedBrush = i; e.refresh() }
@@ -286,7 +293,7 @@ final class AlbumEditor: UIViewController {
             row([button("生成扩图",selected:true) { $0.process() },button("模型管理") { $0.albumModelManager() }])
             sliders(["扩展"])
         case .watermark:
-            choices("版式",["玻璃胶囊","白边参数条","黑边参数条","拍立得","胶片日期","极简角标","居中大标题","电影宽银幕","悬浮卡片","手写签名"])
+            choices("版式",["液态玻璃药丸","白边参数条","黑边参数条","拍立得","胶片日期","极简角标","居中大标题","电影宽银幕","悬浮卡片","手写签名"])
             row([button("自定义文字") { $0.customTitle() },toggle("日期"),toggle("参数"),toggle("位置"),toggle("关闭")])
             choices("标识",["无标识","◉  镜头","●  圆点","◆  菱形"])
             if plan["版式"] != 0 { setting = "大小" }
@@ -450,13 +457,17 @@ final class AlbumEditor: UIViewController {
         if flag { indicator.startAnimating() } else { indicator.stopAnimating() }
     }
 
-    private func process(selectPeople:Bool = false) {
+    private func process(selectPeople:Bool = false,selectionMode:Int = 0) {
         busy(true)
         let edit = plan, src = media, tool = action
         AlbumRepair.queue.async {
             do {
                 let result: CGImage
-                if selectPeople { result = try AlbumRepair.people(edit.repaired ?? src.preview) }
+                if selectPeople {
+                    let image = edit.repaired ?? src.preview
+                    if selectionMode == 2 { result = try AlbumRepair.dust(image) }
+                    else { result = try AlbumRepair.people(image,backgroundOnly:selectionMode == 1) }
+                }
                 else if tool == .expand { result = try edit.expand(src.full) }
                 else {
                     let input = edit.repaired ?? src.full
@@ -480,7 +491,7 @@ final class AlbumEditor: UIViewController {
     }
 
     private func saveCopy(overwrite:Bool = false) {
-        if action == .erase && (plan.selection != nil || !plan.strokes.isEmpty) { panoAlert("还有选区","请先点「修复选区」或清空选区。"); return }
+        if action == .erase && (plan.selection != nil || !plan.strokes.isEmpty) { panoAlert("还有选区","请先点「消除所选」或清空选区。"); return }
         if (action == .expand || action == .erase) && plan.repaired == nil { panoAlert("还没有处理图片","请先生成扩图或修复选区。"); return }
         busy(true)
         Task {

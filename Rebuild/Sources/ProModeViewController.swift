@@ -212,6 +212,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        CapturePreferences.shared.refresh()
         UIApplication.shared.isIdleTimerDisabled = true
         startMotion()
         if configured { startPreview() } else { ensurePermission() }
@@ -1209,7 +1210,12 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
         if options?.1 == true, !photo.isRawPhoto, options?.0 == 0, let logged = ProModeViewController.applyLog(data) { outData = logged }
         let ext = photo.isRawPhoto ? "dng" : (options?.0 == 1 ? "heic" : "jpg")
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pro-\(UUID().uuidString).\(ext)")
-        try? outData.write(to: tmp)
+        if !photo.isRawPhoto, UserDefaults.standard.bool(forKey:"captureMark"),
+           let image = CIImage(data:outData,options:[.applyOrientationProperty:true]) {
+            do {
+                try CaptureOrigin.write(CapturePreferences.mark(image),context:StudioColor.context,url:tmp,heif:ext == "heic",metadata:photo.metadata)
+            } catch { try? outData.write(to:tmp) }
+        } else { try? outData.write(to:tmp) }
         DispatchQueue.main.async {
             let key = photo.resolvedSettings.uniqueID
             if !photo.isRawPhoto {

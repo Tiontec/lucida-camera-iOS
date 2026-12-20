@@ -248,6 +248,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        CapturePreferences.shared.refresh()
         AlbumCache.shared.preheat()
         startSplashIfOn()
         applyWidget()
@@ -1926,7 +1927,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             DualLibrary.add(id)
             self.updateThumb(t.photo)
             t.phase = ok ? 2 : 3; if !ok { t.note = msg ?? "" }
-            if ok,t.output == 0,self.liveAlsoStill { PhotoSaver.saveWithID(file: t.photo, isVideo: false, capture: true) { _, _, id in DualLibrary.add(id) } }
+            if ok,t.output == 0,self.liveAlsoStill { PhotoSaver.saveWithID(file: t.photo, isVideo: false, capture: true,fix:CapturePreferences.shared.fix) { _, _, id in DualLibrary.add(id) } }
             self.liveTaskEnded(t, msg: ok ? "实况 · "+MediaAudit.report(AVURLAsset(url:mov)) : "实况没存进系统相册：\(msg ?? "")")
         }
     }

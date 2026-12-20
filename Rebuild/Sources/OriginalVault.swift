@@ -124,7 +124,7 @@ enum OriginalVault {
     }
 
     static func savePhoto(_ url:URL, master:CIImage, processed:CIImage, recipe:CaptureRecipe?, heif:Bool, id:String?, ci:CIContext) throws {
-        try CaptureOrigin.write(processed,context:ci,url:url,heif:heif,live:id)
+        try CaptureOrigin.write(CapturePreferences.mark(processed),context:ci,url:url,heif:heif,live:id)
         guard let recipe = recipe else { return }
         let dir = try prepare(url,recipe:recipe)
         let raw = dir.appendingPathComponent(heif ? "master.heic" : "master.jpg")

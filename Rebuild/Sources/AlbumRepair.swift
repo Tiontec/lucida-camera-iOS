@@ -63,7 +63,44 @@ enum AlbumRepair {
         if !installed { try fm.moveItem(at: compiled, to: directory) }
     }
 
-    static func people(_ image: CGImage) throws -> CGImage {
+    // Detect isolated dark spots on smooth backgrounds. Only suggest a mask, never change pixels automatically.
+    static func dust(_ image:CGImage) throws -> CGImage {
+        let scale = min(1,1200.0/CGFloat(max(image.width,image.height)))
+        let w = Int(CGFloat(image.width)*scale), h = Int(CGFloat(image.height)*scale)
+        guard w > 20,h > 20 else { throw PanoError.message("照片太小，请手动选择") }
+        let gray = CGColorSpaceCreateDeviceGray()
+        var bytes = [UInt8](repeating:0,count:w*h)
+        try bytes.withUnsafeMutableBytes { buffer in
+            guard let c = CGContext(data:buffer.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w,space:gray,bitmapInfo:0) else { throw PanoError.message("无法读取照片") }
+            c.interpolationQuality = .high
+            c.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+        }
+        guard let mask = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,space:gray,bitmapInfo:0) else { throw PanoError.message("无法创建选区") }
+        mask.setFillColor(gray:0,alpha:1); mask.fill(CGRect(x:0,y:0,width:w,height:h))
+        mask.setFillColor(gray:1,alpha:1)
+        let ring = [-5,5,-5*w,5*w,-4*w-4,-4*w+4,4*w-4,4*w+4]
+        var count = 0
+        for y in 6..<(h-6) {
+            for x in 6..<(w-6) {
+                let i = y*w+x, value = Int(bytes[i])
+                guard value+26 < Int(bytes[i-5]), value+26 < Int(bytes[i+5]) else { continue }
+                var low = 255, high = 0
+                for offset in ring {
+                    let sample = Int(bytes[i+offset])
+                    low = min(low,sample); high = max(high,sample)
+                }
+                if low > value+26 && high-low < 18 {
+                    count += 1
+                    mask.fillEllipse(in:CGRect(x:x-4,y:h-y-5,width:9,height:9))
+                }
+            }
+        }
+        guard count > 0,count < w*h/500,let result = mask.makeImage() else { throw PanoError.message("未找到可靠的斑点，请手动画选。") }
+        return result
+    }
+
+    static func people(_ image: CGImage,backgroundOnly:Bool = false) throws -> CGImage {
+
         let request = VNGeneratePersonSegmentationRequest()
         request.qualityLevel = .accurate
         request.outputPixelFormat = kCVPixelFormatType_OneComponent8
@@ -71,6 +108,23 @@ enum AlbumRepair {
         guard let result = request.results?.first else { throw PanoError.message("未识别到人物，可手动画选。") }
         let ci = CIImage(cvPixelBuffer: result.pixelBuffer)
         let extended = ci.applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": 3])
+        if backgroundOnly {
+            let detect = VNDetectHumanRectanglesRequest()
+            detect.upperBodyOnly = false
+            try VNImageRequestHandler(cgImage:image,options:[:]).perform([detect])
+            let boxes = (detect.results ?? []).map { $0.boundingBox }.sorted { $0.height*$0.width > $1.height*$1.width }
+            guard boxes.count > 1 else { throw PanoError.message("未找到多个人物，请手动画选。") }
+            let e = ci.extent
+            var regions = CIImage(color:.black).cropped(to:e)
+            for (i,box) in boxes.enumerated().reversed() {
+                let rect = VNImageRectForNormalizedRect(box,Int(e.width),Int(e.height))
+                let patch = CIImage(color:i == 0 ? .black : .white).cropped(to:rect.insetBy(dx:-3,dy:-3))
+                regions = patch.composited(over:regions)
+            }
+            let selected = extended.applyingFilter("CIMultiplyCompositing",parameters:[kCIInputBackgroundImageKey:regions])
+            guard let result = context.createCGImage(selected,from:e) else { throw PanoError.message("无法创建选区") }
+            return result
+        }
         guard let mask = context.createCGImage(extended, from: ci.extent) else { throw PanoError.message("无法生成人物选区") }
         return mask
     }
