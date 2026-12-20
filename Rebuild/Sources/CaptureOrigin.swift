@@ -74,7 +74,7 @@ final class CaptureOrigin: NSObject, AVCapturePhotoFileDataRepresentationCustomi
 
     static func parameters(_ device:AVCaptureDevice?) -> [String:Any] {
         guard let d = device else { return [:] }
-        let lens = d.activePrimaryConstituentDevice ?? d
+        let lens = d.activePrimaryConstituent ?? d
         var exif = [String:Any]()
         let time = CMTimeGetSeconds(d.exposureDuration)
         if time.isFinite && time > 0 { exif[kCGImagePropertyExifExposureTime as String] = time }
@@ -101,7 +101,7 @@ final class CaptureOrigin: NSObject, AVCapturePhotoFileDataRepresentationCustomi
         var caption = "在澄影录入"
         if let d = device {
             let time = CMTimeGetSeconds(d.exposureDuration)
-            let lens = d.activePrimaryConstituentDevice ?? d
+            let lens = d.activePrimaryConstituent ?? d
             caption += " · " + lens.localizedName
             if d.iso.isFinite && d.iso > 0 { caption += String(format:" · ISO %.0f",d.iso) }
             if time.isFinite && time > 0 { caption += String(format:" · %.5f s",time) }
