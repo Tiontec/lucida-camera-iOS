@@ -22,13 +22,36 @@ enum ZoomMotionTests {
         return last-first
     }
 
+    static func checkFraming() {
+        for threshold:CGFloat in [10,20,25,30,50,80,100] {
+            for unit:CGFloat in [1,2,1/3,1/5] {
+                for hi:CGFloat in [6,16,128] {
+                    var last:CGFloat = 0
+                    for i in 50...10000 {
+                        let zoom = CGFloat(i) / 100
+                        let plan = ZoomFraming(zoom:zoom,hardwarePerUnit:unit,threshold:threshold,minimum:1,maximum:hi)
+                        precondition(plan.hardware >= last && plan.hardware <= hi && plan.crop >= 1)
+                        precondition(last == 0 || plan.hardware-last <= unit * 0.010001)
+                        precondition(abs(plan.crop * plan.hardware - max(1,zoom * unit)) < 0.000001)
+                        precondition(plan.overview == (zoom >= threshold))
+                        last = plan.hardware
+                    }
+                }
+            }
+        }
+        print("835,884 framing samples: continuous hardware zoom, crop and overview OK")
+    }
+
     static func main() {
+        checkFraming()
         for hz in [24,30,60,90,120] {
             for (a,b) in [(0.5,1.0),(1.0,3.0),(0.5,3.0),(3.0,0.5)] {
                 let ms = 1000*measure(CGFloat(a),CGFloat(b),rate:hz)
                 precondition(abs(ms-(b>a ? 336:280)) < 1000/Double(hz)+5)
                 if hz == 60 { print("Tap \(a) → \(b) 10–90% \(Int(ms.rounded())) ms") }
             }
+            _ = measure(0.5,10,rate:hz)
+            _ = measure(0.5,15,rate:hz)
             _ = measure(0.5,100,rate:hz)
             _ = measure(100,0.5,rate:hz)
         }

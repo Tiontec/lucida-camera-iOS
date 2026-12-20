@@ -1,0 +1,91 @@
+import Foundation
+
+/// 日期卡片仅保留原数组下标，不复制照片或按天复制全部条目。
+struct AlbumDay: Equatable {
+    let year: Int
+    let month: Int
+    let day: Int
+    let index: Int
+    var monthTitle: String { "\(year)年\(month)月" }
+    var title: String { "\(monthTitle)\(day)日" }
+    var key: Int { (year * 100 + month) * 100 + day }
+
+    init?(_ date: Date?, at index:Int, calendar:Calendar) {
+        guard let date = date else { return nil }
+        let parts = calendar.dateComponents([.year,.month,.day],from:date)
+        guard let y = parts.year, let m = parts.month, let d = parts.day else { return nil }
+        year = y; month = m; day = d; self.index = index
+    }
+
+    func contains(_ other:AlbumDay, period:Int) -> Bool {
+        year == other.year && (period == 0 || (month == other.month && (period == 1 || day == other.day)))
+    }
+}
+
+struct AlbumPeriodRow {
+    let days: [AlbumDay]
+    let annual: Bool
+    let heading: Bool
+
+    /// 年封面、单张横幅、三格拼接或上宽下三格。每行最多展示六天，长月份接续展示。
+    func frames(width:CGFloat) -> [CGRect] {
+        let w = max(1,width-36), gap:CGFloat = 3
+        let y:CGFloat = heading ? 44 : 0
+        let u = (w - 2*gap)/3, b = 2*u + gap, q = u+gap
+        func box(_ x:CGFloat,_ top:CGFloat,_ width:CGFloat,_ h:CGFloat) -> CGRect {
+            CGRect(x:18+x,y:y+top,width:width,height:h)
+        }
+        func band(_ n:Int,_ top:CGFloat) -> [CGRect] {
+            let x = (w+gap)/CGFloat(n)
+            return (0..<n).map { box(CGFloat($0)*x,top,x-gap,u) }
+        }
+        switch days.count {
+        case 1: return [box(0,0,w,annual ? w*0.75 : b)]
+        case 2: return band(2,0)
+        case 3,5,6:
+            let trio = [box(0,0,u,u),box(0,q,u,u),box(q,0,b,b)]
+            return days.count == 3 ? trio : trio + band(days.count-3,2*q)
+        default: return [box(0,0,w,b)] + band(3,2*q)
+        }
+    }
+}
+
+struct AlbumTimeline {
+    var years = [AlbumPeriodRow]()
+    var months = [AlbumPeriodRow]()
+
+    init(count:Int, calendar:Calendar, date:(Int)->Date?) {
+        var unique = [Int:AlbumDay]()
+        for index in 0..<count {
+            if let d = AlbumDay(date(index),at:index,calendar:calendar), unique[d.key] == nil { unique[d.key] = d }
+        }
+        let days = unique.values.sorted { $0.key < $1.key }
+        for d in days.reversed() where years.last?.days.first?.year != d.year {
+            years.append(AlbumPeriodRow(days:[d],annual:true,heading:false))
+        }
+        years.reverse()
+        var start = 0
+        while start < days.count {
+            var end = start+1
+            while end < days.count && days[start].contains(days[end],period:1) { end += 1 }
+            var offset = start
+            while offset < end {
+                // 七天拆为 4+3，避免单独留下一个孤立的大图。
+                let next = end-offset == 7 ? offset+4 : min(offset+6,end)
+                months.append(AlbumPeriodRow(days:Array(days[offset..<next]),annual:false,heading:offset == start))
+                offset = next
+            }
+            start = end
+        }
+    }
+}
+
+/// 用内容坐标选中最接近中线的一张，首尾都有半屏留白。
+struct StripPosition {
+    let count:Int
+    let stride:CGFloat
+    func index(at x:CGFloat) -> Int {
+        min(max(0,count-1),max(0,Int((x / max(1,stride)).rounded())))
+    }
+    func target(_ x:CGFloat) -> CGFloat { CGFloat(index(at:x)) * stride }
+}

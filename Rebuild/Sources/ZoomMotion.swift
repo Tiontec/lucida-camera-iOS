@@ -8,6 +8,7 @@ struct ZoomMotion {
     private(set) var target: CGFloat
     private var velocity: CGFloat = 0
     private var followingDial = false
+    private var longTap = false
 
     init(lower: CGFloat, upper: CGFloat, initial: CGFloat) {
         let low = max(0.01, lower), high = max(low, upper)
@@ -26,6 +27,8 @@ struct ZoomMotion {
         followingDial = false
         target = bounded(value)
         dial = camera
+        // 跨越多档时按视场的相对变化分配速度，避免前几帧冲过 1× 和长焦切换区。
+        longTap = max(target / camera, camera / target) >= 8
     }
 
     mutating func follow(_ value: CGFloat) {
@@ -50,6 +53,18 @@ struct ZoomMotion {
                 if abs(dial - target) < target * 0.0002 { dial = target }
                 let inward = dial > camera
                 advanceCamera(toward: dial, slow: inward ? 7.3 : 11, fast: inward ? 48 : 35, dt: h)
+            } else if longTap {
+                // 以 log(倍率) 积分。速度在相邻手势间始终换算回倍率/秒。
+                let w: CGFloat = target > camera ? 9.4 : 10.6
+                let gap = log(target / camera)
+                let v = gap == 0 ? 0 : gap * min(w, max(0, velocity / camera / gap))
+                let slope = w * gap - v
+                let decay = exp(-w * h)
+                let delta = gap - (gap + slope * h) * decay
+                let step = min(10.5 * h, max(-10.5 * h, delta))
+                camera = min(max(camera,target), max(min(camera,target), camera * exp(step)))
+                velocity = camera * (step == delta ? (v + w * slope * h) * decay : step / h)
+                dial = camera
             } else {
                 // 实测点按的主体缩放（10% 至 90%）约 0.33 / 0.28 秒。
                 // 临界阻尼的归一化响应为 1 - (1 + w t) exp(-w t)。
@@ -180,5 +195,24 @@ final class ZoomMailbox {
             lock.unlock()
             apply(z)
         }
+    }
+}
+
+/// 小窗显示开关与硬件倍率分开。阈值前最后 10% 让硬件斜率从 1 平滑减至 0，
+/// 剩余视场由同一路裁切提供。跨过阈值绝不让主画面突然变广。
+struct ZoomFraming {
+    let hardware: CGFloat
+    let crop: CGFloat
+    let overview: Bool
+
+    init(zoom: CGFloat, hardwarePerUnit: CGFloat, threshold: CGFloat,
+         minimum: CGFloat, maximum: CGFloat) {
+        let end = max(1, threshold), start = end * 0.90
+        let t = min(1, max(0, (zoom - start) / (end - start)))
+        let equivalent = zoom <= start ? zoom : start + (end - start) * t * (1 - t / 2)
+        let low = max(1, minimum)
+        hardware = min(max(low, maximum), max(low, equivalent * hardwarePerUnit))
+        crop = max(1, zoom * hardwarePerUnit / hardware)
+        overview = zoom >= end - 0.001
     }
 }

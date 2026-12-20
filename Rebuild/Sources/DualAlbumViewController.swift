@@ -34,7 +34,7 @@ enum DualEntry {
 /// 双摄相册：澄影双摄拍到的所有照片 / 实况 / 视频（取自系统相册，重开 App 还在，最新的排在左上角）。
 /// 默认四列，双指捏合或张开切换 1 至 24 列。点开全屏查看（实况可播放、可删除）；「选择」可多选删除；
 /// 删除会同时删掉系统相册里的那一份，在「照片」App 里删掉的也会自动从这里消失。「导入」= 关闭相机并把本次拍的导入澄影相册。
-final class DualAlbumViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, PHPhotoLibraryChangeObserver {
+final class DualAlbumViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     var items: [DualCamViewController.Item] = []        // 本次拍摄（拍摄顺序，旧 → 新）
     var onImport: (() -> Void)?
     var onClose: (() -> Void)?
@@ -49,7 +49,31 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     private let dateTitle = UILabel()
     private let libraryDock = UIStackView()
     private let periods = UISegmentedControl(items:["年","月","全部"])
-    private var catalogHost:UIViewController?
+    private var catalogs = [Int:UIViewController]()
+    private var catalogIndex:AlbumIndex?
+    private let cards = AlbumPeriodsView()
+    private var timeline:AlbumTimeline?
+    private var period = 2
+    private var dateRevision = 0
+    private var preparingDates = false
+    private var transitionCover:UIView?
+    private let timelineQueue = DispatchQueue(label:"lucida.album.dates",qos:.userInitiated)
+    private var albumCalendar:Calendar { Calendar(identifier:.gregorian) }
+    private var lastWidth:CGFloat = 0
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let cv = cv, cv.bounds.width > 0, lastWidth != cv.bounds.width else { return }
+        lastWidth = cv.bounds.width
+        updateGridSize()
+        if period != 2 { cards.reloadData() }
+    }
+
+    private func updateGridSize() {
+        guard let layout = cv.collectionViewLayout as? UICollectionViewFlowLayout else { return }
+        let width = gridSide(cv.bounds.width)
+        layout.itemSize = CGSize(width:width,height:width)
+    }
     private var libraryTab = 0
     private var pinchSource:Int?
     private var pinchStart = 4
@@ -71,7 +95,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     private let mgr = PHCachingImageManager()
     private let fileCache = NSCache<NSString, UIImage>()
 
-    deinit { PHPhotoLibrary.shared().unregisterChangeObserver(self) }
+    deinit { NotificationCenter.default.removeObserver(self) }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -147,32 +171,64 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             delBtn.centerXAnchor.constraint(equalTo: view.centerXAnchor), delBtn.heightAnchor.constraint(equalToConstant: 44),
             delBtn.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14)])
 
-        PHPhotoLibrary.shared().register(self)
-        reload()
+        AlbumCache.shared.preheat()
+        NotificationCenter.default.addObserver(self,selector:#selector(installSnapshot),name:AlbumCache.updated,object:nil)
+        installSnapshot()
         // 第一次打开、还没问过读取权限：问一下，给了就重新载入
         if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined {
-            PhotoSaver.auth { [weak self] _ in self?.reload() }
+            PhotoSaver.auth { _ in AlbumCache.shared.preheat() }
         }
     }
 
-    /// 系统相册有变化（比如在「照片」App 里删了东西）：重新取一遍
-    func photoLibraryDidChange(_ changeInstance: PHChange) {
-        DispatchQueue.main.async { [weak self] in self?.reload() }
+    private func reload() {
+        if PhotoSaver.canRead { AlbumCache.shared.invalidate() } else { installSnapshot() }
     }
 
-    private func reload() {
+    @objc private func installSnapshot() {
+        let anchor = cv.indexPathsForVisibleItems.min().flatMap { path -> (String,CGFloat)? in
+            guard cv.contentOffset.y > 0, entries.indices.contains(path.item),
+                  let frame = cv.layoutAttributesForItem(at:path)?.frame else { return nil }
+            return (entries[path.item].id,frame.minY-cv.contentOffset.y)
+        }
+        let previous = period
+        let preferredDay = cards.focusedDay
+        for host in catalogs.values {
+            host.willMove(toParent:nil); host.view.removeFromSuperview(); host.removeFromParent()
+        }
+        catalogs.removeAll()
         knownIDs = Set(DualLibrary.ids)
         libraryMode = PhotoSaver.canRead
-        if libraryMode { entries = DualLibrary.fetch().map { DualEntry.asset($0) } }
-        else { entries = items.reversed().map { DualEntry.file($0) } }
-        if let ids = portfolio { entries = entries.filter { ids.contains($0.id) } }
+        let shared = AlbumCache.shared.index
+        var pool = libraryMode ? (shared?.entries ?? []) : items.reversed().map(DualEntry.file)
+        if let ids = portfolio { pool = pool.filter { ids.contains($0.id) } }
+        catalogIndex = portfolio == nil && libraryMode ? shared : AlbumIndex(pool)
+        allEntries = pool
+        rebuildGrid()
+        if let (id,offset) = anchor, let index = entries.firstIndex(where:{ $0.id == id }) {
+            cv.layoutIfNeeded()
+            let path = IndexPath(item:index,section:0)
+            if let frame = cv.layoutAttributesForItem(at:path)?.frame {
+                let high = max(0,cv.contentSize.height-cv.bounds.height+cv.adjustedContentInset.bottom)
+                cv.contentOffset.y = min(high,max(0,frame.minY-offset))
+            }
+        }
+        if previous != 2, !entries.isEmpty {
+            showPeriod(previous,focus:preferredDay,animated:false)
+        }
+    }
+
+    private func rebuildGrid() {
+        transitionCover?.removeFromSuperview(); transitionCover = nil
+        dateRevision &+= 1
+        preparingDates = false; timeline = nil
+        period = 2; periods.selectedSegmentIndex = 2
+        cards.display([],entries:[],focus:nil)
+        entries = filtering.map { allEntries.filter($0) } ?? allEntries
         if oldestFirst { entries.reverse() }
-        allEntries = entries
-        if let test = filtering { entries = entries.filter(test) }
-        let alive = Set(entries.map { $0.id })
-        picked = picked.filter { alive.contains($0) }
+        if !picked.isEmpty { picked.formIntersection(entries.lazy.map { $0.id }) }
         titleLabel.text = (filterName.isEmpty ? (portfolio == nil ? "图库":"方案作品") : filterName)+" \(entries.count) ⌄"
         emptyLabel.text = filtering == nil ? (portfolio == nil ? "还没有拍摄内容":"没有可读取的方案作品") : "没有匹配项，点击顶部清除筛选"
+        if libraryMode && catalogIndex == nil { emptyLabel.text = "正在读取图库…" }
         emptyLabel.isHidden = !entries.isEmpty
         bannerH.constant = libraryMode ? 0 : 52
         banner.isHidden = libraryMode
@@ -181,12 +237,28 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         syncDelete()
         cv?.reloadData()
         lastDateKey = ""
-        if catalogHost == nil {
-            DispatchQueue.main.async { [weak self] in self?.updateDate() }
-        } else { switchLibrary(libraryTab) }
+        switchLibrary(libraryTab)
+        DispatchQueue.main.async { [weak self] in self?.updateDate() }
     }
 
     private func installLibraryDock() {
+        cards.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(cards,aboveSubview:cv)
+        NSLayoutConstraint.activate([cards.topAnchor.constraint(equalTo:cv.topAnchor),
+            cards.bottomAnchor.constraint(equalTo:cv.bottomAnchor),
+            cards.leadingAnchor.constraint(equalTo:cv.leadingAnchor),
+            cards.trailingAnchor.constraint(equalTo:cv.trailingAnchor)])
+        cards.choose = { [weak self] day, level, filter in
+            guard let self = self else { return }
+            if filter {
+                let calendar = self.albumCalendar, prior = self.filtering
+                let title = level == 0 ? "\(day.year)年" : (level == 1 ? day.monthTitle : day.title)
+                self.setFilter(title) { item in
+                    guard prior?(item) ?? true, let other = AlbumDay(item.captured,at:0,calendar:calendar) else { return false }
+                    return day.contains(other,period:level)
+                }
+            } else { self.showPeriod(level == 0 ? 1 : 2,focus:day) }
+        }
         libraryDock.axis = .horizontal; libraryDock.distribution = .fillEqually
         libraryDock.translatesAutoresizingMaskIntoConstraints = false
         libraryDock.isLayoutMarginsRelativeArrangement = true
@@ -200,7 +272,9 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             }
             let button = UIButton(configuration:config,primaryAction:UIAction { [weak self] _ in
                 if index == 0, self?.libraryTab == 0 {
-                    self?.setFilter("",nil)
+                    if self?.filtering != nil { self?.setFilter("",nil) }
+                    else if self?.period != 2 { self?.showPeriod(2) }
+                    else { self?.cv.setContentOffset(.zero,animated:!UIAccessibility.isReduceMotionEnabled) }
                 } else { self?.switchLibrary(index) }
             })
             libraryDock.addArrangedSubview(button)
@@ -211,10 +285,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         periods.translatesAutoresizingMaskIntoConstraints = false
         periods.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
-            let index = self.periods.selectedSegmentIndex
-            self.periods.selectedSegmentIndex = 2
-            if index == 2 { self.setFilter("",nil) }
-            else { self.browseDate(self.allEntries,index) }
+            self.showPeriod(self.periods.selectedSegmentIndex)
         },for:.valueChanged)
         periods.cameraSurface(16)
         view.addSubview(periods)
@@ -223,28 +294,29 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             libraryDock.centerXAnchor.constraint(equalTo:view.centerXAnchor),
             libraryDock.heightAnchor.constraint(equalToConstant:64),libraryDock.widthAnchor.constraint(equalToConstant:258),
             periods.bottomAnchor.constraint(equalTo:libraryDock.topAnchor,constant:-7),
-            periods.centerXAnchor.constraint(equalTo:view.centerXAnchor),periods.widthAnchor.constraint(equalToConstant:172)])
-        cv.contentInset.bottom = 116
+            periods.centerXAnchor.constraint(equalTo:view.centerXAnchor),periods.widthAnchor.constraint(equalToConstant:192),periods.heightAnchor.constraint(equalToConstant:40)])
+        cv.contentInset.bottom = 122
         switchLibrary(0)
     }
 
     private func switchLibrary(_ tab:Int) {
         libraryTab = tab
-        if let old = catalogHost {
-            old.willMove(toParent:nil); old.view.removeFromSuperview(); old.removeFromParent()
-            catalogHost = nil
-        }
+        if tab != 2 { view.endEditing(true) }
+        if tab != 0 { transitionCover?.removeFromSuperview(); transitionCover = nil }
+        for (index,host) in catalogs { host.view.isHidden = index != tab }
+        NotificationCenter.default.post(name:AlbumIndex.tabChanged,object:tab)
         for (index,control) in libraryDock.arrangedSubviews.enumerated() {
             control.tintColor = index == tab ? dualYellow:.white
             control.backgroundColor = index == tab ? UIColor(white:1,alpha:0.12):.clear
             control.layer.cornerRadius = 26
             control.accessibilityTraits = index == tab ? [.button,.selected] : .button
         }
-        cv.isHidden = tab != 0
+        cv.isHidden = tab != 0 || period != 2
+        cards.isHidden = tab != 0 || period == 2
         periods.isHidden = selecting || tab != 0
         selectBtn.isHidden = tab != 0 || !libraryMode || entries.isEmpty
         emptyLabel.isHidden = tab != 0 || !entries.isEmpty
-        dateTitle.isHidden = tab != 0
+        dateTitle.isHidden = tab != 0 || period != 2
         titleLabel.isUserInteractionEnabled = tab == 0
         if tab == 0 {
             titleLabel.text = (filterName.isEmpty ? (portfolio == nil ? "图库" : "方案作品") : filterName) + " \(entries.count) ⌄"
@@ -252,8 +324,14 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             return
         }
         titleLabel.text = tab == 1 ? "精选集" : "搜索"
-        let page = AlbumCatalog(entries:allEntries,search:tab == 2,select:{ [weak self] name,ids in
-            self?.setFilter(name) { ids.contains($0.id) }
+        guard let index = catalogIndex else {
+            emptyLabel.isHidden = false
+            return
+        }
+        guard catalogs[tab] == nil else { return }
+        let page = AlbumCatalog(index:index,search:tab == 2,select:{ [weak self, weak index] name,ids in
+            guard let self = self, self.catalogIndex === index, self.libraryTab == tab else { return }
+            self.setFilter(name) { ids.contains($0.id) }
         },tools:{ [weak self] index in
             guard let self = self else { return }
             switch index {
@@ -264,7 +342,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             }
         })
         let host = UIHostingController(rootView:page)
-        catalogHost = host
+        catalogs[tab] = host
         addChild(host)
         host.view.backgroundColor = .black
         host.view.translatesAutoresizingMaskIntoConstraints = false
@@ -281,7 +359,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     private func updateDate() {
-        guard cv != nil, libraryTab == 0, !entries.isEmpty else { dateTitle.text = ""; return }
+        guard cv != nil, libraryTab == 0, period == 2, !entries.isEmpty else { dateTitle.text = ""; return }
         let rect = cv.bounds.insetBy(dx:0,dy:2)
         let first = cv.indexPathForItem(at:CGPoint(x:rect.minX+4,y:rect.minY+3))?.item ?? cv.indexPathsForVisibleItems.map(\.item).min() ?? 0
         let last = cv.indexPathForItem(at:CGPoint(x:rect.maxX-4,y:rect.maxY-118))?.item ?? cv.indexPathsForVisibleItems.map(\.item).max() ?? first
@@ -291,7 +369,30 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         guard let a = entries[first].captured,let b = entries[last].captured else { dateTitle.text = ""; return }
         dateTitle.text = dates.string(from:min(a,b),to:max(a,b))
     }
-    func scrollViewDidScroll(_ scrollView:UIScrollView) { if scrollView === cv { updateDate() } }
+    private var lastDateRefresh:CFTimeInterval = 0
+    func scrollViewDidScroll(_ s:UIScrollView) {
+        guard s === cv, !preparingDates else { return }
+        let now = CACurrentMediaTime()
+        if now-lastDateRefresh > 0.1 { lastDateRefresh = now; updateDate() }
+    }
+    func scrollViewDidEndDragging(_ s:UIScrollView,willDecelerate decelerate:Bool) {
+        if s === cv && !decelerate { didStopScrolling() }
+    }
+    func scrollViewDidEndDecelerating(_ s:UIScrollView) {
+        if s === cv { didStopScrolling() }
+    }
+    private func didStopScrolling() {
+        updateDate()
+        guard cols < 10 else { return }
+        for path in cv.indexPathsForVisibleItems {
+            guard entries.indices.contains(path.item), let asset = entries[path.item].ph,
+                  let cell = cv.cellForItem(at:path) as? AlbumCell else { continue }
+            let id = asset.localIdentifier
+            originReader.check(asset,registered:knownIDs.contains(id)) { [weak cell] mine in
+                if cell?.entryID == id { cell?.set(mine:mine) }
+            }
+        }
+    }
 
     @objc private func close() { dismiss(animated: true) { self.onClose?() } }
     /// 导入：从系统相册或文件里选照片 / 视频，复制进澄影的存储（照片库里的澄影记录，并记入澄影列表）
@@ -339,6 +440,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     @objc private func toggleSelect() {
+        if period != 2 || preparingDates { showPeriod(2,animated:false) }
         selecting.toggle(); picked.removeAll()
         selectBtn.setTitle(selecting ? "取消" : "选择", for: .normal)
         syncDelete(); cv.reloadData()
@@ -355,31 +457,81 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     private var filterName = ""
     private func setFilter(_ name:String,_ test:((DualEntry)->Bool)?) {
         if libraryTab != 0 { switchLibrary(0) }
-        filtering = test; filterName = name; picked.removeAll(); reload()
+        filtering = test; filterName = name; picked.removeAll(); rebuildGrid()
         cv.setContentOffset(CGPoint(x:0,y:-cv.adjustedContentInset.top),animated:false)
     }
-    private func browseDate(_ subset:[DualEntry],_ depth:Int = 0) {
-        let fmt = DateFormatter(); fmt.locale = Locale(identifier:"zh_CN")
-        fmt.dateFormat = ["yyyy 年","yyyy 年 M 月","yyyy 年 M 月 d 日"][depth]
-        var groups = [String:[DualEntry]](),order = [String]()
-        for entry in subset {
-            guard let date = entry.captured else { continue }
-            let key = fmt.string(from:date)
-            if groups[key] == nil { order.append(key) }
-            groups[key,default:[]].append(entry)
+    private func showPeriod(_ level:Int,focus:AlbumDay? = nil,animated:Bool = true) {
+        periods.selectedSegmentIndex = level
+        if level != 2 && timeline == nil {
+            guard !preparingDates else { return }
+            preparingDates = true
+            dateTitle.text = "正在整理日期…"
+            let pool = entries, revision = dateRevision, calendar = albumCalendar
+            timelineQueue.async { [weak self] in
+                guard self != nil else { return }
+                let result = AlbumTimeline(count:pool.count,calendar:calendar) { pool[$0].captured }
+                DispatchQueue.main.async {
+                    guard let self = self, self.dateRevision == revision else { return }
+                    self.preparingDates = false; self.timeline = result
+                    self.lastDateKey = ""; self.updateDate()
+                    if self.periods.selectedSegmentIndex != 2 {
+                        self.showPeriod(self.periods.selectedSegmentIndex,focus:focus,animated:animated)
+                    }
+                }
+            }
+            return
         }
-        var actions:[(String,()->Void)] = []
-        for name in order {
-            let group = groups[name] ?? []
-            actions.append(("\(name) · \(group.count)",{
-                let ids = Set(group.map { $0.id })
-                let apply = { self.setFilter(name) { ids.contains($0.id) } }
-                if depth == 2 { apply() }
-                else { self.toolsMenu(name,options:[("查看全部",apply),(depth == 0 ? "按月查看":"按日查看",{ self.browseDate(group,depth+1) })]) }
-            }))
+        if level != 2 && timeline?.years.isEmpty != false {
+            periods.selectedSegmentIndex = 2; dateTitle.text = "暂无可用日期"
+            return
         }
-        toolsMenu("按拍摄日期查看",actions.isEmpty ? "暂无可用日期":nil,options:actions)
+        guard level != period else { return }
+        let old = period
+        let outgoing:UIView = old == 2 ? cv : cards
+        let incoming:UIView = level == 2 ? cv : cards
+        transitionCover?.removeFromSuperview()
+        outgoing.layer.removeAllAnimations(); outgoing.transform = .identity; outgoing.alpha = 1
+        let animate = animated && libraryTab == 0 && !UIAccessibility.isReduceMotionEnabled && view.window != nil
+        let cover = animate ? outgoing.snapshotView(afterScreenUpdates:false) : nil
+        if let cover = cover {
+            cover.isUserInteractionEnabled = false; cover.frame = outgoing.frame
+            view.insertSubview(cover,belowSubview:libraryDock)
+        }
+        transitionCover = cover
+        var day = focus
+        if day == nil,old == 2 {
+            let p = CGPoint(x:cv.bounds.midX,y:cv.bounds.minY+max(1,cv.bounds.height-122)/2)
+            let i = cv.indexPathForItem(at:p)?.item ?? cv.indexPathsForVisibleItems.min()?.item ?? 0
+            if entries.indices.contains(i) { day = AlbumDay(entries[i].captured,at:i,calendar:albumCalendar) }
+        } else if day == nil { day = cards.focusedDay }
+        period = level
+        cv.isHidden = libraryTab != 0 || level != 2
+        cards.isHidden = libraryTab != 0 || level == 2
+        dateTitle.isHidden = libraryTab != 0 || level != 2
+        if level == 2 {
+            if let i = day?.index, entries.indices.contains(i) {
+                cv.layoutIfNeeded()
+                cv.scrollToItem(at:IndexPath(item:i,section:0),at:.centeredVertically,animated:false)
+            }
+            lastDateKey = ""; updateDate()
+        } else if let timeline = timeline {
+            cards.display(level == 0 ? timeline.years : timeline.months,entries:entries,focus:day)
+        }
+        guard let cover = cover else { return }
+        let forward = level > old
+        incoming.alpha = 0
+        let small:CGFloat = forward ? 0.88 : 1.12
+        incoming.transform = CGAffineTransform(scaleX:small,y:small)
+        UIView.animate(withDuration:0.34,delay:0,options:[.curveEaseOut,.allowUserInteraction,.beginFromCurrentState],animations:{
+            cover.alpha = 0
+            cover.transform = CGAffineTransform(scaleX:1/small,y:1/small)
+            incoming.transform = .identity; incoming.alpha = 1
+        },completion:{ [weak self] _ in
+            cover.removeFromSuperview()
+            if self?.transitionCover === cover { self?.transitionCover = nil }
+        })
     }
+
     private func shelves(_ items:[DualEntry]?) {
         var actions:[(String,()->Void)] = []
         if let selected = items {
@@ -414,7 +566,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             self.showTools(PhotoIndexScan(entries:self.entries,mode:mode) { [weak self] title,ids in self?.setFilter(title) { ids.contains($0.id) } })
         }
         toolsMenu("浏览与整理","日期、地图、机型与相似度分析基于当前列表。实况只比较静态画面。",options:[
-            ("年、月、日",{ self.browseDate(self.entries) }),
+            ("年、月、日",{ self.switchLibrary(0); self.showPeriod(0) }),
             ("拍摄地图",{ self.showTools(PhotoMap(self.entries) { [weak self] ids in self?.setFilter("地图") { ids.contains($0.id) } }) }),
             ("本机相簿",{ self.shelves(nil) }),
             ("系统收藏",{ self.setFilter("收藏") { $0.ph?.isFavorite == true } }),
@@ -482,7 +634,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         present(menu,animated:true)
     }
     private func indexFilter(_ title:String,_ predicate:@escaping (String)->Bool) {
-        let ids = libraryMode ? Array(Set(DualLibrary.ids + DualLibrary.fetch().map { $0.localIdentifier })) : items.map { $0.url.path }
+        let ids = allEntries.map { $0.id }
         titleLabel.text = "筛选中…"
         Task {
             let selected = await Task.detached { Set(ids.filter(predicate)) }.value
@@ -617,7 +769,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         let next = [1,2,3,4,5,6,8,10,13,16,20,24].min { abs(CGFloat($0)-desired) < abs(CGFloat($1)-desired) } ?? cols
         guard next != cols,let flow = cv.collectionViewLayout as? UICollectionViewFlowLayout else { return }
         let screenY = point.y - cv.contentOffset.y
-        cols = next
+        cols = next; updateGridSize()
         flow.minimumInteritemSpacing = gridGap; flow.minimumLineSpacing = gridGap
         let side = gridSide(cv.bounds.width)
         let y = CGFloat(index/cols)*(side+gridGap)+side/2-screenY
@@ -636,12 +788,10 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     func collectionView(_ c: UICollectionView, numberOfItemsInSection s: Int) -> Int { entries.count }
-    func collectionView(_ c: UICollectionView, layout l: UICollectionViewLayout, sizeForItemAt i: IndexPath) -> CGSize {
-        let w = gridSide(c.bounds.width); return CGSize(width: w, height: w)
-    }
     func collectionView(_ c: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
         let cell = c.dequeueReusableCell(withReuseIdentifier: "c", for: ip) as! AlbumCell
         let e = entries[ip.item]
+        if let old = cell.requestID { mgr.cancelImageRequest(old); cell.requestID = nil }
         cell.entryID = e.id
         cell.iv.image = nil
         cell.set(video: e.isVideo, live: e.isLive, duration: e.duration)
@@ -649,7 +799,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         cell.set(mine: false)
         if case .asset(let a0) = e {
             let key = a0.localIdentifier
-            if cols >= 10 {
+            if cols >= 10 || cv.isDecelerating || cv.isDragging {
                 cell.set(mine:knownIDs.contains(key))
             } else {
                 originReader.check(a0, registered: knownIDs.contains(key)) { [weak cell] mine in
@@ -663,10 +813,9 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         switch e {
         case .asset(let a):
             let px = max(40,side * UIScreen.main.scale)
-            if let request = cell.requestID { mgr.cancelImageRequest(request) }
             let o = PHImageRequestOptions(); o.deliveryMode = .opportunistic; o.resizeMode = .fast; o.isNetworkAccessAllowed = cols < 10
-            cell.requestID = mgr.requestImage(for: a, targetSize: CGSize(width: px, height: px), contentMode: .aspectFill, options: o) { im, _ in
-                if cell.entryID == a.localIdentifier, let im = im { cell.iv.image = im }
+            cell.requestID = mgr.requestImage(for: a, targetSize: CGSize(width: px, height: px), contentMode: .aspectFill, options: o) { [weak cell] im, _ in
+                if cell?.entryID == a.localIdentifier, let im = im { cell?.iv.image = im }
             }
         case .file(let it):
             let key = (it.url.path + String(Int(side))) as NSString
@@ -681,6 +830,11 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             }
         }
         return cell
+    }
+    func collectionView(_ c:UICollectionView,didEndDisplaying item:UICollectionViewCell,forItemAt path:IndexPath) {
+        if let cell = item as? AlbumCell,let request = cell.requestID {
+            mgr.cancelImageRequest(request); cell.requestID = nil; cell.entryID = ""
+        }
     }
     func collectionView(_ c: UICollectionView, didSelectItemAt ip: IndexPath) {
         let e = entries[ip.item]
@@ -802,6 +956,10 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
     private let exitButton = DualCircleButton(symbol:"chevron.left",size:40)
     private let detailDate = UILabel()
     private let strip = PhotoStrip()
+    private let scrubPreview = AlbumTile(frame:.zero)
+    private let detailFormatter:DateFormatter = {
+        let d = DateFormatter(); d.dateStyle = .medium; d.timeStyle = .short; return d
+    }()
     private var opening = true
     private var movingImage:UIImageView?
     private var originalRect = CGRect.zero
@@ -830,7 +988,7 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         syncPage()
     }
     override func viewWillDisappear(_ animated:Bool) {
-        visible = false; suspendPlayback()
+        visible = false; strip.stopScrub(); suspendPlayback()
         super.viewWillDisappear(animated)
     }
     @objc private func suspendPlayback() {
@@ -838,7 +996,7 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         for case let cell as ZoomCell in cv.visibleCells { cell.stopWarmup(); cell.setCurrent(false) }
     }
     @objc private func resumePlayback() {
-        if visible { paging = false; syncPage() }
+        if visible { strip.stopScrub(); paging = false; syncPage() }
     }
 
     override func viewDidLoad() {
@@ -853,6 +1011,11 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         nc.addObserver(self,selector:#selector(resumePlayback),name:UIApplication.didBecomeActiveNotification,object:nil)
         cv.frame = view.bounds; cv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(cv)
+        scrubPreview.frame = view.bounds
+        scrubPreview.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        scrubPreview.contentMode = .scaleAspectFit; scrubPreview.backgroundColor = .black
+        scrubPreview.isHidden = true
+        view.addSubview(scrubPreview)
         dismissPan.maximumNumberOfTouches = 1
         dismissPan.delegate = self
         view.addGestureRecognizer(dismissPan)
@@ -869,9 +1032,26 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         view.addSubview(strip)
         strip.choose = { [weak self] i,done in
             guard let self = self,self.entries.indices.contains(i) else { return }
-            self.paging = !done; self.suspendPlayback()
-            if done { self.lastPage = -1 }
+            if !done {
+                if self.scrubPreview.isHidden {
+                    self.paging = true; self.suspendPlayback()
+                    self.cv.isUserInteractionEnabled = false; self.dock.isUserInteractionEnabled = false
+                    self.cv.setContentOffset(self.cv.contentOffset,animated:false)
+                    self.scrubPreview.isHidden = false
+                }
+                let entry = self.entries[i]
+                self.scrubPreview.load(entry,index:i,pixels:680,fit:true,placeholder:self.strip.thumbnail(at:i))
+                self.detailDate.text = entry.captured.map { self.detailFormatter.string(from:$0) }
+                return
+            }
+            let still = self.scrubPreview.index == i ? self.scrubPreview.image : self.strip.thumbnail(at:i)
+            self.scrubPreview.isHidden = true; self.scrubPreview.stop()
+            self.cv.isUserInteractionEnabled = true; self.dock.isUserInteractionEnabled = true
+            self.paging = true; self.suspendPlayback()
             self.cv.scrollToItem(at:IndexPath(item:i,section:0),at:.centeredHorizontally,animated:false)
+            self.cv.layoutIfNeeded()
+            self.pageCell?.seed(still,id:self.entries[i].id)
+            self.paging = false; self.lastPage = -1
             self.syncPage()
         }
         NSLayoutConstraint.activate([detailDate.centerXAnchor.constraint(equalTo:view.centerXAnchor),
@@ -924,11 +1104,12 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         guard gestureRecognizer === dismissPan else { return true }
         let v = dismissPan.velocity(in:view)
         guard !strip.frame.contains(gestureRecognizer.location(in:view)), !dock.frame.contains(gestureRecognizer.location(in:view)) else { return false }
-        return movingImage == nil && !cv.isDecelerating && v.y > abs(v.x) && pageCell?.canReturn == true
+        return scrubPreview.isHidden && movingImage == nil && !cv.isDecelerating && v.y > abs(v.x) && pageCell?.canReturn == true
     }
 
     @objc private func close() {
         guard movingImage == nil else { return }
+        strip.stopScrub()
         if beginTransfer(opening:false) { finishTransfer(close:true,velocity:0) }
         else { dismiss(animated:true) }
     }
@@ -1014,20 +1195,20 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
 
     /// 预热仅限手势朝向的下一页。松手即使用系统给出的目标页，减速结束再校正。
     private func syncPage() {
-        guard !entries.isEmpty else { return }
+        guard !entries.isEmpty, scrubPreview.isHidden else { return }
         let i = currentIndex()
         if i != lastPage {
             lastPage = i
             dock.deleteEnabled = entries[i].ph != nil
             dock.video = entries[i].isVideo
             strip.show(entries,i)
-            detailDate.text = entries[i].captured.map { DateFormatter.localizedString(from:$0,dateStyle:.medium,timeStyle:.short) }
+            detailDate.text = entries[i].captured.map { detailFormatter.string(from:$0) }
         }
         for c in cv.visibleCells {
             guard let z = c as? ZoomCell, let ip = cv.indexPath(for:c) else { continue }
             z.setCurrent(canPreview && ip.item == previewIndex)
             z.setBadges(chromeHidden ? 0:1)
-            if paging && ip.item != dragOrigin && visible { z.warmup() }
+            if paging && (cv.isDragging || cv.isDecelerating) && ip.item != dragOrigin && visible { z.warmup() }
             if !paging && ip.item != previewIndex { z.stopWarmup() }
         }
     }
@@ -1116,7 +1297,11 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
     private var liveGeneration = 0
     private let placement = StudioProfile.current["实况标记位置"]
     private var onPlay: (() -> Void)?
+    private var stillRequest:PHImageRequestID?
     private var assetID: String?
+    func seed(_ image:UIImage?,id:String) {
+        if assetID == id, iv.image == nil { iv.image = image }
+    }
     private var playback = LivePagePlayback()
     private var preview:LivePagePreview?
     private var content: UIView { lpv.isHidden ? iv : lpv }
@@ -1188,8 +1373,8 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
         case .asset(let a):
             let o = PHImageRequestOptions(); o.deliveryMode = .opportunistic; o.isNetworkAccessAllowed = true
             let big: CGFloat = DualLibrary.isLive(a) ? 1600 : 3000
-            PHImageManager.default().requestImage(for: a, targetSize: CGSize(width: big, height: big), contentMode: .aspectFit, options: o) { im, _ in
-                if self.assetID == e.id, let im = im, self.lpv.isHidden { self.iv.image = im }
+            stillRequest = PHImageManager.default().requestImage(for:a,targetSize:CGSize(width:big,height:big),contentMode:.aspectFit,options:o) { [weak self] im,_ in
+                if let self = self, self.assetID == e.id, let im = im, self.lpv.isHidden { self.iv.image = im }
             }
             if e.isLive {
                 liveAsset = a
@@ -1201,6 +1386,7 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
     override func prepareForReuse() {
         super.prepareForReuse()
         resetLive()
+        if let id = stillRequest { PHImageManager.default().cancelImageRequest(id); stillRequest = nil }
         assetID = nil; onPlay = nil
         lpv.stopPlayback(); lpv.livePhoto = nil; lpv.isHidden = true
         liveTag.isHidden = true

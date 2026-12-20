@@ -248,6 +248,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        AlbumCache.shared.preheat()
         startSplashIfOn()
         applyWidget()
         if panoOpened { panoOpened = false; engine.start(); syncOverlays() }
@@ -860,18 +861,25 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         applySpec()
     }
 
+    private var pendingLensTarget: CGFloat?
     private func applySpec(keepZoom: CGFloat? = nil) {
         guard ready, !engine.isRecording, !reconfiguring else { return }
-        reconfiguring = true; spinner.startAnimating()
+        reconfiguring = true
+        if keepZoom == nil { spinner.startAnimating() }
         let spec = currentSpec()
-        engine.reconfigure(spec) { [weak self] note, err in
+        engine.reconfigure(spec,targetBackZoom:keepZoom) { [weak self] note, err in
             guard let self = self else { return }
             self.reconfiguring = false; self.spinner.stopAnimating()
             if let e = err { self.say("切换失败：\(e)", 4); self.wantUW = self.engine.spec.ultraWide; self.wantTele = self.engine.spec.tele }
             else if !note.isEmpty { self.say(note, 4.5) }
             self.wantUW = self.engine.spec.ultraWide; self.wantTele = self.engine.spec.tele
-            if let z = keepZoom, err == nil { self.engine.setZoom(back: self.mainIsBack, z); self.syncZoomRange(resetTo: z) }
-            else { self.syncZoomRange(resetTo: nil) }
+            let next = self.pendingLensTarget
+            self.pendingLensTarget = nil
+            if keepZoom != nil, err == nil, self.mainIsBack {
+                // 重配期间手指可能已经反向，继续当前手势，不把转盘拉回过期目标。
+                self.engine.setZoom(back:true,self.zoomCtl.zoom)
+                if let next = next, next == self.zoomCtl.zoom { self.zoomSettled(next) }
+            } else { self.syncZoomRange(resetTo:nil) }
             self.syncSpecPill()
             self.specSegs[0].select([720, 1080, 2160].firstIndex(of: self.st.res) ?? 1)
             self.specSegs[1].select([24, 30, 60].firstIndex(of: self.st.fps) ?? 1)
@@ -881,7 +889,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     /// 变焦停稳：需要的话在这时切换后置镜头（广角 ⇄ 超广角）
     private func zoomSettled(_ z: CGFloat) {
-        guard ready, mainIsBack, !reconfiguring, !engine.isRecording, engine.needsLensSwitch(forBackZoom: z) else { return }
+        guard ready, mainIsBack, !engine.isRecording else { return }
+        if reconfiguring { pendingLensTarget = z; return }
+        guard engine.needsLensSwitch(forBackZoom:z) else { return }
         let lens = engine.lensFor(z)
         wantUW = lens == 0; wantTele = lens == 2
         applySpec(keepZoom: z)
@@ -2070,7 +2080,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func refreshThumb() {
         guard PhotoSaver.canRead else { return }
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let latest = DualLibrary.fetch().first
+            let latest = DualLibrary.fetch(limit:1).first
             guard let a = latest else {
                 DispatchQueue.main.async { self?.thumb.setImage(UIImage(systemName: "photo.on.rectangle"), for: .normal) }
                 return

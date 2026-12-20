@@ -11,3 +11,5 @@ swiftc -swift-version 5 Rebuild/Sources/LivePreviewPolicy.swift Rebuild/Sources/
 "$tmpdir/preview"
 swiftc -swift-version 5 Rebuild/Sources/ZoomMotion.swift Tests/ZoomMotionTests.swift -o "$tmpdir/zoom"
 "$tmpdir/zoom"
+swiftc -swift-version 5 Rebuild/Sources/AlbumNavigation.swift Tests/AlbumNavigationTests.swift -o "$tmpdir/album"
+"$tmpdir/album"

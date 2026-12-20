@@ -8,7 +8,13 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.6.0", date: "2026-12-19", group: "new", items: [
+        UpdateEntry(version: "6.7.0", date: "2026-12-20", group: "new", items: [
+            UpdateItem(title: "高倍变焦", body: "平滑衔接 9× 到 10×，高倍小窗开启时不再突然回退硬件倍率。大跨度点按按视场比例加减速。"),
+            UpdateItem(title: "年与月", body: "从年度封面进入月历拼图，轻点日期定位照片，长按可筛选全年或当天。"),
+            UpdateItem(title: "连续胶片条", body: "左右滑动缩略图可惯性浏览至首尾，停稳后载入清晰照片和实况。"),
+            UpdateItem(title: "图库预热", body: "已有读取权限时后台整理图库，精选集与搜索共用分类。减少重复加载和滚动时的玻璃叠加。"),
+        ]),
+        UpdateEntry(version: "6.6.0", date: "2026-12-19", group: "old", items: [
             UpdateItem(title: "变焦手感", body: "点按先高亮、画面平滑变焦。转盘慢拖微调、快扫跟随，反向及时制动。"),
             UpdateItem(title: "专业模式", body: "兼容设备新增 0.5× 超广角，常规自动录像优先使用系统虚拟多摄。"),
             UpdateItem(title: "高级调色", body: "底部卡片直接预览当前取景，调好可立刻拍摄。增加逐项重置。"),

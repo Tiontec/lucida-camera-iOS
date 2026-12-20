@@ -251,7 +251,9 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             hasTele = consts.contains(.builtInTelephotoCamera)
             let sw = v.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
             virtualWideAt = hasUltraWide ? (sw.first ?? 2) : 1
-            if let t = Self.teleOverride() ?? Self.computeTeleRatioOptional() { teleRatio = t }
+            // 虚拟设备按 constituentDevices 顺序给出切换倍率。以主摄归一化，保留手动指定。
+            let nativeTele: CGFloat? = hasTele ? sw.last.map { $0 / virtualWideAt } : nil
+            if let t = Self.teleOverride() ?? nativeTele ?? Self.computeTeleRatioOptional() { teleRatio = t }
             if Self.uwOff() { hasUltraWide = false }
             var wv = want; wv.ultraWide = false; wv.tele = false
             backDevice = v; frontDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
@@ -535,62 +537,64 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func applyZoom(back: Bool, value: CGFloat? = nil) {
         guard let d = back ? backDevice : frontDevice else { return }
         let ez = value ?? currentZoom(back: back)
-        var vz: CGFloat
-        if back {
-            if backVirtual { vz = ez * virtualWideAt }
-            else if d.deviceType == .builtInUltraWideCamera { vz = ez / 0.5 }
-            else if d.deviceType == .builtInTelephotoCamera { vz = ez / teleRatio }
-            else { vz = ez }
-        } else { vz = ez }
-        let hi = min(d.activeFormat.videoMaxZoomFactor, d.maxAvailableVideoZoomFactor)
-        let want = vz
-        // 到达长焦小窗阈值后至少留出 1.5 倍的环境视野。优先保留光学焦段。
-        let start = CGFloat(Double(DualSettings.shared.zoomFrame) ?? 10)
-        let showOverview = back && ez >= start - 0.001
-        if showOverview {
-            let optical = hasTele ? teleRatio : 1
-            let overview = max(optical, min(8, start / 1.5))
-            vz = min(want, want * overview / max(1, ez))
-        }
-        vz = min(hi, max(d.minAvailableVideoZoomFactor, vz))
-        // 硬件到顶后剩下的倍数，交给软件裁剪（只有后置用）
-
+        let unit: CGFloat
+        if !back { unit = 1 }
+        else if backVirtual { unit = virtualWideAt }
+        else if d.deviceType == .builtInUltraWideCamera { unit = 2 }
+        else if d.deviceType == .builtInTelephotoCamera { unit = 1 / max(1,teleRatio) }
+        else { unit = 1 }
+        let threshold = back ? CGFloat(Double(DualSettings.shared.zoomFrame) ?? 10) : 1000
         do {
-            if d.videoZoomFactor != vz {
-                try d.lockForConfiguration()
-                d.videoZoomFactor = vz
-                d.unlockForConfiguration()
-            }
+            try d.lockForConfiguration()
+            defer { d.unlockForConfiguration() }
+            let upper = min(d.activeFormat.videoMaxZoomFactor, d.maxAvailableVideoZoomFactor)
+            guard upper >= d.minAvailableVideoZoomFactor, ez.isFinite else { return }
+            let plan = ZoomFraming(zoom:ez,hardwarePerUnit:unit,threshold:threshold,
+                                   minimum:d.minAvailableVideoZoomFactor,maximum:upper)
+            if abs(d.videoZoomFactor - plan.hardware) > 0.00001 { d.videoZoomFactor = plan.hardware }
             if back {
                 lock.lock()
-                digitalFactor = max(1, want / max(vz, 0.01))
-                overviewActive = showOverview
+                digitalFactor = plan.crop
+                overviewActive = plan.overview
                 lock.unlock()
             }
-        } catch { /* 变焦失败不影响取景 */ }
+        } catch { /* 锁暂不可用时保留上一帧的硬件与裁切配对 */ }
     }
 
     /// 硬件变焦到顶后，剩下的倍数由这里补上（后置画面中心裁剪再放大回原尺寸）。1 = 不裁剪
     private var digitalFactor: CGFloat = 1
     private var overviewActive = false
     private var overviewTime: CFTimeInterval = 0
+    private let overviewQueue = DispatchQueue(label:"lucida.cam.overview",qos:.utility)
+    private var overviewBusy = false
     var onOverview: ((CGImage, CGFloat) -> Void)?
     var backDigital: CGFloat { lock.lock(); defer { lock.unlock() }; return digitalFactor }
 
     private func sendOverview(_ buffer: CVPixelBuffer) {
         let now = CACurrentMediaTime()
         guard now - overviewTime >= 1.0 / 15, layout.backIsMain, !singleFront else { return }
-        lock.lock(); let active = overviewActive, factor = digitalFactor; lock.unlock()
-        guard active, let receive = onOverview else { return }
+        lock.lock()
+        guard overviewActive, !overviewBusy, let receive = onOverview else { lock.unlock(); return }
+        let factor = digitalFactor
+        overviewBusy = true
+        lock.unlock()
         overviewTime = now
-        let img = CIImage(cvPixelBuffer: buffer)
-        let scale = min(1, 480 / max(img.extent.width, img.extent.height))
-        let thumb = img.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        if let frame = ci.createCGImage(thumb, from: thumb.extent) {
-            DispatchQueue.main.async { receive(frame, factor) }
+        // 只借一帧，主线程忙时不再排队。不要在录像和取景共用的数据队列做缩略图渲染。
+        overviewQueue.async { [weak self] in
+            guard let self = self else { return }
+            let img = CIImage(cvPixelBuffer:buffer)
+            let scale = min(1, 360 / max(img.extent.width, img.extent.height))
+            let thumb = img.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
+            let frame = self.ci.createCGImage(thumb,from:thumb.extent)
+            DispatchQueue.main.async {
+                self.lock.lock()
+                self.overviewBusy = false
+                let active = self.overviewActive
+                self.lock.unlock()
+                if active, let frame = frame { receive(frame,factor) }
+            }
         }
     }
-
 
     private func digitalCrop(_ img: CIImage, _ f: CGFloat) -> CIImage {
         guard f > 1.0001 else { return img }
@@ -627,25 +631,35 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// 停掉会话 → 按新规格重配 → 重新开始。完成时回到主线程：
     /// (说明文字, 错误)。出错时已退回原来的规格。
-    func reconfigure(_ want: DualSpec, revert: (() -> Void)? = nil, completion: @escaping (String, String?) -> Void) {
+    func reconfigure(_ want: DualSpec, targetBackZoom: CGFloat? = nil, revert: (() -> Void)? = nil, completion: @escaping (String, String?) -> Void) {
         sessionQueue.async {
             let old = self.spec
             if self.session.isRunning { self.session.stopRunning() }
             self.lock.lock(); self.lastBack = nil; self.lastFront = nil; self.lock.unlock()
             self.dataQueue.sync { self.flushLiveJobs(); self.liveEnc?.shutdown(); self.liveEnc = nil; self.liveLastPTS = .invalid }
-            DispatchQueue.main.async { self.previewLayer.flushAndRemoveImage() }
+            // 物理镜头回退路径：只清待显示帧，保持上一帧直至新相机有图。
+            self.previewLayer.flush()
             let keepBack = self.backZoom, keepFront = self.frontZoom
             do {
                 let note = try self.configure(want, wantAudio: self.wantAudioSaved)
+                // 首帧之前就配置目标视场，避免短暂露出新镜头的默认倍率。
+                if let target = targetBackZoom {
+                    self.backZoom = target
+                    self.frontZoom = keepFront
+                } else if self.spec.ultraWide == old.ultraWide && self.spec.tele == old.tele {
+                    self.backZoom = keepBack
+                    self.frontZoom = keepFront
+                }
+                self.applyZoom(back:true)
+                self.applyZoom(back:false)
                 self.session.startRunning(); self.applyStabilization()
-                // 同一颗镜头换规格时保留各自的倍数
-                if (self.spec.ultraWide == old.ultraWide && self.spec.tele == old.tele) { self.backZoom = keepBack; self.frontZoom = keepFront; self.applyZoom(back: true); self.applyZoom(back: false) }
-                else { self.applyZoom(back: true) }
                 DispatchQueue.main.async { completion(note, nil) }
             } catch {
                 let msg = (error as? DualError)?.message ?? error.localizedDescription
                 revert?()          // 换模式（单摄 ⇄ 双摄）失败：先把模式改回去，再按原规格重配
                 _ = try? self.configure(old, wantAudio: self.wantAudioSaved)
+                self.backZoom = keepBack; self.frontZoom = keepFront
+                self.applyZoom(back:true); self.applyZoom(back:false)
                 self.session.startRunning(); self.applyStabilization()
                 DispatchQueue.main.async { completion("", msg) }
             }

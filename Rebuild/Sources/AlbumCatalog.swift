@@ -1,8 +1,9 @@
 import SwiftUI
+import Combine
 import Photos
 
 /// 只在调用页能访问的资源中统计，方案作品和有限照片授权共用同一边界。
-private struct AlbumGroup: Identifiable {
+struct AlbumGroup: Identifiable {
     let name: String
     let symbol: String
     var items: [DualEntry]
@@ -22,7 +23,7 @@ private struct AlbumCover: View {
                 }
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
         }.onAppear {
-            guard let asset = entry?.ph else { return }
+            guard image == nil, let asset = entry?.ph else { return }
             let options = PHImageRequestOptions()
             options.resizeMode = .fast
             request = PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:360,height:360),contentMode:.aspectFill,options:options) { value,_ in
@@ -35,20 +36,147 @@ private struct AlbumCover: View {
 }
 
 struct AlbumCatalog: View {
-    let entries: [DualEntry]
+    @ObservedObject var index: AlbumIndex
     let search: Bool
     let select: (String,Set<String>) -> Void
     let tools: (Int) -> Void
-    init(entries:[DualEntry], search:Bool, select:@escaping (String,Set<String>) -> Void, tools:@escaping (Int) -> Void) {
-        self.entries = entries; self.search = search; self.select = select; self.tools = tools
+    init(index:AlbumIndex,search:Bool,select:@escaping (String,Set<String>)->Void,tools:@escaping (Int)->Void) {
+        self.index = index; self.search = search; self.select = select; self.tools = tools
     }
-    @State private var groups: [AlbumGroup] = []
-    @State private var albums: [AlbumGroup] = []
-    @State private var ready = false
+    private var entries:[DualEntry] { index.entries }
+    private var groups:[AlbumGroup] { index.groups }
+    private var albums:[AlbumGroup] { index.albums }
+    private var ready:Bool { index.ready }
+    @State private var searchToken = UUID()
     @State private var query = ""
     @State private var message = ""
     @FocusState private var focused: Bool
     private let grid = [GridItem(.flexible()),GridItem(.flexible())]
+
+    private func find() {
+        let input = query.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+        focused = false
+        message = "正在查找…"
+        let run = UUID()
+        searchToken = run
+        let pool = entries, categories = groups + albums
+        DispatchQueue.global(qos:.userInitiated).async {
+            let fmt = DateFormatter()
+            fmt.locale = Locale(identifier:"zh_CN")
+            fmt.dateFormat = "yyyy-MM-dd yyyy年M月d日 EEEE"
+            let names = categories.filter { $0.name.localizedCaseInsensitiveContains(input) }
+            var ids = Set(names.flatMap { $0.items.map(\.id) })
+            for entry in pool {
+                if let date = entry.captured,fmt.string(from:date).contains(input) { ids.insert(entry.id); continue }
+                let name = entry.ph.flatMap { PHAssetResource.assetResources(for:$0).first?.originalFilename } ?? entry.id
+                if name.localizedCaseInsensitiveContains(input) { ids.insert(entry.id) }
+            }
+            let result = ids
+            DispatchQueue.main.async {
+                guard searchToken == run else { return }
+                if result.isEmpty { message = "没有找到匹配项目" } else { message = ""; select(input,result) }
+            }
+        }
+    }
+
+    private func tiles(_ list:[AlbumGroup]) -> some View {
+        ScrollView(.horizontal,showsIndicators:false) {
+            LazyHStack(spacing:10) {
+                ForEach(list) { group in
+                    Button { select(group.name,Set(group.items.map(\.id))) } label:{
+                        ZStack(alignment:.bottomLeading) {
+                            AlbumCover(entry:group.items.first)
+                            LinearGradient(colors:[.clear,.black.opacity(0.86)],startPoint:.center,endPoint:.bottom)
+                            VStack(alignment:.leading,spacing:4) {
+                                Image(systemName:group.symbol).font(.headline)
+                                Text(group.name).font(.subheadline.bold()).lineLimit(1)
+                                Text("\(group.items.count) 项").font(.caption)
+                            }.padding(12)
+                        }.frame(width:134,height:158).clipShape(RoundedRectangle(cornerRadius:21,style:.continuous))
+                    }.disabled(group.items.isEmpty)
+                }
+            }.frame(height:158)
+        }
+    }
+
+    private var mediaGrid:some View {
+        LazyVGrid(columns:grid,spacing:8) {
+            ForEach(Array(groups.dropFirst(4))) { group in
+                Button { select(group.name,Set(group.items.map(\.id))) } label:{
+                    HStack(spacing:7) {
+                        Image(systemName:group.symbol).foregroundColor(.yellow).frame(width:22)
+                        Text(group.name).lineLimit(1)
+                        Spacer(minLength:0)
+                        Text("\(group.items.count)").foregroundColor(.secondary).monospacedDigit()
+                    }.font(.subheadline).minimumScaleFactor(0.72).padding(.horizontal,11).frame(height:45)
+                    .background(Color(white:1).opacity(0.085)).clipShape(Capsule())
+                }.disabled(group.items.isEmpty)
+            }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:14) {
+                if search {
+                    HStack {
+                        Image(systemName:"magnifyingglass")
+                        TextField("日期、文件名、相簿或媒体类型",text:$query).focused($focused).submitLabel(.search).onSubmit(find)
+                        Button("搜索",action:find).foregroundColor(.yellow).disabled(!ready || message == "正在查找…")
+                    }.padding().background(PanelMaterial()).clipShape(Capsule())
+                    if !message.isEmpty { Text(message).font(.footnote).foregroundColor(.secondary) }
+                }
+                if !ready { ProgressView("正在整理图库") }
+                if ready {
+                    Text("常用").font(.title3.bold())
+                    tiles(Array(groups.prefix(4)))
+                    if !albums.isEmpty {
+                        Text("相簿").font(.title3.bold())
+                        tiles(albums)
+                    }
+                    Text("媒体类型").font(.title3.bold())
+                    mediaGrid
+                    Text("浏览与整理").font(.title3.bold())
+                    ForEach(Array(["拍摄地图","本机相簿","RAW 与 ProRAW","机型、个人方案与查重"].enumerated()),id:\.offset) { index,title in
+                        Button { tools(index) } label:{
+                            HStack { Text(title); Spacer(); Image(systemName:"chevron.right").foregroundColor(.secondary) }
+                                .padding(14).background(Color(white:1).opacity(0.085)).clipShape(RoundedRectangle(cornerRadius:16))
+                        }
+                    }
+                }
+            }.padding(.horizontal,14).padding(.top,12).padding(.bottom,116)
+        }.foregroundColor(.white).preferredColorScheme(.dark)
+        .onAppear { focused = search }
+        .onReceive(NotificationCenter.default.publisher(for:AlbumIndex.tabChanged)) { note in
+            guard search else { return }
+            focused = (note.object as? Int) == 2
+            if !focused { searchToken = UUID(); message = "" }
+        }
+        .onDisappear { searchToken = UUID() }
+    }
+}
+
+/// 图库、搜索和精选集共享同一份只读条目与分类。方案作品和无读取权限时用独立索引。
+final class AlbumIndex: ObservableObject {
+    static let tabChanged = Notification.Name("lucida.album.tab")
+    let entries: [DualEntry]
+    @Published private(set) var groups = [AlbumGroup]()
+    @Published private(set) var albums = [AlbumGroup]()
+    @Published private(set) var ready = false
+    private static let worker = DispatchQueue(label:"lucida.album.catalog",qos:.utility)
+
+    init(_ entries:[DualEntry]) {
+        self.entries = entries
+        Self.worker.async { [weak self] in
+            guard self != nil else { return }
+            let result = Self.catalog(entries)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.groups = result.0; self.albums = result.1; self.ready = true
+            }
+        }
+    }
 
     private static func catalog(_ all:[DualEntry]) -> ([AlbumGroup],[AlbumGroup]) {
         var kinds = [AlbumGroup]()
@@ -73,8 +201,9 @@ struct AlbumCatalog: View {
         group("连拍快照","square.stack.3d.up") { $0.ph?.burstIdentifier != nil }
         group("HDR","sun.max") { $0.ph?.mediaSubtypes.contains(.photoHDR) == true }
         group("带位置","mappin") { $0.ph?.location != nil }
-        guard PhotoSaver.canRead else { return (kinds,[]) }
-        let indexed = Dictionary(all.map { ($0.id,$0) },uniquingKeysWith:{ a,_ in a })
+        guard PhotoSaver.canRead, !all.isEmpty else { return (kinds,[]) }
+        var indexed = [String:DualEntry](minimumCapacity:all.count)
+        for entry in all { indexed[entry.id] = entry }
         func members(_ collection:PHAssetCollection) -> [DualEntry] {
             var items = [DualEntry]()
             PHAsset.fetchAssets(in:collection,options:nil).enumerateObjects { asset,_,_ in
@@ -100,104 +229,4 @@ struct AlbumCatalog: View {
         return (kinds,albums)
     }
 
-    private func find() {
-        let input = query.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !input.isEmpty else { return }
-        focused = false
-        message = "正在查找…"
-        let pool = entries, categories = groups + albums
-        DispatchQueue.global(qos:.userInitiated).async {
-            let fmt = DateFormatter()
-            fmt.locale = Locale(identifier:"zh_CN")
-            fmt.dateFormat = "yyyy-MM-dd yyyy年M月d日 EEEE"
-            let names = categories.filter { $0.name.localizedCaseInsensitiveContains(input) }
-            var ids = Set(names.flatMap { $0.items.map(\.id) })
-            for entry in pool {
-                if let date = entry.captured,fmt.string(from:date).contains(input) { ids.insert(entry.id); continue }
-                let name = entry.ph.flatMap { PHAssetResource.assetResources(for:$0).first?.originalFilename } ?? entry.id
-                if name.localizedCaseInsensitiveContains(input) { ids.insert(entry.id) }
-            }
-            let result = ids
-            DispatchQueue.main.async {
-                if result.isEmpty { message = "没有找到匹配项目" } else { message = ""; select(input,result) }
-            }
-        }
-    }
-
-    private func tiles(_ list:[AlbumGroup]) -> some View {
-        ScrollView(.horizontal,showsIndicators:false) {
-            HStack(spacing:10) {
-                ForEach(list) { group in
-                    Button { select(group.name,Set(group.items.map(\.id))) } label:{
-                        ZStack(alignment:.bottomLeading) {
-                            AlbumCover(entry:group.items.first)
-                            LinearGradient(colors:[.clear,.black.opacity(0.86)],startPoint:.center,endPoint:.bottom)
-                            VStack(alignment:.leading,spacing:4) {
-                                Image(systemName:group.symbol).font(.headline)
-                                Text(group.name).font(.subheadline.bold()).lineLimit(1)
-                                Text("\(group.items.count) 项").font(.caption)
-                            }.padding(12)
-                        }.frame(width:134,height:158).clipShape(RoundedRectangle(cornerRadius:21,style:.continuous))
-                    }.disabled(group.items.isEmpty)
-                }
-            }
-        }
-    }
-
-    private var mediaGrid:some View {
-        LazyVGrid(columns:grid,spacing:8) {
-            ForEach(Array(groups.dropFirst(4))) { group in
-                Button { select(group.name,Set(group.items.map(\.id))) } label:{
-                    HStack(spacing:7) {
-                        Image(systemName:group.symbol).foregroundColor(.yellow).frame(width:22)
-                        Text(group.name).lineLimit(1)
-                        Spacer(minLength:0)
-                        Text("\(group.items.count)").foregroundColor(.secondary).monospacedDigit()
-                    }.font(.subheadline).minimumScaleFactor(0.72).padding(.horizontal,11).frame(height:45)
-                    .background(PanelMaterial()).clipShape(Capsule())
-                }.disabled(group.items.isEmpty)
-            }
-        }
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:14) {
-                if search {
-                    HStack {
-                        Image(systemName:"magnifyingglass")
-                        TextField("日期、文件名、相簿或媒体类型",text:$query).focused($focused).submitLabel(.search).onSubmit(find)
-                        Button("搜索",action:find).foregroundColor(.yellow).disabled(message == "正在查找…")
-                    }.padding().background(PanelMaterial()).clipShape(Capsule())
-                    if !message.isEmpty { Text(message).font(.footnote).foregroundColor(.secondary) }
-                }
-                if !ready { ProgressView("正在整理图库") }
-                if ready {
-                    Text("常用").font(.title3.bold())
-                    tiles(Array(groups.prefix(4)))
-                    if !albums.isEmpty {
-                        Text("相簿").font(.title3.bold())
-                        tiles(albums)
-                    }
-                    Text("媒体类型").font(.title3.bold())
-                    mediaGrid
-                    Text("浏览与整理").font(.title3.bold())
-                    ForEach(Array(["拍摄地图","本机相簿","RAW 与 ProRAW","机型、个人方案与查重"].enumerated()),id:\.offset) { index,title in
-                        Button { tools(index) } label:{
-                            HStack { Text(title); Spacer(); Image(systemName:"chevron.right").foregroundColor(.secondary) }
-                                .padding(14).background(PanelMaterial()).clipShape(RoundedRectangle(cornerRadius:16))
-                        }
-                    }
-                }
-            }.padding(.horizontal,14).padding(.top,12).padding(.bottom,116)
-        }.foregroundColor(.white).preferredColorScheme(.dark)
-        .onAppear {
-            focused = search
-            guard !ready else { return }
-            DispatchQueue.global(qos:.userInitiated).async {
-                let result = Self.catalog(entries)
-                DispatchQueue.main.async { groups = result.0; albums = result.1; ready = true }
-            }
-        }
-    }
 }
