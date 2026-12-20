@@ -31,7 +31,7 @@ enum DualEntry {
     }
 }
 
-/// 双摄相册：澄影双摄拍到的所有照片 / 实况 / 视频（取自系统相册，重开 App 还在，最新的排在左上角）。
+/// 双摄相册：澄影双摄拍到的所有照片 / 实况 / 视频（取自系统相册，重开 App 还在，最新的排在底部）。
 /// 默认四列，双指捏合或张开切换 1 至 24 列。点开全屏查看（实况可播放、可删除）；「选择」可多选删除；
 /// 删除会同时删掉系统相册里的那一份，在「照片」App 里删掉的也会自动从这里消失。「导入」= 关闭相机并把本次拍的导入澄影相册。
 final class DualAlbumViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
@@ -63,7 +63,9 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        guard let cv = cv, cv.bounds.width > 0, lastWidth != cv.bounds.width else { return }
+        guard let cv = cv, cv.bounds.width > 0 else { return }
+        defer { if positionAtLatest { locateLatest() } }
+        guard lastWidth != cv.bounds.width else { return }
         lastWidth = cv.bounds.width
         updateGridSize()
         if period != 2 { cards.reloadData() }
@@ -83,7 +85,11 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         f.locale = Locale(identifier:"zh_CN"); f.dateTemplate = "yMMMd"
         return f
     }()
-    private var oldestFirst = false
+    private var oldestFirst = true
+    private var returnTab = 0
+    private let back = DualCircleButton(symbol:"chevron.down",size:44)
+    private var positionAtLatest = false
+    private var flyingPhotos = [UIImageView]()
     private var allEntries = [DualEntry]()
     private let titleLabel = UILabel(), emptyLabel = UILabel()
     private let banner = UIButton(type: .system)
@@ -100,7 +106,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black; overrideUserInterfaceStyle = .dark
-        let back = DualCircleButton(symbol: "chevron.down", size: 38); back.setGlass(DualSettings.shared.glass)
+        back.setGlass(DualSettings.shared.glass)
         back.addTarget(self, action: #selector(close), for: .touchUpInside)
         titleLabel.isUserInteractionEnabled = true; titleLabel.accessibilityTraits = .button
         titleLabel.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(filterAlbum)))
@@ -185,13 +191,15 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     @objc private func installSnapshot() {
+        let followNewest = oldestFirst && (entries.isEmpty ||
+            cv.contentOffset.y + cv.bounds.height >= cv.contentSize.height + cv.adjustedContentInset.bottom - 3)
         let anchor = cv.indexPathsForVisibleItems.min().flatMap { path -> (String,CGFloat)? in
             guard cv.contentOffset.y > 0, entries.indices.contains(path.item),
                   let frame = cv.layoutAttributesForItem(at:path)?.frame else { return nil }
             return (entries[path.item].id,frame.minY-cv.contentOffset.y)
         }
         let previous = period
-        let preferredDay = cards.focusedDay
+        let previousID = cards.focusedDay.flatMap { entries.indices.contains($0.index) ? entries[$0.index].id : nil }
         for host in catalogs.values {
             host.willMove(toParent:nil); host.view.removeFromSuperview(); host.removeFromParent()
         }
@@ -204,7 +212,8 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         catalogIndex = portfolio == nil && libraryMode ? shared : AlbumIndex(pool)
         allEntries = pool
         rebuildGrid()
-        if let (id,offset) = anchor, let index = entries.firstIndex(where:{ $0.id == id }) {
+        if followNewest { locateLatest() }
+        else if let (id,offset) = anchor, let index = entries.firstIndex(where:{ $0.id == id }) {
             cv.layoutIfNeeded()
             let path = IndexPath(item:index,section:0)
             if let frame = cv.layoutAttributesForItem(at:path)?.frame {
@@ -213,11 +222,25 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             }
         }
         if previous != 2, !entries.isEmpty {
+            let preferredDay = previousID.flatMap { id in entries.firstIndex { $0.id == id } }.flatMap {
+                AlbumDay(entries[$0].captured,at:$0,calendar:albumCalendar)
+            }
             showPeriod(previous,focus:preferredDay,animated:false)
         }
     }
 
+    private func locateLatest() {
+        guard !entries.isEmpty else { positionAtLatest = false; return }
+        guard cv.bounds.height > 0, cv.bounds.width > 0 else { positionAtLatest = true; return }
+        positionAtLatest = false
+        cv.layoutIfNeeded()
+        let bottom = cv.contentSize.height + cv.adjustedContentInset.bottom - cv.bounds.height
+        cv.contentOffset.y = oldestFirst ? max(-cv.adjustedContentInset.top,bottom) : -cv.adjustedContentInset.top
+        updateDate()
+    }
+
     private func rebuildGrid() {
+        clearFlights()
         transitionCover?.removeFromSuperview(); transitionCover = nil
         dateRevision &+= 1
         preparingDates = false; timeline = nil
@@ -301,6 +324,11 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
 
     private func switchLibrary(_ tab:Int) {
         libraryTab = tab
+        clearFlights()
+        let nested = tab == 0 && returnTab != 0
+        back.setSymbol(nested ? "chevron.left" : "chevron.down",size:44)
+        back.active = nested
+        back.accessibilityLabel = nested ? (returnTab == 1 ? "返回精选集" : "返回搜索") : "关闭相册"
         if tab != 2 { view.endEditing(true) }
         if tab != 0 { transitionCover?.removeFromSuperview(); transitionCover = nil }
         for (index,host) in catalogs { host.view.isHidden = index != tab }
@@ -394,7 +422,16 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         }
     }
 
-    @objc private func close() { dismiss(animated: true) { self.onClose?() } }
+    @objc private func close() {
+        if selecting { toggleSelect(); return }
+        if libraryTab == 0 && returnTab != 0 {
+            let page = returnTab
+            setFilter("",nil)
+            switchLibrary(page)
+            return
+        }
+        dismiss(animated:true) { self.onClose?() }
+    }
     /// 导入：从系统相册或文件里选照片 / 视频，复制进澄影的存储（照片库里的澄影记录，并记入澄影列表）
     @objc private func doImport() {
         let sheet = UIAlertController(title: "导入", message: "选择要导入的来源", preferredStyle: .actionSheet)
@@ -456,10 +493,26 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     private var filtering:((DualEntry)->Bool)?
     private var filterName = ""
     private func setFilter(_ name:String,_ test:((DualEntry)->Bool)?) {
-        if libraryTab != 0 { switchLibrary(0) }
+        if libraryTab != 0 { returnTab = libraryTab; switchLibrary(0) }
+        if test == nil { returnTab = 0 }
         filtering = test; filterName = name; picked.removeAll(); rebuildGrid()
-        cv.setContentOffset(CGPoint(x:0,y:-cv.adjustedContentInset.top),animated:false)
+        locateLatest()
     }
+    private func clearFlights() {
+        flyingPhotos.forEach { $0.removeFromSuperview() }
+        flyingPhotos.removeAll()
+    }
+
+    private func visibleImages(_ level:Int) -> [Int:UIImageView] {
+        if level != 2 { return cards.visiblePhotos }
+        guard cols <= 8 else { return [:] }
+        var result = [Int:UIImageView]()
+        for case let cell as AlbumCell in cv.visibleCells {
+            if let path = cv.indexPath(for:cell) { result[path.item] = cell.iv }
+        }
+        return result
+    }
+
     private func showPeriod(_ level:Int,focus:AlbumDay? = nil,animated:Bool = true) {
         periods.selectedSegmentIndex = level
         if level != 2 && timeline == nil {
@@ -492,6 +545,16 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         transitionCover?.removeFromSuperview()
         outgoing.layer.removeAllAnimations(); outgoing.transform = .identity; outgoing.alpha = 1
         let animate = animated && libraryTab == 0 && !UIAccessibility.isReduceMotionEnabled && view.window != nil
+        clearFlights()
+        // Capture local geometry before the table recycles its rows.
+        var origins = [Int:(CGRect,UIImage,CGFloat)]()
+        if animate {
+            for (i,photo) in visibleImages(old) {
+                if let image = photo.image {
+                    origins[i] = (photo.convert(photo.bounds,to:view),image,photo.layer.cornerRadius)
+                }
+            }
+        }
         let cover = animate ? outgoing.snapshotView(afterScreenUpdates:false) : nil
         if let cover = cover {
             cover.isUserInteractionEnabled = false; cover.frame = outgoing.frame
@@ -518,17 +581,40 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             cards.display(level == 0 ? timeline.years : timeline.months,entries:entries,focus:day)
         }
         guard let cover = cover else { return }
+        incoming.layoutIfNeeded()
+        var moves = [(UIImageView,CGRect,CGFloat)]()
+        for (i,destination) in visibleImages(level) {
+            guard let (rect,image,radius) = origins[i] else { continue }
+            let target = destination.convert(destination.bounds,to:view)
+            guard rect.intersects(cv.frame), target.intersects(cv.frame) else { continue }
+            let photo = UIImageView(image:image)
+            photo.contentMode = .scaleAspectFill
+            photo.clipsToBounds = true
+            photo.layer.cornerCurve = .continuous
+            photo.layer.cornerRadius = radius
+            photo.frame = rect
+            if destination.image == nil { destination.image = image }
+            view.insertSubview(photo,belowSubview:libraryDock)
+            flyingPhotos.append(photo)
+            moves.append((photo,target,destination.layer.cornerRadius))
+        }
+        let matched = !moves.isEmpty
         let forward = level > old
         incoming.alpha = 0
-        let small:CGFloat = forward ? 0.88 : 1.12
+        let small:CGFloat = matched ? 1 : (forward ? 0.93 : 1.07)
         incoming.transform = CGAffineTransform(scaleX:small,y:small)
-        UIView.animate(withDuration:0.34,delay:0,options:[.curveEaseOut,.allowUserInteraction,.beginFromCurrentState],animations:{
+        UIView.animate(withDuration:0.36,delay:0,options:[.curveEaseInOut,.allowUserInteraction,.beginFromCurrentState],animations:{
+            for (photo,frame,radius) in moves {
+                photo.frame = frame
+                photo.layer.cornerRadius = radius
+            }
             cover.alpha = 0
             cover.transform = CGAffineTransform(scaleX:1/small,y:1/small)
             incoming.transform = .identity; incoming.alpha = 1
         },completion:{ [weak self] _ in
             cover.removeFromSuperview()
-            if self?.transitionCover === cover { self?.transitionCover = nil }
+            for (photo,_,_) in moves { photo.removeFromSuperview() }
+            if self?.transitionCover === cover { self?.transitionCover = nil; self?.clearFlights() }
         })
     }
 
@@ -566,7 +652,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             self.showTools(PhotoIndexScan(entries:self.entries,mode:mode) { [weak self] title,ids in self?.setFilter(title) { ids.contains($0.id) } })
         }
         toolsMenu("浏览与整理","日期、地图、机型与相似度分析基于当前列表。实况只比较静态画面。",options:[
-            ("年、月、日",{ self.switchLibrary(0); self.showPeriod(0) }),
+            ("年、月、日",{ if self.libraryTab != 0 { self.returnTab = self.libraryTab }; self.switchLibrary(0); self.showPeriod(0) }),
             ("拍摄地图",{ self.showTools(PhotoMap(self.entries) { [weak self] ids in self?.setFilter("地图") { ids.contains($0.id) } }) }),
             ("本机相簿",{ self.shelves(nil) }),
             ("系统收藏",{ self.setFilter("收藏") { $0.ph?.isFavorite == true } }),

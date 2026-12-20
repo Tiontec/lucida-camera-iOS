@@ -8,7 +8,12 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.7.0", date: "2026-12-20", group: "new", items: [
+        UpdateEntry(version: "6.7.1", date: "2026-12-20", group: "new", items: [
+            UpdateItem(title: "", body: "从精选集打开最近 7 天等分类后，轻点左上角箭头回到精选集。搜索结果也可返回搜索页。"),
+            UpdateItem(title: "", body: "全部、月、年之间切换时，屏幕上对应的照片随卡片缩放移动。开启减弱动态效果时直接切换。"),
+            UpdateItem(title: "", body: "图库默认从旧到新排列，打开时定位到底部最新照片。仍可手动切换排序。"),
+        ]),
+        UpdateEntry(version: "6.7.0", date: "2026-12-20", group: "old", items: [
             UpdateItem(title: "高倍变焦", body: "平滑衔接 9× 到 10×，高倍小窗开启时不再突然回退硬件倍率。大跨度点按按视场比例加减速。"),
             UpdateItem(title: "年与月", body: "从年度封面进入月历拼图，轻点日期定位照片，长按可筛选全年或当天。"),
             UpdateItem(title: "连续胶片条", body: "左右滑动缩略图可惯性浏览至首尾，停稳后载入清晰照片和实况。"),

@@ -170,17 +170,39 @@ final class AlbumPeriodsView:UITableView, UITableViewDelegate, UITableViewDataSo
         let center = CGPoint(x:bounds.midX,y:bounds.minY + max(1,bounds.height-116)/2)
         let path = self.indexPathForRow(at:center) ?? indexPathsForVisibleRows?.last
         guard let i = path?.row, rows.indices.contains(i) else { return nil }
-        return rows[i].days.first
+        let row = rows[i]
+        let local = center.y - self.rectForRow(at:IndexPath(row:i,section:0)).minY
+        let frames = row.frames(width:bounds.width)
+        let nearest = frames.indices.min { abs(frames[$0].midY-local) < abs(frames[$1].midY-local) }
+        return row.days[nearest ?? 0]
+    }
+
+    var visiblePhotos:[Int:UIImageView] {
+        var result = [Int:UIImageView]()
+        for case let cell as PeriodCell in visibleCells {
+            for tile in cell.tiles where !tile.isHidden && tile.index >= 0 {
+                result[tile.index] = tile
+            }
+        }
+        return result
     }
 
     func display(_ data:[AlbumPeriodRow],entries:[DualEntry],focus:AlbumDay?) {
         rows = data; pool = entries
-        self.reloadData(); layoutIfNeeded()
-        guard !rows.isEmpty else { return }
+        guard !rows.isEmpty else { self.reloadData(); return }
         var position = rows.count-1
         if let focus = focus,let row = rows.firstIndex(where:{ row in
             row.days.contains(where:{ $0.contains(focus,period:row.annual ? 0:2) })
-        }) { position = row }
+        }) {
+            position = row
+            // Use the actual photo under the user's gaze, even on days with multiple shots.
+            let original = rows[row]
+            if entries.indices.contains(focus.index) {
+                let days = original.days.map { $0.contains(focus,period:original.annual ? 0:2) ? focus : $0 }
+                rows[row] = AlbumPeriodRow(days:days,annual:original.annual,heading:original.heading)
+            }
+        }
+        self.reloadData(); layoutIfNeeded()
         self.scrollToRow(at:IndexPath(row:position,section:0),at:.middle,animated:false)
     }
     func tableView(_ tableView:UITableView,numberOfRowsInSection section:Int) -> Int { rows.count }
