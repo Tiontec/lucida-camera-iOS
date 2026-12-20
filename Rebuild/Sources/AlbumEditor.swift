@@ -80,7 +80,7 @@ final class AlbumEditor: UIViewController {
         if action == .erase || action == .mosaic {
             canvas.isUserInteractionEnabled = true
             let paint = UILongPressGestureRecognizer(target:self, action:#selector(draw(_:)))
-            paint.maximumNumberOfTouches = 1
+            paint.numberOfTouchesRequired = 1
             let split = UIPanGestureRecognizer(target:self,action:#selector(splitComparison(_:)))
             split.minimumNumberOfTouches = 2
             canvas.addGestureRecognizer(split)
