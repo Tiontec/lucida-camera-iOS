@@ -13,3 +13,5 @@ swiftc -swift-version 5 Rebuild/Sources/ZoomMotion.swift Tests/ZoomMotionTests.s
 "$tmpdir/zoom"
 swiftc -swift-version 5 Rebuild/Sources/AlbumNavigation.swift Tests/AlbumNavigationTests.swift -o "$tmpdir/album"
 "$tmpdir/album"
+swiftc -swift-version 5 Rebuild/Sources/NightBalance.swift Tests/NightBalanceTests.swift -o "$tmpdir/night"
+"$tmpdir/night"

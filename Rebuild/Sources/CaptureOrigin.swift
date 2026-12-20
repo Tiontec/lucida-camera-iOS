@@ -154,7 +154,7 @@ final class CaptureOrigin: NSObject, AVCapturePhotoFileDataRepresentationCustomi
         let stem = (name as NSString).deletingPathExtension
         let prefix = "Lucida_Capture_"
         if stem.hasPrefix(prefix), UUID(uuidString: String(stem.dropFirst(prefix.count))) != nil { return true }
-        if stem.range(of: #"^澄影双摄_[0-9]{8}_[0-9]{6}_[0-9]{3}$"#, options:.regularExpression) != nil { return true }
+        if stem.hasPrefix("澄影双摄_"),stem.range(of: #"^澄影双摄_[0-9]{8}_[0-9]{6}_[0-9]{3}$"#, options:.regularExpression) != nil { return true }
         if stem.hasPrefix("pro-"), UUID(uuidString:String(stem.dropFirst(4))) != nil { return registered }
         // 老版的导入和普通编辑也会登记 UUID 文件，不能把它们当作拍摄证据。
         return registered && UUID(uuidString:stem) == nil && !stem.hasPrefix("IMG_")
@@ -192,6 +192,16 @@ final class OriginReader {
         let q = OperationQueue(); q.maxConcurrentOperationCount = 2; q.qualityOfService = .utility; return q
     }()
     private var cache = [String:Bool]()
+    private static let names = NSCache<NSString,NSNumber>()
+    static func matches(_ asset:PHAsset, known:Bool) -> Bool {
+        let key = (asset.localIdentifier + (known ? "#1" : "#0")) as NSString
+        if let hit = names.object(forKey:key) { return hit.boolValue }
+        let resources = PHAssetResource.assetResources(for:asset)
+        let hit = resources.contains { CaptureOrigin.namedCapture($0.originalFilename,registered:known) }
+        if !resources.isEmpty { names.setObject(NSNumber(value:hit),forKey:key) }
+        return hit
+    }
+    var confirmed:Set<String> { Set(cache.compactMap { $0.value ? $0.key : nil }) }
     func check(_ asset: PHAsset, registered: Bool, completion: @escaping (Bool) -> Void) {
         let key = asset.localIdentifier
         if let value = cache[key] { completion(value); return }

@@ -109,7 +109,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
             do {
                 let file = try result.get()
                 CaptureQueue.shared.save(file) { ok,msg,id in
-                    DualLibrary.add(id); try? FileManager.default.removeItem(at:file)
+                    DualLibrary.record(id); try? FileManager.default.removeItem(at:file)
                     if !ok { self.panoAlert("保存失败",msg ?? "") }
                 }
             } catch { self.panoAlert("合成失败",error.localizedDescription) }
@@ -1228,7 +1228,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 if let batch = self.brackets[key],batch.count == 3 { self.lab.fuse(batch,focus:false) }
             }
             CaptureQueue.shared.save(tmp) { ok, msg, id in
-                if ok { DualLibrary.add(id) } else { self.panoAlert("保存失败", msg ?? "无法保存照片") }
+                if ok { DualLibrary.record(id) } else { self.panoAlert("保存失败", msg ?? "无法保存照片") }
                 try? FileManager.default.removeItem(at: tmp)
             }
         }
@@ -1301,7 +1301,7 @@ final class ProModeViewController: UIViewController, AVCapturePhotoCaptureDelega
                 return
             }
             PhotoSaver.saveWithID(file: u, isVideo: true, capture: true,fix:CapturePreferences.shared.fix) { ok, msg, id in
-                if ok { DualLibrary.add(id) } else { self.panoAlert("保存失败", msg ?? "无法保存视频") }
+                if ok { DualLibrary.record(id) } else { self.panoAlert("保存失败", msg ?? "无法保存视频") }
                 try? FileManager.default.removeItem(at: u)
             }
             self.endProRecording()

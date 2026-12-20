@@ -226,7 +226,7 @@ final class GlassModeSlider: UIControl {
     private var labels: [UILabel] = []
     private let itemW: CGFloat
     private var dragging = false
-    private var dragStartCenterX: CGFloat = 0
+    private var hovered = -1
     private let haptic = UISelectionFeedbackGenerator()
 
     init(items: [String], selected: Int = 0, itemWidth: CGFloat = 66) {
@@ -294,22 +294,28 @@ final class GlassModeSlider: UIControl {
         case .began:
             dragging = true
             thumb.layer.removeAllAnimations()
-            dragStartCenterX = thumb.center.x
+            hovered = selectedIndex
             haptic.prepare()
             UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0, options: [.allowUserInteraction]) {
                 self.thumb.transform = CGAffineTransform(scaleX: 1.14, y: 1.08)      // 拖动时微微拉长，像一滴玻璃
             }
         case .changed:
-            let cx = max(minX, min(maxX, dragStartCenterX + g.translation(in: self).x))
+            let cx = max(minX, min(maxX, g.location(in:self).x))
             thumb.center = CGPoint(x: cx, y: bounds.height / 2)
             let near = max(0, min(labels.count - 1, Int(cx / itemW)))
+            if hovered != near { haptic.selectionChanged(); hovered = near }
+            for (i,label) in labels.enumerated() {
+                let distance = min(1,abs(cx-label.center.x)/itemW)
+                label.transform = CGAffineTransform(scaleX:1.07-0.09*distance,y:1.07-0.09*distance)
+            }
             restyleLabels(nearest: near)                                              // 拖到哪一项上，哪一项的字就先变成强调色
         case .ended, .cancelled, .failed:
             dragging = false
-            let projected = thumb.center.x + g.velocity(in: self).x * 0.12            // 甩动：按速度往前多算一点
-            let target = max(0, min(labels.count - 1, Int(max(minX, min(maxX, projected)) / itemW)))
+            let x = max(minX,min(maxX,g.location(in:self).x))
+            let target = g.state == .ended ? Int(x/itemW) : selectedIndex
             commit(target)
-            UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.3, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.32, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.3, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.labels.forEach { $0.transform = .identity }
                 self.thumb.transform = .identity
                 self.thumb.frame = self.restFrame(self.selectedIndex)
             }

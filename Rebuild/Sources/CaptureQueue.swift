@@ -124,7 +124,7 @@ final class CaptureQueue {
             var left = records.count, failures = 0
             for (dir,info) in records {
                 self.enqueue(dir,info,info.media(dir),info.duration == nil ? nil : info.paired(dir)) { ok,_,id in
-                    OriginalVault.bind(info.original,id); DualLibrary.add(id)
+                    OriginalVault.bind(info.original,id); DualLibrary.record(id)
                     left -= 1; if !ok { failures += 1 }
                     if left == 0 { vc.panoAlert("恢复结束","已保存 \(records.count-failures) 项，失败 \(failures) 项。") }
                 }

@@ -60,7 +60,7 @@ extension SettingsPageViewController {
         if logObserver == nil {
             logObserver = NotificationCenter.default.addObserver(forName: AppLog.didChange, object: nil, queue: .main) { [weak self] _ in
                 guard let self = self, case .page(let d) = self.kind, d == "log" else { return }
-                self.rebuild()
+                self.scheduleLogRefresh()
             }
         }
         let all = AppLog.entries(.all)                                  // 旧 → 新
@@ -70,6 +70,7 @@ extension SettingsPageViewController {
         let infos = all.count - errs - warns
         let shownAll = all.reversed().filter { logMatches($0, terms) }   // 新 → 旧（全部匹配的）
         let shown = Array(shownAll.prefix(200))
+        logMore = nil
 
         // 1 记录开关
         let sw = GlassSwitch(on: AppLog.enabled)
@@ -83,6 +84,7 @@ extension SettingsPageViewController {
 
         // 2 搜索：输入框 + 搜索 + 清除
         let field = UITextField()
+        logField = field
         field.text = logQuery
         field.placeholder = "搜索：时间、标签、内容、错误…（多个词用空格）"
         field.font = .systemFont(ofSize: 15)
@@ -184,14 +186,34 @@ extension SettingsPageViewController {
                 let day = SettingsPageViewController.logDayDF.string(from: Date(timeIntervalSince1970: e.time))
                 if let last = days.last, last.0 == day { days[days.count - 1].1.append(e) } else { days.append((day, [e])) }
             }
-            for (day, list) in days {
-                m3Add(SettingsText.subhead("\(day) · \(list.count) 条"), after: 6)
-                let card = m3Card()
-                for e in list { card.addRow(logRow(e, terms: terms)) }
-                m3Add(card, after: 14)
+            // Append only as the viewport approaches the end. Preserve day headings,
+            // the existing glass cards and the complete copy/export result.
+            var dayIndex = 0, rowIndex = 0
+            var at = stack.arrangedSubviews.count
+            var card:SettingsCard?
+            logMore = { [weak self] in
+                guard let self = self else { return }
+                for _ in 0..<18 {
+                    guard dayIndex < days.count else { break }
+                    let (day,list) = days[dayIndex]
+                    if rowIndex == 0 {
+                        let label = SettingsText.subhead("\(day) · \(list.count) 条")
+                        self.stack.insertArrangedSubview(label,at:at); at += 1
+                        self.stack.setCustomSpacing(6,after:label)
+                        let next = self.m3Card()
+                        self.stack.insertArrangedSubview(next,at:at); at += 1
+                        self.stack.setCustomSpacing(14,after:next)
+                        card = next
+                    }
+                    card?.addRow(self.logRow(list[rowIndex],terms:terms))
+                    rowIndex += 1
+                    if rowIndex == list.count { dayIndex += 1; rowIndex = 0 }
+                }
+                if dayIndex >= days.count { self.logMore = nil }
             }
+            logMore?()
             if shownAll.count > shown.count {
-                m3Add(SettingsText.note("共 \(shownAll.count) 条匹配，这里只显示最近 \(shown.count) 条；导出可以看全部。"), after: 14)
+                m3Add(SettingsText.note("共 \(shownAll.count) 条匹配，这里只显示最近 \(shown.count) 条；导出可以看全部。"),after:14)
             }
         }
 
@@ -270,10 +292,11 @@ extension SettingsPageViewController {
             row.subL.attributedText = highlight(shownMsg, terms)
         }
         row.accessibilityValue = e.msg                       // 长按复制时取完整内容
-        row.onTap = { [weak self] in
-            guard let self = self else { return }
+        row.onTap = { [weak self, weak row] in
+            guard let self = self, let row = row else { return }
             if self.expandedLogKeys.contains(key) { self.expandedLogKeys.remove(key) } else { self.expandedLogKeys.insert(key) }
-            self.rebuild()
+            let text = self.expandedLogKeys.contains(key) ? e.msg : SettingsPageViewController.collapse(e.msg)
+            if terms.isEmpty { row.subL.text = text } else { row.subL.attributedText = self.highlight(text,terms) }
         }
         row.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(logLongPress(_:))))
         return row

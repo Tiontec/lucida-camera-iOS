@@ -14,6 +14,26 @@ enum DualLibrary {
         set { UserDefaults.standard.set(newValue, forKey: key) }
     }
 
+    private static let captureKey = "lucida.verified.captureIDs"
+    static var captures:Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey:captureKey) ?? [])
+    }
+
+    // Only the capture pipeline calls this. Album imports, edits and shares use other paths.
+    static func record(_ id:String?) {
+        guard let id = id,!id.isEmpty else { return }
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { record(id) }
+            return
+        }
+        var data = UserDefaults.standard.stringArray(forKey:captureKey) ?? []
+        if !data.contains(id) {
+            data.append(id)
+            UserDefaults.standard.set(data,forKey:captureKey)
+        }
+        add(id)
+    }
+
     static func add(_ id: String?) {
         guard let id = id, !id.isEmpty else { return }
         var a = ids
@@ -26,6 +46,7 @@ enum DualLibrary {
     static func remove(_ gone: [String]) {
         guard !gone.isEmpty else { return }
         let s = Set(gone)
+        UserDefaults.standard.set(Array(captures.subtracting(s)),forKey:captureKey)
         ids = ids.filter { !s.contains($0) }
     }
 

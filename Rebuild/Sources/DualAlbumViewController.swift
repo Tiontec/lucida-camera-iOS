@@ -42,6 +42,64 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     var portfolio:Set<String>?
     private var knownIDs = Set<String>()
     private let originReader = OriginReader()
+    private var sourceScan:Task<Void,Never>?
+    private var sourceToken = UUID()
+    private var verified = Set<String>()
+
+    private func showCameraSources() {
+        sourceScan?.cancel()
+        sourceToken = UUID()
+        let token = sourceToken
+        let pool = allEntries, registered = knownIDs
+        verified.formUnion(DualLibrary.captures)
+        verified.formUnion(originReader.confirmed)
+        let initial = verified
+        setFilter("由澄影拍摄") { $0.ph == nil || initial.contains($0.id) }
+        guard libraryMode,!pool.isEmpty else { return }
+        if entries.isEmpty { emptyLabel.text = "正在识别本机作品…" }
+        dateTitle.text = "正在核对旧照片…"
+        sourceScan = Task.detached(priority:.utility) { [weak self] in
+            var matches = initial
+            // Process registered items first instead of waiting for the whole library.
+            for prior in [true,false] {
+                var count = 0, changed = false
+                for entry in pool {
+                    if Task.isCancelled { return }
+                    guard let asset = entry.ph,registered.contains(entry.id) == prior,!matches.contains(entry.id) else { continue }
+                    let found = autoreleasepool { OriginReader.matches(asset,known:prior) }
+                    if found { matches.insert(entry.id); changed = true }
+                    count += 1
+                    if changed && (count == 1 || count % 500 == 0) {
+                        await self?.receiveSources(matches,token:token,done:false)
+                        changed = false
+                    }
+                }
+                await self?.receiveSources(matches,token:token,done:!prior)
+            }
+        }
+    }
+
+    @MainActor private func receiveSources(_ matches:Set<String>,token:UUID,done:Bool) {
+        guard sourceToken == token, filterName == "由澄影拍摄" else { return }
+        let changed = !matches.isSubset(of:verified)
+        verified.formUnion(matches)
+        if changed {
+            let ids = verified
+            let previous = period
+            let follow = entries.isEmpty || (oldestFirst && cv.contentOffset.y+cv.bounds.height >= cv.contentSize.height-4)
+            filtering = { $0.ph == nil || ids.contains($0.id) }
+            rebuildGrid()
+            if follow && previous == 2 { locateLatest() }
+            if previous != 2 { showPeriod(previous,animated:false) }
+        }
+        if done {
+            sourceScan = nil
+            lastDateKey = ""; updateDate()
+            if entries.isEmpty { emptyLabel.text = "未找到可确认来源的作品，请检查照片访问权限" }
+        } else if libraryTab == 0 {
+            dateTitle.text = "已识别 \(entries.count) 项 · 正在核对旧照片…"
+        }
+    }
     private var entries: [DualEntry] = []               // 新 → 旧
     private var libraryMode = false
     private var cv: UICollectionView!
@@ -58,12 +116,50 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             }
         }
     }
-    @objc private func scrubAlbum(_ pan:UIPanGestureRecognizer) {
-        guard let strip = pan.view, strip.bounds.width > 0, pan.state == .changed || pan.state == .ended else { return }
-        let index = max(0,min(2,Int(pan.location(in:strip).x * 3 / strip.bounds.width)))
-        if strip === periods {
-            if index != requestedPeriod { showPeriod(index) }
-        } else if index != libraryTab { switchLibrary(index) }
+    private let dragGlass = DualBackdrop()
+    private let dockFeedback = UISelectionFeedbackGenerator()
+    private var dockHover = -1
+
+    @objc private func scrubAlbum(_ touch:UILongPressGestureRecognizer) {
+        guard let strip = touch.view as? UIStackView,strip.bounds.width > 0 else { return }
+        let buttons = strip.arrangedSubviews
+        let point = touch.location(in:strip)
+        guard let first = buttons.first, let last = buttons.last,
+              let next = buttons.indices.min(by:{ abs(buttons[$0].center.x-point.x) < abs(buttons[$1].center.x-point.x) }) else { return }
+        switch touch.state {
+        case .began,.changed:
+            if touch.state == .began {
+                dragGlass.isUserInteractionEnabled = false
+                dragGlass.capsule = true
+                dragGlass.apply(glass:cameraGlassEnabled,flat:UIColor.white.withAlphaComponent(0.24),interactive:true)
+                strip.insertSubview(dragGlass,belowSubview:first)
+                dragGlass.frame = buttons[next].frame
+                dockHover = next
+                dockFeedback.prepare()
+            }
+            dragGlass.center.x = min(last.center.x,max(first.center.x,point.x))
+            if dockHover != next { dockHover = next; dockFeedback.selectionChanged() }
+            for (index,button) in buttons.enumerated() {
+                button.backgroundColor = .clear
+                button.tintColor = index == next ? dualYellow:.white
+            }
+        case .ended,.cancelled,.failed:
+            let commit = touch.state == .ended && strip.bounds.insetBy(dx:-36,dy:-44).contains(point)
+            let current = strip === periods ? requestedPeriod : libraryTab
+            let target = commit ? next : current
+            dragGlass.removeFromSuperview()
+            for (index,button) in buttons.enumerated() {
+                button.tintColor = strip === periods || index != target ? .white : dualYellow
+                button.backgroundColor = index == target ? UIColor.white.withAlphaComponent(strip === periods ? 0.22:0.12) : .clear
+            }
+            if commit {
+                if strip === periods { showPeriod(next) }
+                else if next != libraryTab { switchLibrary(next) }
+                else if next == 0 { (buttons[0] as? UIButton)?.sendActions(for:.primaryActionTriggered) }
+            }
+            dockHover = -1
+        default: break
+        }
     }
     private var catalogs = [Int:UIViewController]()
     private var catalogIndex:AlbumIndex?
@@ -117,7 +213,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     private let mgr = PHCachingImageManager()
     private let fileCache = NSCache<NSString, UIImage>()
 
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit { sourceScan?.cancel(); NotificationCenter.default.removeObserver(self) }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -230,13 +326,15 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         }
         catalogs.removeAll()
         knownIDs = Set(DualLibrary.ids)
+        verified.formUnion(DualLibrary.captures)
         libraryMode = PhotoSaver.canRead
         let shared = AlbumCache.shared.index
         var pool = libraryMode ? (shared?.entries ?? []) : items.reversed().map(DualEntry.file)
         if let ids = portfolio { pool = pool.filter { ids.contains($0.id) } }
         catalogIndex = portfolio == nil && libraryMode ? shared : AlbumIndex(pool)
         allEntries = pool
-        rebuildGrid()
+        if filterName == "由澄影拍摄" && libraryTab == 0 { showCameraSources() }
+        else { rebuildGrid() }
         if followNewest { locateLatest() }
         else if let (id,offset) = anchor, let index = entries.firstIndex(where:{ $0.id == id }) {
             cv.layoutIfNeeded()
@@ -344,7 +442,10 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         }
         requestedPeriod = period
         for strip in [libraryDock,periods] {
-            strip.addGestureRecognizer(UIPanGestureRecognizer(target:self,action:#selector(scrubAlbum(_:))))
+            let touch = UILongPressGestureRecognizer(target:self,action:#selector(scrubAlbum(_:)))
+            touch.minimumPressDuration = 0
+            touch.allowableMovement = .greatestFiniteMagnitude
+            strip.addGestureRecognizer(touch)
         }
         periods.cameraSurface(16)
         view.addSubview(periods)
@@ -453,6 +554,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             guard entries.indices.contains(path.item), let asset = entries[path.item].ph,
                   let cell = cv.cellForItem(at:path) as? AlbumCell else { continue }
             let id = asset.localIdentifier
+            if verified.contains(id) { cell.set(mine:true); continue }
             originReader.check(asset,registered:knownIDs.contains(id)) { [weak cell] mine in
                 if cell?.entryID == id { cell?.set(mine:mine) }
             }
@@ -530,6 +632,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     private var filtering:((DualEntry)->Bool)?
     private var filterName = ""
     private func setFilter(_ name:String,_ test:((DualEntry)->Bool)?) {
+        if name != "由澄影拍摄" { sourceToken = UUID(); sourceScan?.cancel(); sourceScan = nil }
         if libraryTab != 0 { returnTab = libraryTab; switchLibrary(0) }
         if test == nil { returnTab = 0 }
         filtering = test; filterName = name; picked.removeAll(); rebuildGrid()
@@ -717,22 +820,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         })
         menu.addAction(UIAlertAction(title:"全部照片",style:.default) { _ in self.setFilter("",nil) })
         menu.addAction(UIAlertAction(title:"由澄影拍摄",style:.default) { _ in
-            let pool = self.allEntries, registered = self.knownIDs
-            let revision = self.dateRevision
-            self.titleLabel.text = "识别拍摄来源…"
-            Task {
-                let ids = await Task.detached(priority:.userInitiated) {
-                    Set(pool.compactMap { item -> String? in
-                        guard let asset = item.ph else { return item.id }
-                        let known = registered.contains(asset.localIdentifier)
-                        return PHAssetResource.assetResources(for:asset).contains {
-                            CaptureOrigin.namedCapture($0.originalFilename,registered:known)
-                        } ? item.id : nil
-                    })
-                }.value
-                guard self.dateRevision == revision, self.libraryTab == 0 else { return }
-                self.setFilter("由澄影拍摄") { ids.contains($0.id) }
-            }
+            self.showCameraSources()
         })
         menu.addAction(UIAlertAction(title:"日期、地图、相簿与查重…",style:.default) { _ in self.smartLibrary() })
         for (name,n) in [("今天",1),("近 7 天",7),("近 30 天",30)] {
@@ -940,7 +1028,8 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         cell.set(mine: false)
         if case .asset(let a0) = e {
             let key = a0.localIdentifier
-            if cols >= 10 || cv.isDecelerating || cv.isDragging {
+            if verified.contains(key) { cell.set(mine:true) }
+            else if cols >= 10 || cv.isDecelerating || cv.isDragging {
                 cell.set(mine:knownIDs.contains(key))
             } else {
                 originReader.check(a0, registered: knownIDs.contains(key)) { [weak cell] mine in

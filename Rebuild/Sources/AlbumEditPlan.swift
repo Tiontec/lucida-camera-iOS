@@ -160,43 +160,78 @@ struct AlbumEditPlan {
         let inset: CGFloat = style == 0 ? e.width*0.035 : 0
         let light = style == 1 || style == 3
         let available = e.width-2*inset
-        let compact = style == 0 && caption.isEmpty && date.isEmpty && position.isEmpty
+        let details = [(self["参数"] > 0 ? caption : ""), (self["日期"] > 0 ? date : ""), (self["位置"] > 0 ? position : "")].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        let compact = style == 0 && details.isEmpty
         let rect = CGRect(x:inset,y:inset,width:compact ? min(available,h*5.5) : available,height:h)
         let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1
-        let icon = ["","◉  ","●  ","◆  "][Int(self["标识"])]
-        let title = icon + (text.isEmpty ? "澄影  /  LUCIDA" : text)
-        let details = [(self["参数"] > 0 ? caption : ""), (self["日期"] > 0 ? date : ""), (self["位置"] > 0 ? position : "")].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        let brand = min(5,max(0,Int(self["标识"])))
+        let icon = ["","◉  ","●  ","◆  ","  ",""][brand]
+        let standard = brand == 4 ? "Apple" : (brand == 5 ? "LEICA" : "澄影  /  LUCIDA")
+        let title = icon + (text.isEmpty ? standard : text)
         let layer = UIGraphicsImageRenderer(size:rect.size,format:fmt).image { _ in
             let path = UIBezierPath(roundedRect:CGRect(origin:.zero,size:rect.size),cornerRadius:style == 0 ? h*0.5 : 0)
             let opacity = style == 0 ? CGFloat(self["透明度"]/100) : 1
-            UIColor(white: light ? 1 : 0.04, alpha:opacity).setFill(); path.fill()
-            if style == 0 {
-                UIColor.white.withAlphaComponent(0.58).setStroke()
-                path.lineWidth = max(1,h*0.026); path.stroke()
+            UIColor(white:light ? 1:0.04,alpha:opacity).setFill(); path.fill()
+            if style == 0,let ctx = UIGraphicsGetCurrentContext() {
+                ctx.saveGState()
+                path.addClip()
+                let colors = [UIColor(white:1,alpha:0.54).cgColor,UIColor(white:1,alpha:0.06).cgColor,
+                              UIColor(white:0,alpha:0.11).cgColor,UIColor(white:1,alpha:0.32).cgColor]
+                if let gradient = CGGradient(colorsSpace:nil,colors:colors as CFArray,locations:[0,0.17,0.86,1]) {
+                    ctx.drawLinearGradient(gradient,start:.zero,end:CGPoint(x:0,y:h),options:[])
+                }
+                UIColor.white.withAlphaComponent(0.70).setStroke()
+                path.lineWidth = max(1,h*0.028); path.stroke()
+                ctx.restoreGState()
             }
             let font = min(h*(compact ? 0.4 : 0.28),rect.width/12)
             let ink = light ? UIColor.black : .white
             let para = NSMutableParagraphStyle()
             para.lineBreakMode = .byTruncatingTail; para.alignment = style == 3 || compact ? .center : .left
             let x = style == 0 ? min(h*0.48,rect.width*0.12) : rect.width*0.05
-            (title as NSString).draw(in: CGRect(x:x,y:h*(compact ? 0.24 : 0.16),width:rect.width-2*x,height:h*0.55),withAttributes:[.font:UIFont.boldSystemFont(ofSize:font),.foregroundColor:ink,.paragraphStyle:para])
-            (details as NSString).draw(in:CGRect(x:x,y:h*0.58,width:rect.width-2*x,height:h*0.34),withAttributes:[.font:UIFont.systemFont(ofSize:font*0.63),.foregroundColor:ink.withAlphaComponent(0.82),.paragraphStyle:para])
+            var left = x
+            if brand == 5 {
+                let diameter = min(h*0.69,rect.width*0.18)
+                let badge = CGRect(x:x,y:(h-diameter)/2,width:diameter,height:diameter)
+                UIColor(red:0.87,green:0.03,blue:0.09,alpha:1).setFill()
+                UIBezierPath(ovalIn:badge).fill()
+                let face = UIFont(name:"SnellRoundhand-Bold",size:diameter*0.34) ?? UIFont.italicSystemFont(ofSize:diameter*0.30)
+                let attrs:[NSAttributedString.Key:Any] = [.font:face,.foregroundColor:UIColor.white]
+                let word = "Leica" as NSString
+                let size = word.size(withAttributes:attrs)
+                word.draw(at:CGPoint(x:badge.midX-size.width/2,y:badge.midY-size.height/2),withAttributes:attrs)
+                left += diameter+h*0.19
+            }
+            let area = max(1,rect.width-x-left)
+            let shadow = NSShadow()
+            shadow.shadowColor = UIColor.black.withAlphaComponent(light ? 0:0.6)
+            shadow.shadowBlurRadius = h*0.05
+            (title as NSString).draw(in:CGRect(x:left,y:h*(compact ? 0.24:0.16),width:area,height:h*0.55),
+                withAttributes:[.font:UIFont.boldSystemFont(ofSize:font),.foregroundColor:ink,.paragraphStyle:para,.shadow:shadow])
+            (details as NSString).draw(in:CGRect(x:left,y:h*0.58,width:area,height:h*0.34),
+                withAttributes:[.font:UIFont.systemFont(ofSize:font*0.63),.foregroundColor:ink.withAlphaComponent(0.92),.paragraphStyle:para,.shadow:shadow])
         }
         guard let cg = layer.cgImage else { return img }
         let mark = CIImage(cgImage:cg).transformed(by:CGAffineTransform(translationX:inset,y:inset))
         if style == 0 {
-            let blur = img.clampedToExtent().applyingGaussianBlur(sigma: self["折射"]/100 * Double(h)*0.3).cropped(to:rect)
+            let strength = CGFloat(max(0,min(1,self["折射"]/100)))
             let mask = CIFilter(name:"CIRoundedRectangleGenerator",parameters:[
                 "inputExtent":CIVector(cgRect:rect),"inputRadius":h/2,"inputColor":CIColor.white
             ])?.outputImage ?? mark
-            let glass = blur.applyingFilter("CIBlendWithAlphaMask",parameters:[
+            let field = mask.applyingGaussianBlur(sigma:Double(h*0.085)).cropped(to:rect.insetBy(dx:-h,dy:-h))
+            let base = img.clampedToExtent().applyingGaussianBlur(sigma:Double(h*0.045*strength))
+            let refracted = CIFilter(name:"CIGlassDistortion",parameters:[
+                kCIInputImageKey:base,"inputTexture":field,kCIInputCenterKey:CIVector(x:rect.midX,y:rect.midY),
+                kCIInputScaleKey:strength*h*0.24
+            ])?.outputImage ?? base
+            let glass = refracted.cropped(to:rect).applyingFilter("CIBlendWithAlphaMask",parameters:[
                 kCIInputBackgroundImageKey:img,kCIInputMaskImageKey:mask])
             return mark.composited(over:glass).cropped(to:e)
         }
         if style >= 4 {
             let size = min(e.width/16,e.height/9) * CGFloat(self["大小"]/100)
             let bar = min(e.height*0.16,size*1.5)
-            let line = style == 4 ? (self.date.isEmpty ? title : self.date) : title
+            let line = style == 4 ? (self.date.isEmpty ? title : self.date) : (brand == 5 ? "🔴  " + title : title)
             let label = UIGraphicsImageRenderer(size:CGSize(width:e.width,height:bar),format:fmt).image { _ in
                 let r = CGRect(x:0,y:0,width:e.width,height:bar)
                 let p = NSMutableParagraphStyle()

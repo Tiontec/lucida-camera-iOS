@@ -8,7 +8,14 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.7.3", date: "2026-12-20", group: "new", items: [
+        UpdateEntry(version: "6.7.4", date: "2026-12-21", group: "new", items: [
+            UpdateItem(title: "", body: "夜景合成后按画面亮度和高光比例调整阴影及曝光，减少亮部泛白，保留日间合成与调色方案。"),
+            UpdateItem(title: "", body: "相册标题选择「由澄影拍摄」先显示可确认的作品，再分批补齐旧照片。切换筛选可取消旧任务。被改名、清除元数据或未授权的作品可能无法识别。"),
+            UpdateItem(title: "", body: "图库、精选集、搜索和年月选择按住可拖动玻璃滑块，松开后切换。相机模式滑动增加跟手反馈。"),
+            UpdateItem(title: "", body: "故障报错日志保持原有玻璃样式，分批加载，点开单条只更新该行。发热通知、状态和提示框切回主线程，防止后台更新布局。"),
+            UpdateItem(title: "", body: "相册编辑中的液态玻璃药丸增加边缘折射和高光，加入 Apple、Leica 风格标识。原拍摄水印开关移至「编辑 → 水印 → 更多」，保留原设置。"),
+        ]),
+        UpdateEntry(version: "6.7.3", date: "2026-12-20", group: "old", items: [
             UpdateItem(title: "", body: "相册底栏支持拖动切换。年、月、全部直接在原位过渡，图库来源箭头使用玻璃按钮。精选集后台刷新时保留上次分类，权限变化时清除缓存。"),
             UpdateItem(title: "", body: "个人方案增大行距，点「重置引导」可重新设置或跳过，不删除方案。"),
             UpdateItem(title: "", body: "常规实况直接保存为系统实况照片，移除单摄和双摄重复的保存方式设置。保留创作输出和失败时的静态照片保护。"),

@@ -295,7 +295,7 @@ final class AlbumEditor: UIViewController {
         case .watermark:
             choices("版式",["液态玻璃药丸","白边参数条","黑边参数条","拍立得","胶片日期","极简角标","居中大标题","电影宽银幕","悬浮卡片","手写签名"])
             row([button("自定义文字") { $0.customTitle() },toggle("日期"),toggle("参数"),toggle("位置"),toggle("关闭")])
-            choices("标识",["无标识","◉  镜头","●  圆点","◆  菱形"])
+            choices("标识",["无标识","◉  镜头","●  圆点","◆  菱形"," Apple","Leica"])
             if plan["版式"] != 0 { setting = "大小" }
             sliders(plan["版式"] == 0 ? ["大小","透明度","折射"] : ["大小"])
         default: break
@@ -340,6 +340,15 @@ final class AlbumEditor: UIViewController {
     }
     private func editOptions() {
         let box = UIAlertController(title:"编辑工具",message:"长按查看原片，横向拖动可分屏对比。画笔工具请使用按住对比。",preferredStyle:.actionSheet)
+        if action == .watermark {
+            let prefs = UserDefaults.standard
+            for (key,title) in [("captureMark","拍摄时自动加澄影水印"),("plainMark","拍摄时使用简洁文字"),("darkMark","加深拍摄药丸底色")] {
+                let enabled = prefs.bool(forKey:key)
+                box.addAction(UIAlertAction(title:(enabled ? "关闭" : "开启") + title,style:.default) { _ in
+                    prefs.set(!enabled,forKey:key)
+                })
+            }
+        }
         if media.entry.ph?.hasAdjustments == true, media.entry.ph?.canPerform(.content) == true {
             box.addAction(UIAlertAction(title:"还原系统原件",style:.destructive) { [weak self] _ in
                 guard let self = self else { return }

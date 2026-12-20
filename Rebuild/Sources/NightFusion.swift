@@ -71,9 +71,16 @@ final class NightFusion {
             }
             return raw
         }
-        let result = raw.applyingFilter("CINoiseReduction", parameters: ["inputNoiseLevel": 0.035, "inputSharpness": 0.42])
-            .applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.72, "inputHighlightAmount": 0.8])
-            .applyingFilter("CIExposureAdjust", parameters: ["inputEV": 0.45])
+        // Measure the merged image once. Bright lamps and already exposed interiors
+        // need less lift than a dark street, even when both were shot at high ISO.
+        let rect = raw.extent
+        let tile = raw.transformed(by:CGAffineTransform(scaleX:32/rect.width,y:32/rect.height))
+        var samples = [UInt8](repeating:0,count:32*32*4)
+        context.render(tile,toBitmap:&samples,rowBytes:128,bounds:tile.extent,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB))
+        let balance = NightBalance(rgba:samples)
+        let result = raw.applyingFilter("CINoiseReduction",parameters:["inputNoiseLevel":0.015+balance.dark*0.022,"inputSharpness":0.38])
+            .applyingFilter("CIHighlightShadowAdjust",parameters:["inputShadowAmount":balance.shadow,"inputHighlightAmount":balance.highlight])
+            .applyingFilter("CIExposureAdjust",parameters:["inputEV":balance.ev])
         return result.cropped(to: raw.extent)
     }
 }

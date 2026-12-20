@@ -1523,7 +1523,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         var pending = t.output == 2 ? 2:1, failures = 0
         func saveOne(_ file:URL,_ isVideo:Bool) {
             CaptureQueue.shared.save(file,movie:isVideo) { ok,_,id in
-                DualLibrary.add(id)
+                DualLibrary.record(id)
                 if !isVideo || t.output == 3 { OriginalVault.bind(t.photo,id) }
                 if !ok { failures += 1 }
                 self.items.append(Item(kind:isVideo ? "video":"photo",url:file,saved:ok))
@@ -1627,11 +1627,19 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         UserDefaults.standard.set([Double((x-stageFrame.minX)/stageFrame.width),Double((y-stageFrame.minY)/stageFrame.height)],forKey:"position.\(b.tag)")
     }
     @objc private func thermal() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.thermal() }
+            return
+        }
         if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
             say("设备发热 · 已限制连拍并发，可点「方案」调整满帧策略",4)
         }
     }
     @objc private func statusChanged() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.statusChanged() }
+            return
+        }
         let waiting = CaptureQueue.shared.waiting
         quick.setTitle(saving+waiting > 0 ? "处理 \(max(0,saving-waiting)) · 排队 \(waiting)" : "‹  方案  ›",for:.normal)
         let o = UIDevice.current.orientation
@@ -1924,7 +1932,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self = self else { return }
             self.saving -= 1
             self.items.append(Item(kind: "photo", url: t.photo, saved: ok))
-            DualLibrary.add(id)
+            DualLibrary.record(id)
             self.updateThumb(t.photo)
             t.phase = ok ? 2 : 3; if !ok { t.note = msg ?? "" }
             self.liveTaskEnded(t, msg: ok ? "实况 · "+MediaAudit.report(AVURLAsset(url:mov)) : "实况没存进系统相册：\(msg ?? "")")
@@ -2070,7 +2078,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self = self else { return }
             self.saving -= 1
             self.items.append(Item(kind: isVideo ? "video" : "photo", url: url, saved: ok))
-            DualLibrary.add(id)
+            DualLibrary.record(id)
             self.updateThumb(url)
             self.say(ok ? (isVideo ? MediaAudit.report(AVURLAsset(url:url)) : "照片已存入系统相册") : "没存进系统相册：\(msg ?? "")（仍会导入澄影相册）")
         }
@@ -2102,6 +2110,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     /// 提示一律出现在取景框左上角
     private func say(_ t: String, _ sec: Double = 2.2) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.say(t,sec) }
+            return
+        }
         toastBox.show(t)
         let token = Int(Date().timeIntervalSince1970 * 1000); toastBox.tag = token
         DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak self] in
@@ -2122,7 +2134,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
                         self.saving += 1
                         PhotoSaver.saveWithID(file: u, isVideo: true, capture: true,fix:CapturePreferences.shared.fix) { ok, _, id in
                             OriginalVault.bind(u,id)
-                            self.saving -= 1; self.items.append(Item(kind: "video", url: u, saved: ok)); DualLibrary.add(id); self.finish(code: nil, msg: nil)
+                            self.saving -= 1; self.items.append(Item(kind: "video", url: u, saved: ok)); DualLibrary.record(id); self.finish(code: nil, msg: nil)
                         }
                     } else { self.finish(code: nil, msg: nil) }
                 }

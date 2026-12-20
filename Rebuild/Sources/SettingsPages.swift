@@ -46,6 +46,29 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
     private var toastGen = 0
     /// 日志页：日志有新内容时刷新（离开页面时移除）
     var logObserver: NSObjectProtocol?
+    var logRefresh: DispatchWorkItem?
+    var logMore:(()->Void)?
+    private var logDeferred = false
+    private var logAppendQueued = false
+    func scheduleLogRefresh() {
+        guard logRefresh == nil,viewIfLoaded?.window != nil else { return }
+        let pending = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.logRefresh = nil
+            guard self.viewIfLoaded?.window != nil else { return }
+            if self.scroll.isTracking || self.scroll.isDecelerating || self.logEditing {
+                self.scheduleLogRefresh()
+            } else if self.scroll.contentOffset.y <= 0 {
+                self.rebuild()
+            } else {
+                self.logDeferred = true
+            }
+        }
+        logRefresh = pending
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.65,execute:pending)
+    }
+    var logEditing:Bool { viewIfLoaded?.window?.isKeyWindow == true && logField?.isFirstResponder == true }
+    weak var logField:UITextField?
     /// 日志页：筛选（0 全部 / 1 警告及以上 / 2 错误）和已展开的条目
     var logFilter = 0
     /// 日志搜索词（空格分隔，多个词都要命中）与当前选中的标签（nil = 全部标签）
@@ -132,7 +155,20 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
     }
 
 
-    func scrollViewDidScroll(_ s: UIScrollView) { if titleGlass.mode == .refract { refreshTitleGlass() } }
+    func scrollViewDidScroll(_ s: UIScrollView) {
+        if titleGlass.mode == .refract { refreshTitleGlass() }
+        if logDeferred && s.contentOffset.y <= 0 {
+            logDeferred = false
+            scheduleLogRefresh()
+        }
+        guard logMore != nil,!logAppendQueued,s.bounds.maxY + s.bounds.height > s.contentSize.height else { return }
+        logAppendQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.logMore?()
+            self.logAppendQueued = false
+        }
+    }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -230,26 +266,12 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
         matches.isHidden = true; self.matches = matches
         stack.addArrangedSubview(matches); spaceAfterLast(18)
         let card = SettingsCard(glass:st.glass)
-        let prefs = UserDefaults.standard
-        for (key,name,note) in [
-            ("captureGPS","拍摄保留位置","需允许定位，分享原图可能包含坐标"),
-            ("captureMark","拍摄水印","应用于照片与实况封面，保留原始底片"),
-            ("plainMark","简洁文字","关闭时使用液态玻璃药丸"),
-            ("darkMark","加深药丸底色","提高明亮背景上的可读性")
-        ] {
-            if ["plainMark","darkMark"].contains(key) && !prefs.bool(forKey:"captureMark") { continue }
-            if key == "darkMark" && prefs.bool(forKey:"plainMark") { continue }
-            let sw = GlassSwitch(on:prefs.bool(forKey:key))
-            sw.glass = st.glass
-            sw.widthAnchor.constraint(equalToConstant:50).isActive = true
-            sw.heightAnchor.constraint(equalToConstant:28).isActive = true
-            sw.onChange = { [weak self] value in
-                if key == "captureGPS" { CapturePreferences.shared.toggle(value) }
-                else { prefs.set(value,forKey:key) }
-                DispatchQueue.main.async { self?.ctx.refreshAll() }
-            }
-            card.addRow(SettingsRowView(title:name,sub:note,accessory:sw,interactiveAccessory:true))
-        }
+        let location = GlassSwitch(on:CapturePreferences.enabled)
+        location.glass = st.glass
+        location.widthAnchor.constraint(equalToConstant:50).isActive = true
+        location.heightAnchor.constraint(equalToConstant:28).isActive = true
+        location.onChange = { CapturePreferences.shared.toggle($0) }
+        card.addRow(SettingsRowView(title:"拍摄保留位置",sub:"需允许定位，分享原图可能包含坐标",accessory:location,interactiveAccessory:true))
         let plans = SettingsRowView(title:"个人方案",sub:"保存当前设置 · 导入或导出 JSON",accessory:chevron())
         plans.onTap = { [weak self] in
             guard let self = self else { return }
