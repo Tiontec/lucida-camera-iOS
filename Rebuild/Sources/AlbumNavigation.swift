@@ -89,3 +89,36 @@ struct StripPosition {
     }
     func target(_ x:CGFloat) -> CGFloat { CGFloat(index(at:x)) * stride }
 }
+
+/// Both rows settle from the currently displayed position. At the centre this is
+/// a no-op. The end targets also work with reversed button order.
+enum AlbumDockMotion {
+    static func clamped(_ x:CGFloat, first:CGFloat, last:CGFloat) -> CGFloat {
+        min(max(first,last),max(min(first,last),x))
+    }
+    static func duration(from:CGFloat,to:CGFloat,slot:CGFloat,reduced:Bool) -> TimeInterval {
+        let delta = abs(to-from)/max(slot,1)
+        return reduced || delta < 0.008 ? 0 : min(0.265,0.086+Double(delta)*0.105)
+    }
+}
+
+/// A single uniform scale plus a moving aperture. Do not squeeze the grid to
+/// the aspect ratio of the card, even if the tapped cover was partly offscreen.
+struct AlbumCardGeometry {
+    let scale:CGFloat
+    let offset:CGPoint
+    let aperture:CGRect
+    let radius:CGFloat
+
+    init?(card:CGRect,viewport:CGRect) {
+        guard !card.isEmpty,!viewport.isEmpty,card.intersects(viewport),
+              card.width.isFinite,card.height.isFinite,viewport.width.isFinite,viewport.height.isFinite else { return nil }
+        let zoom = max(card.width/viewport.width,card.height/viewport.height)
+        guard zoom > 0,zoom <= 1 else { return nil }
+        scale = zoom
+        offset = CGPoint(x:card.midX-viewport.midX,y:card.midY-viewport.midY)
+        aperture = CGRect(x:(viewport.width-card.width/zoom)/2,y:(viewport.height-card.height/zoom)/2,
+                          width:card.width/zoom,height:card.height/zoom)
+        radius = min(21,card.height/2)/zoom
+    }
+}

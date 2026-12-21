@@ -102,60 +102,62 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
     private var entries: [DualEntry] = []               // 新 → 旧
     private var libraryMode = false
+    private let libraryViewport = UIView()
     private var cv: UICollectionView!
     private var cols = 4
     private let dateTitle = UILabel()
     private let libraryDock = UIStackView()
     private let periods = UIStackView()
     private let sourceArrow = UIButton(type:.system)
+    private let tabLens = AlbumDockLens()
+    private let periodLens = AlbumDockLens()
     private var requestedPeriod = 2 {
         didSet {
             for (i,button) in periods.arrangedSubviews.enumerated() {
-                button.backgroundColor = i == requestedPeriod ? UIColor.white.withAlphaComponent(0.22) : .clear
                 button.accessibilityTraits = i == requestedPeriod ? [.button,.selected] : .button
             }
+            periodLens.land(in:periods,at:requestedPeriod,animated:oldValue != requestedPeriod)
         }
     }
-    private let dragGlass = DualBackdrop()
     private let dockFeedback = UISelectionFeedbackGenerator()
     private var dockHover = -1
 
-    @objc private func scrubAlbum(_ touch:UILongPressGestureRecognizer) {
+    private func chooseLibrary(_ next:Int) {
+        if next != 0 && libraryTab == 0 && returnTab == next { close() }
+        else if next != libraryTab { switchLibrary(next) }
+    }
+
+    @objc private func scrubAlbum(_ touch:UIPanGestureRecognizer) {
         guard let strip = touch.view as? UIStackView,strip.bounds.width > 0 else { return }
         let buttons = strip.arrangedSubviews
         let point = touch.location(in:strip)
-        guard let first = buttons.first, let last = buttons.last,
-              let next = buttons.indices.min(by:{ abs(buttons[$0].center.x-point.x) < abs(buttons[$1].center.x-point.x) }) else { return }
+        let timeline = strip === periods
+        let lens = timeline ? periodLens:tabLens
+        let current = timeline ? requestedPeriod:libraryTab
+        guard let next = buttons.indices.min(by:{ abs(buttons[$0].center.x-point.x) < abs(buttons[$1].center.x-point.x) }) else { return }
         switch touch.state {
         case .began,.changed:
             if touch.state == .began {
-                dragGlass.isUserInteractionEnabled = false
-                dragGlass.capsule = true
-                dragGlass.apply(glass:cameraGlassEnabled,flat:UIColor.white.withAlphaComponent(0.24),interactive:true)
-                strip.insertSubview(dragGlass,belowSubview:first)
-                dragGlass.frame = buttons[next].frame
-                dockHover = next
+                let page:UIView? = libraryTab == 0 ? libraryViewport : catalogs[libraryTab]?.view
+                lens.start(in:strip,page:page)
+                dockHover = current
                 dockFeedback.prepare()
             }
-            dragGlass.center.x = min(last.center.x,max(first.center.x,point.x))
+            lens.follow(point.x,in:strip)
             if dockHover != next { dockHover = next; dockFeedback.selectionChanged() }
             for (index,button) in buttons.enumerated() {
-                button.backgroundColor = .clear
                 button.tintColor = index == next ? dualYellow:.white
             }
         case .ended,.cancelled,.failed:
             let commit = touch.state == .ended && strip.bounds.insetBy(dx:-36,dy:-44).contains(point)
-            let current = strip === periods ? requestedPeriod : libraryTab
             let target = commit ? next : current
-            dragGlass.removeFromSuperview()
             for (index,button) in buttons.enumerated() {
-                button.tintColor = strip === periods || index != target ? .white : dualYellow
-                button.backgroundColor = index == target ? UIColor.white.withAlphaComponent(strip === periods ? 0.22:0.12) : .clear
+                button.tintColor = timeline || index != target ? .white : dualYellow
             }
-            if commit {
-                if strip === periods { showPeriod(next) }
-                else if next != libraryTab { switchLibrary(next) }
-                else if next == 0 { (buttons[0] as? UIButton)?.sendActions(for:.primaryActionTriggered) }
+            lens.land(in:strip,at:target,animated:true,release:true)
+            if target != current {
+                if timeline { showPeriod(target) }
+                else { chooseLibrary(target) }
             }
             dockHover = -1
         default: break
@@ -176,6 +178,8 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard let cv = cv, cv.bounds.width > 0 else { return }
+        tabLens.land(in:libraryDock,at:libraryTab,animated:false)
+        periodLens.land(in:periods,at:requestedPeriod,animated:false)
         defer { if positionAtLatest { locateLatest() } }
         guard lastWidth != cv.bounds.width else { return }
         lastWidth = cv.bounds.width
@@ -268,7 +272,10 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         emptyLabel.text = "还没有拍摄内容"; emptyLabel.textColor = UIColor(white: 1, alpha: 0.5)
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false; emptyLabel.isHidden = true
 
-        view.addSubview(bar); view.addSubview(banner); view.addSubview(cv); view.addSubview(emptyLabel); view.addSubview(delBtn)
+        libraryViewport.translatesAutoresizingMaskIntoConstraints = false
+        libraryViewport.backgroundColor = .black
+        libraryViewport.addSubview(cv)
+        view.addSubview(bar); view.addSubview(banner); view.addSubview(libraryViewport); view.addSubview(emptyLabel); view.addSubview(delBtn)
         fileCache.totalCostLimit = 48*1024*1024
         installLibraryDock()
         bannerH = banner.heightAnchor.constraint(equalToConstant: 0)
@@ -292,8 +299,10 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             selectBtn.trailingAnchor.constraint(equalTo: importBtn.leadingAnchor, constant: -6), selectBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             banner.topAnchor.constraint(equalTo: bar.bottomAnchor), banner.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             banner.trailingAnchor.constraint(equalTo: view.trailingAnchor), bannerH,
-            cv.topAnchor.constraint(equalTo: banner.bottomAnchor), cv.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            cv.trailingAnchor.constraint(equalTo: view.trailingAnchor), cv.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            libraryViewport.topAnchor.constraint(equalTo: banner.bottomAnchor), libraryViewport.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            libraryViewport.trailingAnchor.constraint(equalTo: view.trailingAnchor), libraryViewport.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            cv.topAnchor.constraint(equalTo:libraryViewport.topAnchor), cv.leadingAnchor.constraint(equalTo:libraryViewport.leadingAnchor),
+            cv.trailingAnchor.constraint(equalTo:libraryViewport.trailingAnchor), cv.bottomAnchor.constraint(equalTo:libraryViewport.bottomAnchor),
             emptyLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor), emptyLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             delBtn.centerXAnchor.constraint(equalTo: view.centerXAnchor), delBtn.heightAnchor.constraint(equalToConstant: 44),
             delBtn.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14)])
@@ -312,6 +321,8 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     @objc private func installSnapshot() {
+        stopCardZoom()
+        cardSource = nil
         let followNewest = oldestFirst && (entries.isEmpty ||
             cv.contentOffset.y + cv.bounds.height >= cv.contentSize.height + cv.adjustedContentInset.bottom - 3)
         let anchor = cv.indexPathsForVisibleItems.min().flatMap { path -> (String,CGFloat)? in
@@ -389,7 +400,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
 
     private func installLibraryDock() {
         cards.translatesAutoresizingMaskIntoConstraints = false
-        view.insertSubview(cards,aboveSubview:cv)
+        libraryViewport.insertSubview(cards,aboveSubview:cv)
         NSLayoutConstraint.activate([cards.topAnchor.constraint(equalTo:cv.topAnchor),
             cards.bottomAnchor.constraint(equalTo:cv.bottomAnchor),
             cards.leadingAnchor.constraint(equalTo:cv.leadingAnchor),
@@ -421,11 +432,11 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
                     if self?.filtering != nil { self?.setFilter("",nil) }
                     else if self?.period != 2 { self?.showPeriod(2) }
                     else { self?.cv.setContentOffset(.zero,animated:!UIAccessibility.isReduceMotionEnabled) }
-                } else { self?.switchLibrary(index) }
+                } else { self?.chooseLibrary(index) }
             })
             libraryDock.addArrangedSubview(button)
         }
-        libraryDock.cameraSurface(32)
+        tabLens.install(on:libraryDock,isPeriod:false)
         view.addSubview(libraryDock)
         requestedPeriod = 2
         periods.translatesAutoresizingMaskIntoConstraints = false
@@ -442,12 +453,11 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         }
         requestedPeriod = period
         for strip in [libraryDock,periods] {
-            let touch = UILongPressGestureRecognizer(target:self,action:#selector(scrubAlbum(_:)))
-            touch.minimumPressDuration = 0
-            touch.allowableMovement = .greatestFiniteMagnitude
+            let touch = UIPanGestureRecognizer(target:self,action:#selector(scrubAlbum(_:)))
+            touch.maximumNumberOfTouches = 1
             strip.addGestureRecognizer(touch)
         }
-        periods.cameraSurface(16)
+        periodLens.install(on:periods,isPeriod:true)
         view.addSubview(periods)
         NSLayoutConstraint.activate([
             libraryDock.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor,constant:-4),
@@ -460,7 +470,9 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     private func switchLibrary(_ tab:Int) {
+        stopCardZoom()
         libraryTab = tab
+        libraryViewport.isHidden = tab != 0
         clearFlights()
         let nested = tab == 0 && returnTab != 0
         back.setSymbol(nested ? "chevron.left" : "chevron.down",size:44)
@@ -472,10 +484,11 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         NotificationCenter.default.post(name:AlbumIndex.tabChanged,object:tab)
         for (index,control) in libraryDock.arrangedSubviews.enumerated() {
             control.tintColor = index == tab ? dualYellow:.white
-            control.backgroundColor = index == tab ? UIColor(white:1,alpha:0.12):.clear
+            control.backgroundColor = .clear
             control.layer.cornerRadius = 26
             control.accessibilityTraits = index == tab ? [.button,.selected] : .button
         }
+        tabLens.land(in:libraryDock,at:tab,animated:true)
         cv.isHidden = tab != 0 || period != 2
         cards.isHidden = tab != 0 || period == 2
         periods.isHidden = selecting || tab != 0
@@ -495,9 +508,11 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             return
         }
         guard catalogs[tab] == nil else { return }
-        let page = AlbumCatalog(index:index,search:tab == 2,select:{ [weak self, weak index] name,ids in
+        let page = AlbumCatalog(index:index,search:tab == 2,select:{ [weak self, weak index] name,ids,rect in
             guard let self = self, self.catalogIndex === index, self.libraryTab == tab else { return }
             self.setFilter(name) { ids.contains($0.id) }
+            self.cardSource = rect
+            self.animateCard(opening:true,tab:tab)
         },tools:{ [weak self] index in
             guard let self = self else { return }
             switch index {
@@ -512,16 +527,95 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         addChild(host)
         host.view.backgroundColor = .black
         host.view.translatesAutoresizingMaskIntoConstraints = false
-        view.insertSubview(host.view,belowSubview:libraryDock)
+        view.insertSubview(host.view,belowSubview:libraryViewport)
         NSLayoutConstraint.activate([host.view.topAnchor.constraint(equalTo:cv.topAnchor),
             host.view.bottomAnchor.constraint(equalTo:cv.bottomAnchor),
             host.view.leadingAnchor.constraint(equalTo:cv.leadingAnchor),
             host.view.trailingAnchor.constraint(equalTo:cv.trailingAnchor)])
         host.didMove(toParent:self)
-        if !UIAccessibility.isReduceMotionEnabled {
+        if !StudioProfile.current.reduced {
             host.view.alpha = 0
             UIView.animate(withDuration:0.22) { host.view.alpha = 1 }
         }
+    }
+
+    private var cardSource:CGRect?
+    private var cardZoom:UIViewPropertyAnimator?
+    private var openingCard = false
+
+    private func resetCardViewport() {
+        libraryViewport.mask = nil
+        libraryViewport.transform = .identity
+        libraryViewport.alpha = 1
+        libraryViewport.isUserInteractionEnabled = true
+        for (index,host) in catalogs {
+            host.view.isHidden = index != libraryTab
+            host.view.isUserInteractionEnabled = true
+        }
+    }
+
+    private func stopCardZoom() {
+        guard let animator = cardZoom else { return }
+        cardZoom = nil
+        if animator.state == .active { animator.stopAnimation(true) }
+        resetCardViewport()
+    }
+
+    private func finishCardReturn(_ tab:Int) {
+        // Restore the catalog before changing the filter. No unfiltered cells
+        // or scroll-to-newest operation may appear during the closing motion.
+        libraryTab = tab
+        setFilter("",nil)
+    }
+
+    private func animateCard(opening:Bool,tab:Int) {
+        view.layoutIfNeeded()
+        let surface = libraryViewport
+        guard let source = cardSource,let catalog = catalogs[tab]?.view,
+              let geometry = AlbumCardGeometry(card:source,viewport:surface.bounds),
+              !StudioProfile.current.reduced, view.window != nil else {
+            if !opening { finishCardReturn(tab) }
+            return
+        }
+        clearFlights()
+        transitionCover?.removeFromSuperview()
+        transitionCover = nil
+        catalog.isHidden = false
+        catalog.isUserInteractionEnabled = false
+        catalog.layer.removeAllAnimations()
+        catalog.alpha = 1
+        surface.isUserInteractionEnabled = false
+        let aperture = UIView()
+        aperture.backgroundColor = .black
+        aperture.layer.cornerCurve = .continuous
+        surface.mask = aperture
+        let compact = CGAffineTransform(translationX:geometry.offset.x,y:geometry.offset.y)
+            .scaledBy(x:geometry.scale,y:geometry.scale)
+        let apply:(Bool)->Void = { expanded in
+            surface.transform = expanded ? .identity:compact
+            aperture.frame = expanded ? surface.bounds:geometry.aperture
+            aperture.layer.cornerRadius = expanded ? 0:geometry.radius
+        }
+        UIView.performWithoutAnimation {
+            apply(!opening)
+            surface.alpha = opening ? 0:1
+        }
+        let animator = UIViewPropertyAnimator(duration:0.365,controlPoint1:CGPoint(x:0.23,y:0.78),
+                                               controlPoint2:CGPoint(x:0.22,y:1)) {
+            apply(opening)
+        }
+        animator.addAnimations({ surface.alpha = opening ? 1:0 },delayFactor:opening ? 0:0.6)
+        openingCard = opening
+        cardZoom = animator
+        animator.addCompletion { [weak self,weak animator] position in
+            guard let self = self,let animator = animator,self.cardZoom === animator else { return }
+            self.cardZoom = nil
+            self.resetCardViewport()
+            if (opening && position == .start) || (!opening && position == .end) {
+                self.finishCardReturn(tab)
+            }
+        }
+        animator.startAnimation()
     }
 
     private func updateDate() {
@@ -564,9 +658,11 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     @objc private func close() {
         if selecting { toggleSelect(); return }
         if libraryTab == 0 && returnTab != 0 {
-            let page = returnTab
-            setFilter("",nil)
-            switchLibrary(page)
+            if let animator = cardZoom {
+                if openingCard && !animator.isReversed { animator.isReversed = true }
+                return
+            }
+            animateCard(opening:false,tab:returnTab)
             return
         }
         dismiss(animated:true) { self.onClose?() }
@@ -633,8 +729,8 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     private var filterName = ""
     private func setFilter(_ name:String,_ test:((DualEntry)->Bool)?) {
         if name != "由澄影拍摄" { sourceToken = UUID(); sourceScan?.cancel(); sourceScan = nil }
-        if libraryTab != 0 { returnTab = libraryTab; switchLibrary(0) }
-        if test == nil { returnTab = 0 }
+        if libraryTab != 0 && test != nil { returnTab = libraryTab; cardSource = nil; switchLibrary(0) }
+        if test == nil { returnTab = 0; cardSource = nil }
         filtering = test; filterName = name; picked.removeAll(); rebuildGrid()
         locateLatest()
     }
@@ -654,6 +750,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     private func showPeriod(_ level:Int,focus:AlbumDay? = nil,animated:Bool = true) {
+        stopCardZoom()
         requestedPeriod = level
         if level != 2 && timeline == nil {
             guard !preparingDates else { return }
@@ -697,7 +794,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         }
         let cover = animate ? outgoing.snapshotView(afterScreenUpdates:false) : nil
         if let cover = cover {
-            cover.isUserInteractionEnabled = false; cover.frame = outgoing.frame
+            cover.isUserInteractionEnabled = false; cover.frame = libraryViewport.frame
             view.insertSubview(cover,belowSubview:libraryDock)
         }
         transitionCover = cover
@@ -726,7 +823,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         for (i,destination) in visibleImages(level) {
             guard let (rect,image,radius) = origins[i] else { continue }
             let target = destination.convert(destination.bounds,to:view)
-            guard rect.intersects(cv.frame), target.intersects(cv.frame) else { continue }
+            guard rect.intersects(libraryViewport.frame), target.intersects(libraryViewport.frame) else { continue }
             let photo = UIImageView(image:image)
             photo.contentMode = .scaleAspectFill
             photo.clipsToBounds = true

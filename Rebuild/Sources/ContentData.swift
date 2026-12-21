@@ -8,7 +8,12 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.7.4", date: "2026-12-21", group: "new", items: [
+        UpdateEntry(version: "6.7.5", date: "2026-12-21", group: "new", items: [
+            UpdateItem(title: "", body: "图库、精选集、搜索和年、月、全部使用常驻滑块。点按平滑切换，拖动松手只移动到最近的中心，已对齐就原地停住。"),
+            UpdateItem(title: "", body: "滑块移到图标和文字上方。iOS 26 系统液态玻璃模式使用原生清透效果，经典折射和较早系统拖动时局部放大符号与下方相册画面。保留毛玻璃、纯色和减少透明度。"),
+            UpdateItem(title: "", body: "精选集的常用、相簿和媒体类型从点中的位置放大打开。左上角返回或点原标签缩回，收起后再重置筛选，保留原浏览位置。打开途中也能反向收回。"),
+        ]),
+        UpdateEntry(version: "6.7.4", date: "2026-12-21", group: "old", items: [
             UpdateItem(title: "", body: "夜景合成后按画面亮度和高光比例调整阴影及曝光，减少亮部泛白，保留日间合成与调色方案。"),
             UpdateItem(title: "", body: "相册标题选择「由澄影拍摄」先显示可确认的作品，再分批补齐旧照片。切换筛选可取消旧任务。被改名、清除元数据或未授权的作品可能无法识别。"),
             UpdateItem(title: "", body: "图库、精选集、搜索和年月选择按住可拖动玻璃滑块，松开后切换。相机模式滑动增加跟手反馈。"),

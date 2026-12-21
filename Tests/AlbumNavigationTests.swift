@@ -46,6 +46,36 @@ enum AlbumNavigationTests {
                 precondition(strip.target(x+13) == x)
             }
         }
+        for slot:CGFloat in [62,82.6667] {
+            for i in 0...2 {
+                let goal = CGFloat(i)*slot+slot/2
+                precondition(AlbumDockMotion.duration(from:goal,to:goal,slot:slot,reduced:false) == 0)
+                precondition(AlbumDockMotion.duration(from:goal+slot,to:goal,slot:slot,reduced:true) == 0)
+                let small = AlbumDockMotion.duration(from:goal+slot*0.15,to:goal,slot:slot,reduced:false)
+                let large = AlbumDockMotion.duration(from:goal+slot,to:goal,slot:slot,reduced:false)
+                precondition(small > 0 && small < large && large < 0.27)
+            }
+            for x in stride(from:CGFloat(-32),through:slot*4,by:0.5) {
+                let right = AlbumDockMotion.clamped(x,first:slot/2,last:slot*2.5)
+                let left = AlbumDockMotion.clamped(x,first:slot*2.5,last:slot/2)
+                precondition(left == right && left >= slot/2 && left <= slot*2.5)
+            }
+        }
+        for w:CGFloat in [320,375,390,430] {
+            let screen = CGRect(x:0,y:0,width:w,height:695)
+            for rect in [CGRect(x:-37,y:48,width:134,height:158),CGRect(x:w-67,y:203,width:134,height:158),
+                         CGRect(x:12,y:388,width:155,height:45)] {
+                guard let g = AlbumCardGeometry(card:rect,viewport:screen) else { fatalError() }
+                precondition(abs(g.aperture.width*g.scale-rect.width)<0.001)
+                precondition(abs(g.aperture.height*g.scale-rect.height)<0.001)
+                precondition(abs(screen.midX+g.offset.x-rect.midX)<0.001)
+                precondition(abs(screen.midY+g.offset.y-rect.midY)<0.001)
+                precondition(abs(g.radius*g.scale-21)<0.001)
+            }
+            precondition(AlbumCardGeometry(card:.zero,viewport:screen) == nil)
+            precondition(AlbumCardGeometry(card:screen.offsetBy(dx:w+20,dy:0),viewport:screen) == nil)
+        }
+        print("PASS album dock landing, mirrored direction, card masks and return coordinates")
         print("PASS year/month grouping, midnight, duplicate days, mosaic geometry and filmstrip limits")
     }
 }

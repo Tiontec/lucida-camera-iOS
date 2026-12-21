@@ -38,9 +38,9 @@ private struct AlbumCover: View {
 struct AlbumCatalog: View {
     @ObservedObject var index: AlbumIndex
     let search: Bool
-    let select: (String,Set<String>) -> Void
+    let select: (String,Set<String>,CGRect?) -> Void
     let tools: (Int) -> Void
-    init(index:AlbumIndex,search:Bool,select:@escaping (String,Set<String>)->Void,tools:@escaping (Int)->Void) {
+    init(index:AlbumIndex,search:Bool,select:@escaping (String,Set<String>,CGRect?)->Void,tools:@escaping (Int)->Void) {
         self.index = index; self.search = search; self.select = select; self.tools = tools
     }
     private var entries:[DualEntry] { index.entries }
@@ -75,7 +75,7 @@ struct AlbumCatalog: View {
             let result = ids
             DispatchQueue.main.async {
                 guard searchToken == run else { return }
-                if result.isEmpty { message = "没有找到匹配项目" } else { message = ""; select(input,result) }
+                if result.isEmpty { message = "没有找到匹配项目" } else { message = ""; select(input,result,nil) }
             }
         }
     }
@@ -84,17 +84,20 @@ struct AlbumCatalog: View {
         ScrollView(.horizontal,showsIndicators:false) {
             LazyHStack(spacing:10) {
                 ForEach(list) { group in
-                    Button { select(group.name,Set(group.items.map(\.id))) } label:{
-                        ZStack(alignment:.bottomLeading) {
-                            AlbumCover(entry:group.items.first)
-                            LinearGradient(colors:[.clear,.black.opacity(0.86)],startPoint:.center,endPoint:.bottom)
-                            VStack(alignment:.leading,spacing:4) {
-                                Image(systemName:group.symbol).font(.headline)
-                                Text(group.name).font(.subheadline.bold()).lineLimit(1)
-                                Text("\(group.items.count) 项").font(.caption)
-                            }.padding(12)
-                        }.frame(width:134,height:158).clipShape(RoundedRectangle(cornerRadius:21,style:.continuous))
-                    }.disabled(group.items.isEmpty)
+                    GeometryReader { anchor in
+                        let origin = anchor.frame(in:.named("albumPage"))
+                        Button { select(group.name,Set(group.items.map(\.id)),origin) } label:{
+                            ZStack(alignment:.bottomLeading) {
+                                AlbumCover(entry:group.items.first)
+                                LinearGradient(colors:[.clear,.black.opacity(0.86)],startPoint:.center,endPoint:.bottom)
+                                VStack(alignment:.leading,spacing:4) {
+                                    Image(systemName:group.symbol).font(.headline)
+                                    Text(group.name).font(.subheadline.bold()).lineLimit(1)
+                                    Text("\(group.items.count) 项").font(.caption)
+                                }.padding(12)
+                            }.frame(width:134,height:158).clipShape(RoundedRectangle(cornerRadius:21,style:.continuous))
+                        }.disabled(group.items.isEmpty)
+                    }.frame(width:134,height:158)
                 }
             }.frame(height:158)
         }
@@ -103,15 +106,18 @@ struct AlbumCatalog: View {
     private var mediaGrid:some View {
         LazyVGrid(columns:grid,spacing:8) {
             ForEach(Array(groups.dropFirst(4))) { group in
-                Button { select(group.name,Set(group.items.map(\.id))) } label:{
-                    HStack(spacing:7) {
-                        Image(systemName:group.symbol).foregroundColor(.yellow).frame(width:22)
-                        Text(group.name).lineLimit(1)
-                        Spacer(minLength:0)
-                        Text("\(group.items.count)").foregroundColor(.secondary).monospacedDigit()
-                    }.font(.subheadline).minimumScaleFactor(0.72).padding(.horizontal,11).frame(height:45)
-                    .background(Color(white:1).opacity(0.085)).clipShape(Capsule())
-                }.disabled(group.items.isEmpty)
+                GeometryReader { anchor in
+                    let origin = anchor.frame(in:.named("albumPage"))
+                    Button { select(group.name,Set(group.items.map(\.id)),origin) } label:{
+                        HStack(spacing:7) {
+                            Image(systemName:group.symbol).foregroundColor(.yellow).frame(width:22)
+                            Text(group.name).lineLimit(1)
+                            Spacer(minLength:0)
+                            Text("\(group.items.count)").foregroundColor(.secondary).monospacedDigit()
+                        }.font(.subheadline).minimumScaleFactor(0.72).padding(.horizontal,11).frame(height:45)
+                        .background(Color(white:1).opacity(0.085)).clipShape(Capsule())
+                    }.disabled(group.items.isEmpty)
+                }.frame(height:45)
             }
         }
     }
@@ -146,7 +152,7 @@ struct AlbumCatalog: View {
                     }
                 }
             }.padding(.horizontal,14).padding(.top,12).padding(.bottom,116)
-        }.foregroundColor(.white).preferredColorScheme(.dark)
+        }.coordinateSpace(name:"albumPage").foregroundColor(.white).preferredColorScheme(.dark)
         .onAppear { focused = search }
         .onReceive(NotificationCenter.default.publisher(for:AlbumIndex.tabChanged)) { note in
             guard search else { return }
