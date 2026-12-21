@@ -8,7 +8,12 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.7.5", date: "2026-12-21", group: "new", items: [
+        UpdateEntry(version: "6.7.6", date: "2026-12-21", group: "new", items: [
+            UpdateItem(title: "", body: "相册底部「图库、精选集、搜索」和「年、月、全部」的选中底色放在图文下方。静止、点按切换和松手归位时，图标和文字均以原尺寸显示。"),
+            UpdateItem(title: "", body: "液态玻璃模式下，长按或横向拖动才会出现折射。长按后原地松手可预览而不切换，拖到其他选项松手再切换。"),
+            UpdateItem(title: "", body: "抬手、取消、离开页面或切到后台时立即关闭透镜，清除局部放大画面。iOS 26 系统模式使用原生玻璃，经典折射及较早系统使用局部放大，保留减少动态效果和减少透明度。"),
+        ]),
+        UpdateEntry(version: "6.7.5", date: "2026-12-21", group: "old", items: [
             UpdateItem(title: "", body: "图库、精选集、搜索和年、月、全部使用常驻滑块。点按平滑切换，拖动松手只移动到最近的中心，已对齐就原地停住。"),
             UpdateItem(title: "", body: "滑块移到图标和文字上方。iOS 26 系统液态玻璃模式使用原生清透效果，经典折射和较早系统拖动时局部放大符号与下方相册画面。保留毛玻璃、纯色和减少透明度。"),
             UpdateItem(title: "", body: "精选集的常用、相簿和媒体类型从点中的位置放大打开。左上角返回或点原标签缩回，收起后再重置筛选，保留原浏览位置。打开途中也能反向收回。"),

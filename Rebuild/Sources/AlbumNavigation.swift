@@ -90,6 +90,29 @@ struct StripPosition {
     func target(_ x:CGFloat) -> CGFloat { CGFloat(index(at:x)) * stride }
 }
 
+/// A stationary hold previews the touched button. A subsequent horizontal
+/// drag may commit once, using the same recognizer that owns the hold.
+enum AlbumDockTouch {
+    case idle, holding(CGFloat), dragging
+
+    var active:Bool {
+        if case .idle = self { return false }
+        return true
+    }
+    var followsFinger:Bool {
+        if case .dragging = self { return true }
+        return false
+    }
+    mutating func move(to x:CGFloat) {
+        if case .holding(let start) = self, abs(x-start)>8 { self = .dragging }
+    }
+    mutating func finish(current:Int,nearest:Int,inside:Bool) -> Int {
+        let choice = followsFinger && inside ? nearest:current
+        self = .idle
+        return choice
+    }
+}
+
 /// Both rows settle from the currently displayed position. At the centre this is
 /// a no-op. The end targets also work with reversed button order.
 enum AlbumDockMotion {

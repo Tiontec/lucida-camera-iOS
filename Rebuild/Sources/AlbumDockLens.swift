@@ -1,12 +1,12 @@
 import UIKit
 
-/// A non-interactive overlay. The controls and their accessibility elements
-/// stay in the stack, behind the lens. The camera's refract hub is never used.
+/// Keep the selection highlight behind the buttons. Only the temporary
+/// optical layer can cover glyphs. It never receives touches or accessibility focus.
 final class AlbumDockLens: UIView {
     private let sample = UIImageView()
     private var localOptics = false
     private var dragging = false
-    private var generation = 0
+    private let opticalLayer = UIView()
 
     func install(on strip:UIStackView, isPeriod:Bool) {
         isUserInteractionEnabled = false
@@ -17,7 +17,7 @@ final class AlbumDockLens: UIView {
         layer.borderColor = UIColor.white.withAlphaComponent(0.32).cgColor
         let glass = cameraGlassEnabled
         let native = dualUsesNativeGlass(glass)
-        let base = UIVisualEffectView(effect:glass ? StudioProfile.current.material(liquid:native) : nil)
+        let base = UIVisualEffectView(effect:glass ? StudioProfile.current.material(liquid:false) : nil)
         base.isUserInteractionEnabled = false
         base.clipsToBounds = true
         base.frame = strip.bounds
@@ -26,6 +26,12 @@ final class AlbumDockLens: UIView {
         if !glass { base.backgroundColor = UIColor(white:0.12,alpha:0.98) }
         strip.insertSubview(base,at:0)
         backgroundColor = UIColor.white.withAlphaComponent(isPeriod ? 0.20:0.14)
+        if let first = strip.arrangedSubviews.first { strip.insertSubview(self,belowSubview:first) }
+        opticalLayer.isHidden = true
+        opticalLayer.isUserInteractionEnabled = false
+        opticalLayer.accessibilityElementsHidden = true
+        opticalLayer.clipsToBounds = true
+        opticalLayer.layer.cornerCurve = .continuous
         localOptics = glass && dualGlassStyle == .liquid && !native
         #if compiler(>=6.2)
         if #available(iOS 26.0,*), native {
@@ -34,23 +40,26 @@ final class AlbumDockLens: UIView {
             let effect = UIGlassEffect(style:.clear)
             effect.isInteractive = false
             let optics = UIVisualEffectView(effect:effect)
-            optics.frame = bounds
+            optics.frame = opticalLayer.bounds
             optics.autoresizingMask = [.flexibleWidth,.flexibleHeight]
-            addSubview(optics)
+            opticalLayer.addSubview(optics)
         }
         #endif
-        if localOptics { addSubview(sample) }
-        strip.addSubview(self)
+        if localOptics { opticalLayer.addSubview(sample) }
+        strip.addSubview(opticalLayer)
     }
 
     func start(in strip:UIStackView, page:UIView?) {
         guard let first = strip.arrangedSubviews.first,first.bounds.width>0 else { return }
-        generation &+= 1
         let current = layer.presentation()?.position ?? center
         layer.removeAllAnimations()
         center = current
         dragging = true
-        guard localOptics,cameraGlassEnabled,let page = page,page.window != nil else { return }
+        guard cameraGlassEnabled,dualGlassStyle == .liquid else { return }
+        opticalLayer.frame = frame
+        opticalLayer.layer.cornerRadius = min(bounds.width,bounds.height)/2
+        opticalLayer.isHidden = false
+        guard localOptics,let page = page,page.window != nil else { return }
         // Older systems only: one narrow, in-memory sample per gesture. Never
         // capture the entire window, a previous lens, or a camera preview.
         let format = UIGraphicsImageRendererFormat()
@@ -90,34 +99,31 @@ final class AlbumDockLens: UIView {
     func follow(_ x:CGFloat,in strip:UIStackView) {
         guard dragging,let first=strip.arrangedSubviews.first,let last=strip.arrangedSubviews.last else { return }
         center.x = AlbumDockMotion.clamped(x,first:first.center.x,last:last.center.x)
+        opticalLayer.center = center
         updateSample(in:strip)
     }
 
     func land(in strip:UIStackView,at index:Int,animated:Bool,release:Bool = false) {
-        if release { dragging = false }
+        if release {
+            // Hide before any early return or settling animation. Clear the
+            // legacy sample immediately, even if the next gesture starts now.
+            dragging = false
+            opticalLayer.isHidden = true
+            sample.layer.removeAllAnimations()
+            sample.image = nil
+        }
         guard !dragging,strip.arrangedSubviews.indices.contains(index) else { return }
         let target = strip.arrangedSubviews[index].frame
         guard target.width>0,target.height>0 else { return }
         if !release && frame == target { return }
-        generation &+= 1
-        let token = generation
         let duration = AlbumDockMotion.duration(from:layer.presentation()?.position.x ?? center.x,
             to:target.midX,slot:target.width,reduced:!animated || frame.isEmpty || strip.isHidden || StudioProfile.current.reduced)
         let move = {
             self.frame = target
             self.layer.cornerRadius = min(target.width,target.height)*0.5
-            self.updateSample(in:strip)
         }
         if duration>0 {
             UIView.animate(withDuration:duration,delay:0,options:[.curveEaseOut,.beginFromCurrentState,.allowUserInteraction],animations:move)
         } else { layer.removeAllAnimations(); move() }
-        if sample.image != nil {
-            UIView.animate(withDuration:StudioProfile.current.reduced ? 0:0.12,delay:0,options:[.beginFromCurrentState,.allowUserInteraction]) {
-                self.sample.alpha = 0
-            } completion:{ [weak self] _ in
-                guard let self = self,self.generation == token else { return }
-                self.sample.image = nil
-            }
-        }
     }
 }

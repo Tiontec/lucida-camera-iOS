@@ -46,6 +46,31 @@ enum AlbumNavigationTests {
                 precondition(strip.target(x+13) == x)
             }
         }
+        for from in 0...2 {
+            for to in 0...2 {
+                var touch = AlbumDockTouch.idle
+                precondition(!touch.active)
+                touch.move(to:150)
+                precondition(!touch.active)
+                touch = .holding(54)
+                touch.move(to:57)
+                precondition(touch.active && !touch.followsFinger)
+                precondition(touch.finish(current:from,nearest:to,inside:true) == from)
+                precondition(!touch.active)
+                for afterHold in [false,true] {
+                    for inside in [false,true] {
+                        touch = afterHold ? .holding(54):.dragging
+                        touch.move(to:40)
+                        precondition(touch.followsFinger && touch.active)
+                        let result = touch.finish(current:from,nearest:to,inside:inside)
+                        precondition(result == (inside ? to:from))
+                        precondition(!touch.active && !touch.followsFinger)
+                        precondition(touch.finish(current:result,nearest:0,inside:true) == result)
+                    }
+                }
+            }
+        }
+        print("PASS album tap, stationary hold, drag, hold-to-drag, abort and immediate release")
         for slot:CGFloat in [62,82.6667] {
             for i in 0...2 {
                 let goal = CGFloat(i)*slot+slot/2

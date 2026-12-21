@@ -127,39 +127,73 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         else if next != libraryTab { switchLibrary(next) }
     }
 
-    @objc private func scrubAlbum(_ touch:UIPanGestureRecognizer) {
-        guard let strip = touch.view as? UIStackView,strip.bounds.width > 0 else { return }
+    private weak var activeScrub:UIGestureRecognizer?
+    private var dockTouch = AlbumDockTouch.idle
+
+    private func finishScrub(in strip:UIStackView,nearest:Int,inside:Bool,animated:Bool) {
+        let timeline = strip === periods
+        let current = timeline ? requestedPeriod:libraryTab
+        let target = dockTouch.finish(current:current,nearest:nearest,inside:inside)
+        activeScrub = nil
+        dockHover = -1
+        let lens = timeline ? periodLens:tabLens
+        lens.land(in:strip,at:target,animated:animated,release:true)
+        for (index,button) in strip.arrangedSubviews.enumerated() {
+            button.tintColor = timeline || index != target ? .white : dualYellow
+        }
+        if target != current {
+            if timeline { showPeriod(target) }
+            else { chooseLibrary(target) }
+        }
+    }
+
+    @objc private func cancelAlbumScrub() {
+        guard dockTouch.active,let strip = activeScrub?.view as? UIStackView else { return }
+        finishScrub(in:strip,nearest:0,inside:false,animated:false)
+    }
+
+    override func viewWillDisappear(_ animated:Bool) {
+        super.viewWillDisappear(animated)
+        cancelAlbumScrub()
+    }
+
+    @objc private func scrubAlbum(_ touch:UIGestureRecognizer) {
+        guard let strip = touch.view as? UIStackView else { return }
         let buttons = strip.arrangedSubviews
         let point = touch.location(in:strip)
         let timeline = strip === periods
         let lens = timeline ? periodLens:tabLens
-        let current = timeline ? requestedPeriod:libraryTab
-        guard let next = buttons.indices.min(by:{ abs(buttons[$0].center.x-point.x) < abs(buttons[$1].center.x-point.x) }) else { return }
+        guard strip.bounds.width>0, !strip.isHidden,
+              let next = buttons.indices.min(by:{ abs(buttons[$0].center.x-point.x) < abs(buttons[$1].center.x-point.x) }) else {
+            if activeScrub === touch { cancelAlbumScrub() }
+            return
+        }
         switch touch.state {
         case .began,.changed:
             if touch.state == .began {
+                guard !dockTouch.active else { return }
+                if let pan = touch as? UIPanGestureRecognizer {
+                    let delta = pan.translation(in:strip)
+                    guard abs(delta.x) >= abs(delta.y) else { return }
+                    dockTouch = .dragging
+                } else { dockTouch = .holding(point.x) }
+                activeScrub = touch
                 let page:UIView? = libraryTab == 0 ? libraryViewport : catalogs[libraryTab]?.view
                 lens.start(in:strip,page:page)
-                dockHover = current
+                dockHover = timeline ? requestedPeriod:libraryTab
                 dockFeedback.prepare()
             }
-            lens.follow(point.x,in:strip)
+            guard activeScrub === touch else { return }
+            dockTouch.move(to:point.x)
+            lens.follow(dockTouch.followsFinger ? point.x:buttons[next].center.x,in:strip)
             if dockHover != next { dockHover = next; dockFeedback.selectionChanged() }
             for (index,button) in buttons.enumerated() {
                 button.tintColor = index == next ? dualYellow:.white
             }
         case .ended,.cancelled,.failed:
+            guard activeScrub === touch else { return }
             let commit = touch.state == .ended && strip.bounds.insetBy(dx:-36,dy:-44).contains(point)
-            let target = commit ? next : current
-            for (index,button) in buttons.enumerated() {
-                button.tintColor = timeline || index != target ? .white : dualYellow
-            }
-            lens.land(in:strip,at:target,animated:true,release:true)
-            if target != current {
-                if timeline { showPeriod(target) }
-                else { chooseLibrary(target) }
-            }
-            dockHover = -1
+            finishScrub(in:strip,nearest:next,inside:commit,animated:true)
         default: break
         }
     }
@@ -456,7 +490,13 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             let touch = UIPanGestureRecognizer(target:self,action:#selector(scrubAlbum(_:)))
             touch.maximumNumberOfTouches = 1
             strip.addGestureRecognizer(touch)
+            let hold = UILongPressGestureRecognizer(target:self,action:#selector(scrubAlbum(_:)))
+            hold.minimumPressDuration = 0.45
+            hold.allowableMovement = 10
+            strip.addGestureRecognizer(hold)
         }
+        NotificationCenter.default.addObserver(self,selector:#selector(cancelAlbumScrub),
+            name:UIApplication.willResignActiveNotification,object:nil)
         periodLens.install(on:periods,isPeriod:true)
         view.addSubview(periods)
         NSLayoutConstraint.activate([
@@ -470,6 +510,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     private func switchLibrary(_ tab:Int) {
+        if tab != libraryTab { cancelAlbumScrub() }
         stopCardZoom()
         libraryTab = tab
         libraryViewport.isHidden = tab != 0
@@ -719,6 +760,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     }
 
     private func syncDelete() {
+        if selecting { cancelAlbumScrub() }
         libraryDock.isHidden = selecting
         periods.isHidden = selecting || libraryTab != 0
         delBtn.isHidden = !(selecting && !picked.isEmpty)
