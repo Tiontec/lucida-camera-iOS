@@ -84,6 +84,55 @@ enum AlbumNavigationTests {
         precondition(AlbumDockProjection.fill(.zero,tile:slot) == nil)
         precondition(AlbumDockProjection.fill(slot.size,tile:.zero) == nil)
         print("PASS physical tab directions, reduced motion, floating header safe areas and lens crops")
+        for direction in [AlbumPageMotion.Entrance.left,.right] {
+            var previous:CGFloat = 0
+            for step in 0...30 {
+                let offsets = AlbumPageMotion.offsets(direction,elapsed:Double(step)/100,width:390)
+                precondition(abs(abs(offsets.old-offsets.new)-390) < 0.001)
+                precondition(abs(offsets.old) >= previous)
+                precondition(direction == .left ? offsets.new <= 0 : offsets.new >= 0)
+                previous = abs(offsets.old)
+            }
+            precondition(previous == 390)
+        }
+        for liquid in [false,true] {
+            // Idle covers static, tap-to-switch and the entire landing animation.
+            func checkGlass(_ state:AlbumDockTouch,pressed:Bool) {
+                let optics = AlbumDockOptics(liquid:liquid,touch:state)
+                precondition(optics.track == liquid)
+                precondition(optics.slider == (liquid && pressed))
+            }
+            for initial in [AlbumDockTouch.holding(21),.dragging] {
+                for inside in [true,false] {
+                    var state = AlbumDockTouch.idle
+                    checkGlass(state,pressed:false)
+                    state = initial
+                    checkGlass(state,pressed:true)
+                    state.move(to:25)
+                    checkGlass(state,pressed:true)
+                    _ = state.finish(current:1,nearest:2,inside:inside)
+                    checkGlass(state,pressed:false)
+                    state = .holding(45)
+                    state.move(to:85)
+                    checkGlass(state,pressed:true)
+                    _ = state.finish(current:2,nearest:0,inside:inside)
+                    checkGlass(state,pressed:false)
+                }
+            }
+        }
+        for strip in [CGRect(x:0,y:0,width:258,height:64),CGRect(x:0,y:0,width:192,height:40)] {
+            let slot = (strip.width-10)/3, height = strip.height-8
+            for left in stride(from:CGFloat(5),through:strip.width-slot-5,by:0.25) {
+                let lens = CGRect(x:left,y:4,width:slot,height:height)
+                let sample = AlbumDockOptics.sampleRect(lens,in:strip,magnification:1.1)
+                precondition(sample.minX >= 0 && sample.maxX <= 1 && sample.minY >= 0 && sample.maxY <= 1)
+                precondition(abs(sample.midX*strip.width-lens.midX)<0.0001)
+                precondition(abs(sample.midY*strip.height-lens.midY)<0.0001)
+                precondition(abs(sample.width*strip.width*1.1-slot)<0.0001)
+                precondition(abs(sample.height*strip.height*1.1-height)<0.0001)
+            }
+        }
+        print("PASS continuous track, hold/drag-only optics, immediate release/cancel, centred photo and glyph crops")
         for from in 0...2 {
             for to in 0...2 {
                 var touch = AlbumDockTouch.idle

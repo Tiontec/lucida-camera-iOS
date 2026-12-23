@@ -113,6 +113,27 @@ enum AlbumDockTouch {
     }
 }
 
+/// 底座只由用户的玻璃样式控制，临时透镜只由已识别的长按或横拖控制。
+/// 普通点按、切换动画、抬手后的归位均使用 idle。
+struct AlbumDockOptics {
+    let track:Bool
+    let slider:Bool
+
+    init(liquid:Bool,touch:AlbumDockTouch) {
+        track = liquid
+        slider = liquid && touch.active
+    }
+
+    /// 局部放大的中心必须始终对准手指，不能相对整条导航栏的中心缩放。
+    static func sampleRect(_ lens:CGRect,in strip:CGRect,magnification:CGFloat) -> CGRect {
+        let factor = max(1,magnification)
+        let w = lens.width/factor, h = lens.height/factor
+        return CGRect(x:(lens.midX-w/2-strip.minX)/strip.width,
+                      y:(lens.midY-h/2-strip.minY)/strip.height,
+                      width:w/strip.width,height:h/strip.height)
+    }
+}
+
 /// Both rows settle from the currently displayed position. At the centre this is
 /// a no-op. The end targets also work with reversed button order.
 enum AlbumDockMotion {
@@ -149,6 +170,28 @@ struct AlbumCardGeometry {
 /// 仅底栏的主标签按屏幕中的实际顺序横移。日期和卡片另有各自的动效。
 enum AlbumPageMotion {
     enum Entrance { case left, right }
+    static let duration:TimeInterval = 0.3
+
+    /// The legacy track needs the exact same easing as the content push.
+    /// Invert the cubic's time coordinate and sample its distance coordinate.
+    static func offsets(_ side:Entrance,elapsed:TimeInterval,width:CGFloat) -> (old:CGFloat,new:CGFloat) {
+        let distance = side == .right ? width : -width
+        if elapsed <= 0 { return (0,distance) }
+        if elapsed >= duration { return (-distance,0) }
+        func bezier(_ t:Double,_ a:Double,_ b:Double) -> Double {
+            let u = 1-t
+            return 3*u*u*t*a + 3*u*t*t*b + t*t*t
+        }
+        let time = elapsed/duration
+        var lo = 0.0, hi = 1.0
+        for _ in 0..<14 {
+            let t = (lo+hi)/2
+            if bezier(t,0.22,0.25) < time { lo = t } else { hi = t }
+        }
+        let delta = distance*CGFloat(bezier((lo+hi)/2,0.76,1))
+        return (-delta,distance-delta)
+    }
+
     static func entrance(from x:CGFloat, to target:CGFloat, reduced:Bool) -> Entrance? {
         guard !reduced, x.isFinite, target.isFinite, x != target else { return nil }
         return target > x ? .right : .left

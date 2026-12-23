@@ -5,12 +5,21 @@ import CoreImage
 /// snapshots are taken. Only the originals already decoded for the screen are used.
 struct AlbumDockPhoto: Equatable {
     let image:UIImage
-    let tile:CGRect
+    private(set) var tile:CGRect
     let radius:CGFloat
+
+    func shifted(_ x:CGFloat) -> AlbumDockPhoto {
+        var result = self
+        result.tile = tile.offsetBy(dx:x,dy:0)
+        return result
+    }
 
     @MainActor init?(_ source:UIImageView, in container:UIView, under region:CGRect) {
         guard let image = source.image, !source.isHidden, source.window != nil else { return nil }
-        let box = source.convert(source.bounds,to:container)
+        let box:CGRect
+        if let actual = source.layer.presentation(),let root = container.layer.presentation() {
+            box = actual.convert(actual.bounds,to:root)
+        } else { box = source.convert(source.bounds,to:container) }
         guard box.intersects(region) else { return nil }
         self.image = image
         tile = box
@@ -24,11 +33,9 @@ struct AlbumDockPhoto: Equatable {
 
 struct AlbumDockField: Equatable {
     let rect:CGRect
-    let slider:CGRect
-    let active:Bool
 
-    /// Render just this small strip, without a blur pass. The nested lenses
-    /// bend the pictures slightly at rest and more strongly under the finger.
+    /// Only the persistent track bends the photos here. Never bake the
+    /// slider into this asynchronous result: it can finish after finger-up.
     func render(_ photos:[AlbumDockPhoto]) -> UIImage? {
         guard !rect.isEmpty, photos.contains(where:{ $0.tile.intersects(rect) }) else { return nil }
         let format = UIGraphicsImageRendererFormat()
@@ -59,8 +66,7 @@ struct AlbumDockField: Equatable {
             ]) else { return image }
             return filter.outputImage ?? image
         }
-        let base = lens(source.clampedToExtent(),CGRect(origin:.zero,size:rect.size),1.19)
-        let result = lens(base,slider,active ? 1.52 : 1.28)
+        let result = lens(source.clampedToExtent(),CGRect(origin:.zero,size:rect.size),1.19)
         guard let image = AlbumRepair.context.createCGImage(result,from:source.extent) else { return nil }
         return UIImage(cgImage:image,scale:scale,orientation:.up)
     }
@@ -75,6 +81,7 @@ struct AlbumDockField: Equatable {
     }
     private let queue = DispatchQueue(label:"lucida.album.glass",qos:.userInitiated)
     private var last:Scene?
+    private var slide:(start:CFTimeInterval,side:AlbumPageMotion.Entrance,old:[AlbumDockPhoto])?
     private var epoch = 0
     private var busy = false
     private var timer:Timer?
@@ -101,10 +108,26 @@ struct AlbumDockField: Equatable {
 
     func wake() { idleFrames = 0 }
 
-    func clear() {
+    /// Keep the current track visible until the replacement is ready.
+    /// Discard in-flight work without blanking the base on a normal tap.
+    func invalidate() {
         epoch &+= 1
         last = nil
+        slide = nil
         wake()
+    }
+
+    func beginSlide(_ direction:AlbumPageMotion.Entrance,in container:UIView) {
+        guard !lenses.isEmpty else { return }
+        let area = lenses.compactMap { $0.field(in:container)?.rect }.reduce(CGRect.null) { $0.union($1) }
+        guard !area.isNull else { return }
+        let band = CGRect(x:0,y:area.minY,width:container.bounds.width,height:area.height)
+        let old = sample?(band) ?? []
+        slide = (CACurrentMediaTime(),direction,old)
+    }
+
+    func clear() {
+        invalidate()
         for lens in lenses { lens.display(nil) }
     }
 
@@ -125,7 +148,16 @@ struct AlbumDockField: Equatable {
         }
         let fields = lenses.map { $0.field(in:container) }
         let area = fields.compactMap { $0?.rect }.reduce(CGRect.null) { $0.union($1) }
-        let photos = area.isNull ? [] : (sample?(area) ?? [])
+        let photos:[AlbumDockPhoto]
+        if let transition = slide,!area.isNull,CACurrentMediaTime()-transition.start < AlbumPageMotion.duration {
+            let offsets = AlbumPageMotion.offsets(transition.side,elapsed:CACurrentMediaTime()-transition.start,
+                                                  width:container.bounds.width)
+            let incoming = sample?(area.offsetBy(dx:-offsets.new,dy:0)) ?? []
+            photos = transition.old.map { $0.shifted(offsets.old) } + incoming.map { $0.shifted(offsets.new) }
+        } else {
+            slide = nil
+            photos = area.isNull ? [] : (sample?(area) ?? [])
+        }
         let scene = Scene(fields:fields,photos:photos)
         guard last != scene else { idleFrames += 1; return }
         last = scene

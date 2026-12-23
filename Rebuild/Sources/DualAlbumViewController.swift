@@ -210,8 +210,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
 
     /// Collect only images under the two clear surfaces, including at 24 columns.
     private func dockPhotos(_ area:CGRect) -> [AlbumDockPhoto] {
-        guard !selecting,presentedViewController == nil,cardZoom == nil,transitionCover == nil,
-              pages.layer.animation(forKey:"album.page") == nil else { return [] }
+        guard !selecting,presentedViewController == nil else { return [] }
         let photos:[UIImageView]
         if libraryTab != 0 {
             guard let host = catalogs[libraryTab]?.view else { return [] }
@@ -223,7 +222,8 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             let attributes = cv.collectionViewLayout.layoutAttributesForElements(in:rect) ?? []
             photos = attributes.compactMap { (cv.cellForItem(at:$0.indexPath) as? AlbumCell)?.iv }
         }
-        return photos.compactMap { AlbumDockPhoto($0,in:view,under:area) }.sorted {
+        let sources = flyingPhotos.isEmpty ? photos : photos + flyingPhotos
+        return sources.compactMap { AlbumDockPhoto($0,in:view,under:area) }.sorted {
             $0.tile.minY == $1.tile.minY ? $0.tile.minX < $1.tile.minX : $0.tile.minY < $1.tile.minY
         }
     }
@@ -249,18 +249,18 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
                     dockTouch = .dragging
                 } else { dockTouch = .holding(point.x) }
                 activeScrub = touch
-                lens.start(in:strip)
+                lens.start(in:strip,touch:dockTouch)
                 dockHover = timeline ? requestedPeriod:libraryTab
                 dockFeedback.prepare()
             }
             guard activeScrub === touch else { return }
             refraction.wake()
             dockTouch.move(to:point.x)
-            lens.follow(dockTouch.followsFinger ? point.x:buttons[next].center.x,in:strip)
             if dockHover != next { dockHover = next; dockFeedback.selectionChanged() }
             for (index,button) in buttons.enumerated() {
                 button.tintColor = index == next ? dualYellow:.white
             }
+            lens.follow(dockTouch.followsFinger ? point.x:buttons[next].center.x,in:strip,hover:next)
         case .ended,.cancelled,.failed:
             guard activeScrub === touch else { return }
             let commit = touch.state == .ended && strip.bounds.insetBy(dx:-36,dy:-44).contains(point)
@@ -631,7 +631,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         let previous = libraryTab
         if tab != previous { cancelAlbumScrub() }
         stopCardZoom()
-        refraction.clear()
+        refraction.invalidate()
         // Animate the single content stage. The two bars, title, keyboard
         // and card geometry never inherit the horizontal translation.
         if slide,view.window != nil,previous != tab {
@@ -642,7 +642,8 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
                 let push = CATransition()
                 push.type = .push
                 push.subtype = side == .right ? .fromRight : .fromLeft
-                push.duration = 0.3
+                push.duration = AlbumPageMotion.duration
+                refraction.beginSlide(side,in:view)
                 push.timingFunction = CAMediaTimingFunction(controlPoints:0.22,0.76,0.25,1)
                 // One key replaces any in-flight push. There are no old completion
                 // handlers that could hide a page selected by a later tap.
@@ -746,7 +747,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
 
     private func animateCard(opening:Bool,tab:Int) {
         pages.layer.removeAnimation(forKey:"album.page")
-        refraction.clear()
+        refraction.invalidate()
         view.layoutIfNeeded()
         let surface = libraryViewport
         guard let source = cardSource,let catalog = catalogs[tab]?.view,
@@ -966,7 +967,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         }
         guard level != period else { return }
         if libraryTab == 0 { pages.layer.removeAnimation(forKey:"album.page") }
-        refraction.clear()
+        refraction.invalidate()
         let old = period
         let outgoing:UIView = old == 2 ? cv : cards
         let incoming:UIView = level == 2 ? cv : cards
