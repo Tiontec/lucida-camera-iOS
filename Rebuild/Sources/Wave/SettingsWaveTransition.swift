@@ -229,7 +229,7 @@ enum SettingsWaveNav {
     /// 正在播的波浪：播的过程中按返回 = 从当前进度倒放
     static var activeModel: SettingsWaveModel?
     /// 关于页内容改了，就把它 +1（缓存的截图会重新生成）
-    static let aboutRevision = 2        // 2：旧版本可能把「空白截图」缓存下来了，加 1 让它们作废、重新截
+    static let aboutRevision = 3  // 6.8.0 镜头动效与原创设计介绍
     static var aboutCacheKey: String { "\(AppInfo.version)-\(AppInfo.build)-r\(aboutRevision)" }
 
     /// 把还没显示的页面临时放进窗口截图，截完立即移除（液态玻璃之类的效果只有在窗口里才能截到）

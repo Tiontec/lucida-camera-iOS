@@ -420,59 +420,113 @@ extension SettingsPageViewController {
         })
         m3Add(c0, after: 22)
 
-        // 新版本记录：默认展开
-        let news = ContentData.updates.filter { $0.version == AppInfo.version }
-        m3Add(SettingsText.subhead("新版本记录"), after: 8)
-        if news.isEmpty {
-            m3Add(SettingsText.note("新版本的更新记录正在整理，稍后在这里显示。"), after: 18)
-        } else {
-            for e in news { m3UpdateEntry(e) }
+        let entries = ContentData.updates
+        let installed = entries.first { $0.version == AppInfo.version }
+        let online = checkedRelease
+        func releaseText(_ release: CameraRelease) -> String {
+            let plain = (release.body ?? "").components(separatedBy:.newlines).map {
+                $0.trimmingCharacters(in:CharacterSet(charactersIn:"# ")).replacingOccurrences(of:"**",with:"")
+            }.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            return plain.isEmpty ? "此版本未填写更新说明。" : plain
         }
-
-        let olds = ContentData.updates.filter { $0.version != AppInfo.version }
-        m3Add(SettingsText.subhead("历史版本 · \(olds.count) 条记录"), after: 8)
-        // 按时间顺序保留全部版本，最近版本直接可见。长说明按需打开。
-        let recent = Array(olds.prefix(18))
-        func history(_ list:[UpdateEntry]) {
-            let card = m3Card()
-            for e in list {
-                let topics = e.items.map(\.title).filter { !$0.isEmpty }.prefix(3).joined(separator:" · ")
-                card.addRow(tapRow("v\(e.version)　\(e.date)",sub:topics.isEmpty ? "查看更新内容" : topics,accessory:chevron()) { [weak self] in
-                    let sheet = ReadingSheet()
-                    sheet.heading = "v\(e.version)　\(e.date)"
-                    sheet.lines = e.items.map { $0.title.isEmpty ? $0.body : $0.title + "\n" + $0.body }
-                    self?.present(sheet,animated:true)
-                })
+        if let result = online, result.newer {
+            let latest = m3Card()
+            latest.addRow(versionDisclosure(key:"online", title:"发现新版本  v" + result.release.version,
+                summary:"查看这次更新的内容", text:releaseText(result.release)))
+            let go = tapRow("立即更新",sub:"下载并校验未签名 IPA，保存后需自行签名",accessory:chevron()) { [weak self] in
+                self?.downloadRelease(result.release,result.endpoint)
             }
-            m3Add(card,after:18)
+            latest.addRow(go)
+            latest.addRow(tapRow("稍后更新") { [weak self] in
+                self?.checkedRelease = nil
+                self?.rebuild()
+            })
+            m3Add(latest)
+        } else if let result = online {
+            let status = result.release.version == AppInfo.version ? "已是最新版本" :
+                "更新源当前提供 v" + result.release.version + "，已安装的版本更高。"
+            m3Add(SettingsText.note(status),after:10)
         }
-        history(recent)
-        guard olds.count > recent.count else { return }
-        let arrow = chevron()
-        arrow.transform = versionOldExpanded ? CGAffineTransform(rotationAngle: CGFloat.pi / 2) : .identity
-        let c1 = m3Card()
-        c1.addRow(tapRow("更早版本", sub: "共 \(olds.count - recent.count) 条，点一下\(versionOldExpanded ? "收起" : "展开")", accessory: arrow) { [weak self] in
-            self?.versionOldExpanded.toggle()
-            self?.rebuild()
-        })
-        m3Add(c1, after: 18)
-        if versionOldExpanded {
-            history(Array(olds.dropFirst(recent.count)))
+        let current = m3Card()
+        let local = installed.map { versionBody($0) } ?? "暂无本版更新说明。"
+        let description: String
+        if let release = online?.release, release.version == AppInfo.version,
+           !(release.body ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+            description = releaseText(release)
+        } else { description = local }
+        current.addRow(versionDisclosure(key:"installed",title:"当前版本  v" + AppInfo.version,
+            summary:installed?.date ?? "",text:description))
+        m3Add(current)
+        let history = entries.enumerated().filter { $0.element.version != AppInfo.version }
+        m3Add(SettingsText.subhead("历史版本 · \(history.count) 条记录"),after:6)
+        m3Add(SettingsText.note("点版本或箭头展开，再点一次收起。可以同时展开多个版本对照。"),after:10)
+        func addEntries(_ records: ArraySlice<(offset:Int, element:UpdateEntry)>) {
+            guard !records.isEmpty else { return }
+            let card = m3Card()
+            for (index,entry) in records {
+                let topics = entry.items.map(\.title).filter { !$0.isEmpty }.prefix(3).joined(separator:" · ")
+                card.addRow(versionDisclosure(key:"history-\(index)",title:"v\(entry.version)　\(entry.date)",
+                    summary:topics,text:versionBody(entry)))
+            }
+            m3Add(card)
+        }
+        addEntries(history.prefix(18))
+        let earlier = history.dropFirst(18)
+        if !earlier.isEmpty {
+            let arrow = chevron()
+            arrow.transform = versionOldExpanded ? CGAffineTransform(rotationAngle:.pi/2) : .identity
+            let group = m3Card()
+            group.addRow(tapRow("更早版本 · \(earlier.count) 条",accessory:arrow) { [weak self] in
+                self?.versionOldExpanded.toggle()
+                self?.rebuild()
+            })
+            m3Add(group)
+            if versionOldExpanded { addEntries(earlier) }
         }
     }
 
-    /// 一个版本：小标题 + 卡片（每条一行）
-    private func m3UpdateEntry(_ entry: UpdateEntry) {
-        m3Add(SettingsText.subhead("v\(entry.version)　\(entry.date)"), after: 6)
-        let c = m3Card()
-        for it in entry.items {
-            if it.title.isEmpty {
-                c.addRow(SettingsRowView(title: it.body, sub: ""))
-            } else {
-                c.addRow(SettingsRowView(title: it.title, sub: it.body))
+    private func versionBody(_ entry:UpdateEntry) -> String {
+        entry.items.map { [$0.title,$0.body].filter { !$0.isEmpty }.joined(separator:"\n") }
+            .joined(separator:"\n\n")
+    }
+
+    private func versionDisclosure(key:String, title:String, summary:String, text:String) -> UIView {
+        let arrow = chevron()
+        let row = SettingsRowView(title:title,sub:summary,accessory:arrow)
+        row.isAccessibilityElement = true
+        row.accessibilityLabel = title
+        row.accessibilityTraits = .button
+        let body = UILabel()
+        body.textColor = PanelPalette.text
+        body.font = UIFontMetrics(forTextStyle:.body).scaledFont(for:.systemFont(ofSize:15))
+        body.adjustsFontForContentSizeCategory = true
+        body.numberOfLines = 0
+        let inner = UIStackView(arrangedSubviews:[body])
+        inner.isLayoutMarginsRelativeArrangement = true
+        inner.directionalLayoutMargins = NSDirectionalEdgeInsets(top:0,leading:16,bottom:16,trailing:16)
+        inner.clipsToBounds = true
+        let block = UIStackView(arrangedSubviews:[row,inner])
+        block.axis = .vertical
+        let expanded = versionExpanded.contains(key)
+        if expanded { body.text = text }
+        inner.isHidden = !expanded
+        arrow.transform = expanded ? CGAffineTransform(rotationAngle:.pi/2) : .identity
+        row.accessibilityValue = expanded ? "已展开" : "已收起"
+        row.onTap = { [weak self,weak row,weak inner,weak arrow,weak body] in
+            guard let self = self,let row = row,let inner = inner,let arrow = arrow else { return }
+            let open = !self.versionExpanded.contains(key)
+            if open { self.versionExpanded.insert(key); body?.text = text }
+            else { self.versionExpanded.remove(key) }
+            row.accessibilityValue = open ? "已展开" : "已收起"
+            self.view.layoutIfNeeded()
+            UIView.animate(withDuration:StudioProfile.current.reduced ? 0 : 0.22,
+                delay:0,options:[.beginFromCurrentState,.allowUserInteraction,.curveEaseInOut]) {
+                arrow.transform = open ? CGAffineTransform(rotationAngle:.pi/2) : .identity
+                inner.isHidden = !open
+                self.view.layoutIfNeeded()
             }
         }
-        m3Add(c, after: 16)
+        return block
     }
 
     // MARK: - 关于澄影
@@ -494,36 +548,94 @@ extension SettingsPageViewController {
     }
 
     func buildAbout() {
-        let logo = roundImage("AboutLogo", size: 96, radius: 22)
-        let title = UILabel(); title.text = ContentData.aboutTitle
-        title.textColor = PanelPalette.text; title.font = .systemFont(ofSize: 26, weight: .bold)
-        let ver = UILabel(); ver.text = ContentData.aboutVerPrefix + AppInfo.version
-        ver.textColor = PanelPalette.sub; ver.font = .systemFont(ofSize: 14)
-        let hero = centeredStack([logo, title, ver], spacing: 10)
-        hero.setCustomSpacing(14, after: logo)
-        m3Add(hero, after: 22)
+        let title = UILabel()
+        title.text = ContentData.aboutTitle
+        title.textColor = PanelPalette.text
+        title.font = .systemFont(ofSize:30,weight:.bold)
+        let ver = UILabel()
+        ver.text = ContentData.aboutVerPrefix + AppInfo.version + "  ·  " + AppInfo.build
+        ver.textColor = PanelPalette.value
+        ver.font = .monospacedDigitSystemFont(ofSize:13,weight:.medium)
+        let hero = centeredStack([AboutLens(),title,ver],spacing:6)
+        m3Add(hero,after:24)
 
-        for sec in ContentData.aboutSections {
-            let h = UILabel(); h.text = sec.heading
-            h.textColor = dualYellow; h.font = .systemFont(ofSize: 16, weight: .semibold)
-            m3Add(SettingsText.pad(h, left: 10, right: 10), after: 4)
-            m3Add(SettingsText.body(sec.paragraph), after: 16)
+        func link(_ name:String,_ subtitle:String,_ address:String) -> UIView {
+            let row = tapRow(name,sub:subtitle,accessory:chevron()) { [weak self] in
+                guard let url = URL(string:address) else { return }
+                UIApplication.shared.open(url,options:[:]) { ok in
+                    if !ok { self?.panoAlert("无法打开链接",address) }
+                }
+            }
+            row.isAccessibilityElement = true
+            row.accessibilityTraits = .link
+            row.accessibilityLabel = name + "，" + subtitle
+            return row
         }
 
-        let devImg = roundImage("AboutDev", size: 56, radius: 28)
-        let dn = UILabel(); dn.text = ContentData.devName
-        dn.textColor = PanelPalette.text; dn.font = .systemFont(ofSize: 17, weight: .semibold)
-        let ds = UILabel(); ds.text = ContentData.devSub
-        ds.textColor = PanelPalette.sub; ds.font = .systemFont(ofSize: 12)
-        let names = UIStackView(arrangedSubviews: [dn, ds]); names.axis = .vertical; names.spacing = 3
-        let devRow = UIStackView(arrangedSubviews: [devImg, names]); devRow.axis = .horizontal; devRow.spacing = 14; devRow.alignment = .center
-        devRow.translatesAutoresizingMaskIntoConstraints = false
-        let devBox = UIView(); devBox.addSubview(devRow)
-        NSLayoutConstraint.activate([
-            devRow.topAnchor.constraint(equalTo: devBox.topAnchor, constant: 14), devRow.bottomAnchor.constraint(equalTo: devBox.bottomAnchor, constant: -14),
-            devRow.leadingAnchor.constraint(equalTo: devBox.leadingAnchor, constant: 16), devRow.trailingAnchor.constraint(lessThanOrEqualTo: devBox.trailingAnchor, constant: -16)])
-        let c = m3Card(); c.addRow(devBox)
-        m3Add(c, after: 18)
+        let author = m3Card()
+        let portrait = roundImage("AboutDev",size:48,radius:24)
+        let profile = link(ContentData.devName,ContentData.devSub,"https://github.com/Tiontec")
+        let byline = UIStackView(arrangedSubviews:[portrait,profile])
+        byline.alignment = .center
+        byline.isLayoutMarginsRelativeArrangement = true
+        byline.directionalLayoutMargins = NSDirectionalEdgeInsets(top:4,leading:14,bottom:4,trailing:0)
+        author.addRow(byline)
+        m3Add(author,after:26)
+        m3Add(SettingsText.heading("澄影的原创设计"),after:12)
+        let icons = ["dial.medium","globe","rectangle.inset.filled.on.rectangle"]
+        for (i,section) in ContentData.aboutSections.enumerated() {
+            let h = UILabel()
+            h.text = section.heading
+            h.numberOfLines = 0
+            h.font = .preferredFont(forTextStyle:.headline)
+            h.textColor = PanelPalette.text
+            h.accessibilityTraits = .header
+            let label = UIStackView(arrangedSubviews:[h])
+            label.alignment = .center
+            label.spacing = 9
+            if i < icons.count {
+                let icon = UIImageView(image:UIImage(systemName:icons[i]))
+                icon.tintColor = PanelPalette.isLight ? .systemOrange : dualYellow
+                icon.contentMode = .scaleAspectFit
+                icon.widthAnchor.constraint(equalToConstant:24).isActive = true
+                label.insertArrangedSubview(icon,at:0)
+            } else if i == icons.count {
+                m3Add(SettingsText.heading("使用澄影"),after:12)
+            }
+            m3Add(SettingsText.pad(label,left:10,right:10),after:7)
+            m3Add(SettingsText.body(section.paragraph),after:20)
+        }
+
+        m3Add(SettingsText.heading("支持开源"),after:12)
+        let repo = "https://github.com/Tiontec/lucida-camera-iOS"
+        let support = m3Card()
+        support.addRow(link("澄影 iOS","查看源码、点亮 Star 或提交改进",repo))
+        support.addRow(link("澄影 Android","查看安卓工程和正式发行版","https://github.com/Tiontec/lucida-android-phone"))
+        support.addRow(link("报告问题","请先去掉原片、位置和个人信息",repo + "/issues"))
+        support.addRow(tapRow("赞赏开发者", accessory:chevron()) { [weak self] in self?.ctx.push(.page("donate")) })
+        m3Add(support)
+        m3Add(SettingsText.heading("开源声明"),after:10)
+        m3Add(SettingsText.body("感谢下列项目提供的代码与研究成果。点击查看作者及 MIT 许可全文。澄影自身代码的使用条件请以各仓库声明为准。"),after:12)
+        let credits = m3Card()
+        for (name,description,file) in [
+            ("Shalielie","苹果摄影风格 · nathanatgit","Shalielie-MIT"),
+            ("DistortionWaves","波浪动效 · Jakub Antalik","DistortionWaves-MIT"),
+            ("MI-GAN","图像修复 · Picsart AI Research","MI-GAN-MIT")
+        ] {
+            credits.addRow(tapRow(name,sub:description,accessory:chevron()) { [weak self] in
+                guard let self = self else { return }
+                guard let url = Bundle.main.url(forResource:file,withExtension:"txt"),
+                      let full = try? String(contentsOf:url,encoding:.utf8) else {
+                    self.panoAlert("无法读取许可", "可在项目的 LICENSES 目录中查看。")
+                    return
+                }
+                let sheet = ReadingSheet()
+                sheet.heading = name
+                sheet.lines = full.components(separatedBy:"\n\n")
+                self.present(sheet,animated:true)
+            })
+        }
+        m3Add(credits)
     }
 
     // MARK: - 赞赏

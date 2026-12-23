@@ -31,7 +31,7 @@ extension PersonalPlan {
     func flattened()->[String:String] {
         var result = settings
         result["滤镜"] = filter; result["电影"] = film; result["浓度"] = String(filmAmount)
-        result["锐化"] = String(sharpen); result["防抖"] = String(stabilization)
+        result["锐化"] = String(sharpen); result["防抖"] = VideoStabilization(rawValue: stabilization)?.title ?? "未知"
         result["工具顺序"] = tools.joined(separator:" / "); result["预设顺序"] = styles.joined(separator:" / ")
         result["隐藏工具"] = studio?.hiddenTools?.joined(separator:" / ")
         for (k,v) in studio?.values ?? [:] { result[k] = String(v) }

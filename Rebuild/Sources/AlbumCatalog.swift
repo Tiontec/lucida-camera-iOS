@@ -10,7 +10,26 @@ struct AlbumGroup: Identifiable {
     let id = UUID()
 }
 
+/// Only the classic optics need the positions of the existing album covers.
+/// Weak references keep the lifetime and cancellation of each photo in SwiftUI.
+private struct AlbumGlassCover: UIViewRepresentable {
+    let image:UIImage
+    let sources:NSHashTable<UIImageView>
+    func makeUIView(context:Context) -> UIImageView {
+        let cover = UIImageView()
+        cover.contentMode = .scaleAspectFill
+        cover.clipsToBounds = true
+        cover.layer.cornerRadius = 21
+        cover.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)
+        cover.setContentCompressionResistancePriority(.defaultLow, for:.vertical)
+        sources.add(cover)
+        return cover
+    }
+    func updateUIView(_ view:UIImageView,context:Context) { view.image = image }
+}
+
 private struct AlbumCover: View {
+    let sources:NSHashTable<UIImageView>?
     let entry: DualEntry?
     @State private var image: UIImage?
     @State private var request: PHImageRequestID?
@@ -19,7 +38,12 @@ private struct AlbumCover: View {
             ZStack {
                 Color(white:0.14)
                 if let image = image {
-                    Image(uiImage:image).resizable().scaledToFill()
+                    if let sources = sources {
+                        AlbumGlassCover(image:image,sources:sources)
+                            .frame(width:geo.size.width,height:geo.size.height)
+                    } else {
+                        Image(uiImage:image).resizable().scaledToFill()
+                    }
                 }
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
         }.onAppear {
@@ -38,9 +62,13 @@ private struct AlbumCover: View {
 struct AlbumCatalog: View {
     @ObservedObject var index: AlbumIndex
     let search: Bool
+    let sources:NSHashTable<UIImageView>?
+    let headerHeight:CGFloat
     let select: (String,Set<String>,CGRect?) -> Void
     let tools: (Int) -> Void
-    init(index:AlbumIndex,search:Bool,select:@escaping (String,Set<String>,CGRect?)->Void,tools:@escaping (Int)->Void) {
+    init(index:AlbumIndex,search:Bool,sources:NSHashTable<UIImageView>?,headerHeight:CGFloat,
+         select:@escaping (String,Set<String>,CGRect?)->Void,tools:@escaping (Int)->Void) {
+        self.sources = sources; self.headerHeight = headerHeight
         self.index = index; self.search = search; self.select = select; self.tools = tools
     }
     private var entries:[DualEntry] { index.entries }
@@ -88,7 +116,7 @@ struct AlbumCatalog: View {
                         let origin = anchor.frame(in:.named("albumPage"))
                         Button { select(group.name,Set(group.items.map(\.id)),origin) } label:{
                             ZStack(alignment:.bottomLeading) {
-                                AlbumCover(entry:group.items.first)
+                                AlbumCover(sources:sources,entry:group.items.first)
                                 LinearGradient(colors:[.clear,.black.opacity(0.86)],startPoint:.center,endPoint:.bottom)
                                 VStack(alignment:.leading,spacing:4) {
                                     Image(systemName:group.symbol).font(.headline)
@@ -123,6 +151,13 @@ struct AlbumCatalog: View {
     }
 
     var body: some View {
+        GeometryReader { geometry in
+            page(padding:geometry.safeAreaInsets.top + headerHeight)
+                .ignoresSafeArea(.container,edges:.top)
+        }
+    }
+
+    private func page(padding:CGFloat) -> some View {
         ScrollView {
             VStack(alignment:.leading,spacing:14) {
                 if search {
@@ -151,7 +186,7 @@ struct AlbumCatalog: View {
                         }
                     }
                 }
-            }.padding(.horizontal,14).padding(.top,12).padding(.bottom,116)
+            }.padding(.horizontal,14).padding(.top,padding+12).padding(.bottom,116)
         }.coordinateSpace(name:"albumPage").foregroundColor(.white).preferredColorScheme(.dark)
         .onAppear { focused = search }
         .onReceive(NotificationCenter.default.publisher(for:AlbumIndex.tabChanged)) { note in

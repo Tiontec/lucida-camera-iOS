@@ -8,6 +8,7 @@ import UIKit
 final class FunctionsViewController: UIViewController {
     var onOpenSettings: (() -> Void)?
     var onOpenPalette: (() -> Void)?
+    var onOpenAppleStyle: (() -> Void)?
     var onOpenRatio: (() -> Void)?
     /// 滤镜影调：关掉面板后打开滤镜卡片（录制中由相机页提示并拒绝）
     var onOpenFilter: (() -> Void)?
@@ -354,6 +355,9 @@ final class FunctionsViewController: UIViewController {
         case .openPalette:
             let cb = onOpenPalette
             dismissPanel(overlap: true) { cb?() }
+        case .openAppleStyle:
+            let cb = onOpenAppleStyle
+            dismissPanel { cb?() }
         case .toggleDual:
             guard !dualBusy, let toggle = onToggleDual else { return }
             dualBusy = true
@@ -468,6 +472,8 @@ final class PanelTile: UIControl {
         icon.image = PanelRegistry.symbol(item.symbols, size: 26)
         addSubview(icon)
         label.text = item.title
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.8
         label.textAlignment = .center
         label.font = .systemFont(ofSize: 14, weight: .regular)
         label.isUserInteractionEnabled = false

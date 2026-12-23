@@ -975,6 +975,16 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         v.dualOn = engine.dual
         v.onToggleDual = { [weak self] on, done in self?.setDual(on, done) }
         v.onOpenPalette = { [weak self] in self?.setPalette(true) }
+        v.onOpenAppleStyle = { [weak self] in
+            guard let self = self else { return }
+            guard !self.engine.isRecording, !self.recUI, !self.counting, !self.nightBusy else {
+                self.say("请在拍摄结束后使用苹果摄影风格", 3)
+                return
+            }
+            let panel = UINavigationController(rootViewController: AppleStylePanel())
+            panel.isModalInPresentation = true
+            self.present(panel, animated: true)
+        }
         v.onOpenRatio = { [weak self] in self?.setSpecPanel(true) }
         v.onOpenFilter = { [weak self] in self?.openFilter() }
         v.onOpenPano = { [weak self] in self?.openPano() }
@@ -982,6 +992,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self = self else { return }
             let tools = StudioPanel(style:.insetGrouped)
             tools.skins = skins
+            tools.camera = self.engine
             tools.changed = { [weak self] in
                 self?.applySkin(); self?.applyGlass(); self?.syncButtons(); self?.engine.applyStabilization()
             }

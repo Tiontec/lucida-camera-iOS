@@ -121,7 +121,7 @@ struct PersonalPlan: Codable, Equatable {
         }
         guard rear.valid(catalog.styles), front.valid(catalog.styles),
               catalog.filters.contains(filter), catalog.films.contains(film),
-              (0...1).contains(filmAmount), (0...2).contains(stabilization), pro?.valid != false,
+              (0...1).contains(filmAmount), VideoStabilization(rawValue: stabilization) != nil, pro?.valid != false,
               tools.count == catalog.tools.count, Set(tools) == Set(catalog.tools),
               styles.count == catalog.styles.count, Set(styles) == Set(catalog.styles), styles.first == "standard"
         else { throw PlanError("调色参数、拍摄预设或排列顺序不兼容。") }
@@ -152,6 +152,11 @@ struct PersonalPlan: Codable, Equatable {
         guard core.isSubset(of:settings.keys) else { throw PlanError("方案缺少必要的拍摄参数。") }
         for key in Self.keys.subtracting(settings.keys) {
             settings[key] = SettingsRegistry.item(key)?.def
+        }
+        // The panel gained one tool. Only migrate the exact previous catalog and keep its order.
+        if catalog.tools.contains("appleStyle"), !tools.contains("appleStyle"),
+           tools.count + 1 == catalog.tools.count, Set(tools) == Set(catalog.tools).subtracting(["appleStyle"]) {
+            tools.append("appleStyle")
         }
         try validate(catalog)
     }

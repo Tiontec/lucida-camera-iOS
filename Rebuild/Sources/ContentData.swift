@@ -8,7 +8,17 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.7.6", date: "2026-12-21", group: "new", items: [
+        UpdateEntry(version: "6.8.0", date: "2026-12-23", group: "new", items: [
+            UpdateItem(title: "", body: "「图库、精选集、搜索」与「年、月、全部」两排的底座和滑块在液态玻璃模式下都能折射下方照片。长按或拖动时突出滑块，文字与图标保持原尺寸。原地长按松开只预览，横拖松开切换。"),
+            UpdateItem(title: "", body: "照片向上滚动时会经过悬浮标题和按钮下方，顶部不再预留固定黑条。主标签按位置切换，右侧页面从右进入，反向从左进入。保留年月缩放和精选集卡片原位展开。"),
+            UpdateItem(title: "", body: "iOS 26 系统液态玻璃使用原生清透材质。经典折射和较早系统使用已显示的照片缩略图计算折射。保留毛玻璃、纯色和辅助功能选项。"),
+            UpdateItem(title: "", body: "多功能面板新增「苹果摄影风格」。从「照片」或「文件」选取不超过 35 MB 的原始 HEIC，本地补充风格信息，另存到系统照片或导出文件。保留原片、相册原有入口和基础调色盘。实况只处理静帧。系统「照片」能否在编辑时显示摄影风格取决于原图、机型和系统。"),
+            UpdateItem(title: "", body: "在「多功能面板 → 电影模式 → 运动防抖」新增「运动」。优先选择苹果扩展增强或扩展防抖，显示前后镜头实际档位。受限时退回增强、标准或关闭。更强防抖可能收窄视野并增加预览延迟，效果取决于当前镜头和拍摄规格。"),
+            UpdateItem(title: "", body: "旧个人方案保留工具顺序，新入口追加到末尾。新方案可记住运动档。"),
+            UpdateItem(title: "", body: "「版本更新」点整行或右箭头即可在原处展开、收起更新内容，可同时对照多个版本。检查更新后也在当前页显示说明。"),
+            UpdateItem(title: "", body: "「关于澄影」新增可点按重播的镜头动效，介绍非线性丝滑变焦、360° 全景与双摄片门全开的原创设计，提供作者 GitHub、源码、问题反馈和第三方许可入口。"),
+        ]),
+        UpdateEntry(version: "6.7.6", date: "2026-12-21", group: "old", items: [
             UpdateItem(title: "", body: "相册底部「图库、精选集、搜索」和「年、月、全部」的选中底色放在图文下方。静止、点按切换和松手归位时，图标和文字均以原尺寸显示。"),
             UpdateItem(title: "", body: "液态玻璃模式下，长按或横向拖动才会出现折射。长按后原地松手可预览而不切换，拖到其他选项松手再切换。"),
             UpdateItem(title: "", body: "抬手、取消、离开页面或切到后台时立即关闭透镜，清除局部放大画面。iOS 26 系统模式使用原生玻璃，经典折射及较早系统使用局部放大，保留减少动态效果和减少透明度。"),
@@ -671,14 +681,14 @@ enum ContentData {
     static let aboutTitle = "澄影"
     static let aboutVerPrefix = "LUCIDA · 版本 "
     static let aboutSections: [AboutSection] = [
-        AboutSection(heading: "澄影是什么", paragraph: "澄影是一台把「取景器」放在最中间的相机：整套界面用液态玻璃做成，变焦转盘从 0.5× 一路连续拉到 100×，换镜头像苹果相机一样不黑屏；拍照、录像、实况、360° 全景和相册编辑都在同一个页面里完成，不用来回切应用。"),
-        AboutSection(heading: "拍摄", paragraph: "分辨率 720p / 1080p / 4K，帧率 24 / 30 / 60，另有片门全开和多种宽高比；点一下画面对焦，长按锁定曝光与对焦（iPhone 原生 App 里由系统直接对焦，网页版取决于浏览器是否开放）。实况可以选 3 / 5 / 6 / 8 秒，拍的时候时间和「合成中」会显示在灵动岛里。全景用陀螺仪定位，对准圆圈自动拍，拍完拼成可拖动查看的球面全景。"),
-        AboutSection(heading: "调色与风格", paragraph: "摄影风格内置 13 个预设，在取景框里左右滑动切换；调色盘横向调颜色浓淡、纵向调画面明暗，底部滑条控制强度，还有电影档、滤镜和 LUT 导入。调色现在同时作用于取景预览、照片、视频和实况，并且会替你留一份未调色的原片，相册里随时可以「还原原色」。"),
-        AboutSection(heading: "相册与编辑", paragraph: "拍好的内容先进入澄影自己的相册，可以继续调色、加水印、打马赛克，也能用 AI 做扩图和删除；之后再决定保存到系统相册或导出文件。iPhone 原生 App 能直接把照片、视频和真正的实况照片写入系统相册，并支持 HEIF 与 ProRAW 拍照。"),
-        AboutSection(heading: "运行方式与隐私", paragraph: "手机版和手表版是网页，用浏览器打开即可，也可以添加到主屏幕全屏使用；iOS 原生版把同一套界面装进原生外壳。照片和视频默认只保存在你的设备上，只有你主动用 AI 扩图这类联网功能时，相关图片才会发给你自己配置的服务。"),
+        AboutSection(heading: "非线性丝滑变焦", paragraph: "从 1× 推到 2×，与从 10× 推到 11×，画面变化的幅度很不一样。澄影把转盘与取景画面的运动分开计算。手指先带动刻度，镜头按视角变化的比例加速和减速。中途反向，画面就从眼前这一帧跟着你回头。"),
+        AboutSection(heading: "360° 全景", paragraph: "抬头拍天顶，低头补脚下。澄影把球面拆成一圈圈取景目标，按镜头视场安排间距。可以跟随圆圈定位，也能用白框手动对齐。拍完拼成可拖动的球面，导出 .sphere 后还能在另一端继续查看。"),
+        AboutSection(heading: "双摄片门全开", paragraph: "记录眼前的风景，也留下镜头背后的反应。澄影为前后两颗摄像头分别选择 4:3 取景规格，再把两幅画面组合起来。可用分辨率和帧率取决于设备同时驱动两颗镜头的能力。"),
+        AboutSection(heading: "拍摄与调色", paragraph: "澄影使用原生相机界面。拍照、录像或录制实况时，可以在取景框中切换摄影风格，打开调色盘调整明暗、颜色和强度。相册中还可以编辑、加水印和另存副本。"),
+        AboutSection(heading: "照片与隐私", paragraph: "苹果摄影风格转换在本机完成，只另存新副本。开启拍摄位置并授权后，分享原图可能一并分享位置。使用联网功能前，请确认所选服务与要发送的内容。"),
     ]
     static let devName = "雾峥奕"
-    static let devSub = "DEVELOPER · 澄影开发者"
+    static let devSub = "澄影开发者 · GitHub @Tiontec"
 
     static let donateHeroTitle = "赞赏支持"
     static let donateHeroSub = "感谢每一位支持者"

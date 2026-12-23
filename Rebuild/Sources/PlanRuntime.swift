@@ -16,6 +16,9 @@ struct PlanRuntime {
         if lut == nil && plan.lutHash != nil { lines.append("未找到配套 LUT，将使用原画面。") }
         if plan.settings["dualOn"] == "1" && !DualCamEngine.isSupported { lines.append("设备不支持双摄，将改用单摄。") }
         if let profile = plan.studio,StudioLimits.issue(profile) != nil { lines.append("当前设备或镜头未确认此实况规格，可能恢复兼容设置。") }
+        if plan.stabilization == VideoStabilization.motion.rawValue {
+            lines.append("运动防抖会裁切画面。实际档位随镜头和拍摄规格变化，可在电影模式里查看。")
+        }
         if plan.pro != nil { lines.append("会同时替换专业模式中保存的预设。") }
         return lines
     }

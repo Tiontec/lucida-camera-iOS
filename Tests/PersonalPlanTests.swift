@@ -9,6 +9,21 @@ enum SettingsStore {
 @main
 enum PersonalPlanTests {
     static func main() throws {
+        typealias Mode = VideoStabilization
+        precondition(Mode.allCases.map(\.rawValue) == [0, 1, 2, 3])
+        precondition(Mode.off.choose { _ in true } == .off)
+        precondition(Mode.standard.choose { _ in true } == .standard)
+        precondition(Mode.enhanced.choose { _ in true } == .cinematic)
+        precondition(Mode.enhanced.choose { $0 != .cinematic } == .standard)
+        precondition(Mode.motion.choose { _ in true } == .extendedEnhanced)
+        precondition(Mode.motion.choose { $0 != .extendedEnhanced } == .extended)
+        precondition(Mode.motion.choose { $0 == .cinematic || $0 == .standard } == .cinematic)
+        precondition(Mode.motion.choose { $0 == .standard } == .standard)
+        precondition(Mode.motion.choose { _ in false } == .off)
+        precondition(Mode.motion.status(.standard).contains("回退"))
+        precondition(Mode.motion.status(.off).contains("未启用"))
+        print("PASS motion stabilization, format fallback and actual-state labels")
+
         var profile = StudioProfile()
         let rgb = StudioCube(profile).rgb(0.5,0.2,0.8)
         precondition(abs(rgb[0]-0.5)<0.0001 && abs(rgb[1]-0.2)<0.0001 && abs(rgb[2]-0.8)<0.0001)
@@ -97,6 +112,25 @@ enum PersonalPlanTests {
         precondition(renamed.count == 2 && renamed.contains { $0.plan == rename })
         print("PASS round-trip with \(settings.count) settings, pro, color, save, conflict, rename")
         let input = root.appendingPathComponent("sample.json")
+        let current = PersonalPlan.Catalog(styles:catalog.styles, filters:catalog.filters,
+                                           tools:catalog.tools + ["appleStyle"], films:catalog.films)
+        var previous = plan
+        previous.tools.reverse()
+        try previous.json().write(to:input)
+        var withMotion = try PersonalPlan.read(input,catalog:current)
+        precondition(withMotion.tools == ["skin", "pro", "appleStyle"] && withMotion.stabilization == 2)
+        withMotion.stabilization = 3
+        try withMotion.json().write(to:input)
+        let newPlan = try PersonalPlan.read(input,catalog:current)
+        precondition(newPlan == withMotion)
+        for invalid in [-1,4] {
+            var bad = withMotion
+            bad.stabilization = invalid
+            do { try bad.validate(current); preconditionFailure("invalid stabilization") } catch is PlanError {}
+        }
+        previous.tools = ["skin", "skin"]
+        do { try previous.migrate(current); preconditionFailure("duplicate tool accepted") } catch is PlanError {}
+        print("PASS motion plan roundtrip, legacy panel order, duplicate and invalid stabilization rejection")
         var old = plan
         old.settings.removeValue(forKey:"uiScale")
         try old.json().write(to:input)

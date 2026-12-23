@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "6.7.6"
-    CURRENT_PROJECT_VERSION: "75"
+    MARKETING_VERSION: "6.8.0"
+    CURRENT_PROJECT_VERSION: "76"
     DEVELOPMENT_TEAM: ""
     ENABLE_BITCODE: NO
 targets:
@@ -24,6 +24,10 @@ targets:
       - path: Rebuild/Resources/StyleBridge.html
         buildPhase: resources
       - path: LICENSES/Shalielie-MIT.txt
+        buildPhase: resources
+      - path: LICENSES/DistortionWaves-MIT.txt
+        buildPhase: resources
+      - path: LICENSES/MI-GAN-MIT.txt
         buildPhase: resources
       - path: Rebuild/Resources/Assets.xcassets
     settings:

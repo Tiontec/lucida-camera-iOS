@@ -46,6 +46,44 @@ enum AlbumNavigationTests {
                 precondition(strip.target(x+13) == x)
             }
         }
+        for centers:[CGFloat] in [[44,130,216],[216,130,44]] {
+            for i in 0...2 {
+                for j in 0...2 {
+                    let x = centers[i], target = centers[j]
+                    let side = AlbumPageMotion.entrance(from:x,to:target,reduced:false)
+                    precondition(side == (x == target ? nil : (x < target ? .right : .left)))
+                    precondition(AlbumPageMotion.entrance(from:x,to:target,reduced:true) == nil)
+                }
+            }
+        }
+        precondition(AlbumPageMotion.entrance(from:.nan,to:5,reduced:false) == nil)
+        for height:CGFloat in [480,568,844,932] {
+            for safeTop:CGFloat in [20,47,59] {
+                for safeBottom:CGFloat in [0,34] {
+                    for banner:CGFloat in [0,52] {
+                        let header = safeTop+68+banner
+                        let visible = AlbumVisibleArea(headerBottom:header,safeBottom:safeBottom)
+                        let top = visible.clamped(-10000,contentHeight:2300,height:height)
+                        let end = visible.clamped(10000,contentHeight:2300,height:height)
+                        precondition(top < 0 && end > 0 && -top > header)
+                        let first = visible.unobscured(CGRect(x:0,y:top,width:320,height:height))
+                        let last = visible.unobscured(CGRect(x:0,y:end,width:320,height:height))
+                        precondition(first.height > 0 && first.minY == 0 && last.maxY == 2300)
+                        precondition(visible.clamped(10000,contentHeight:25,height:height) == top)
+                    }
+                }
+            }
+        }
+        let slot = CGRect(x:-30,y:47,width:134,height:158)
+        for size in [CGSize(width:720,height:1280),CGSize(width:240,height:100),CGSize(width:42,height:42)] {
+            guard let rect = AlbumDockProjection.fill(size,tile:slot) else { fatalError() }
+            precondition(abs(rect.midX-slot.midX)<0.001 && abs(rect.midY-slot.midY)<0.001)
+            precondition(rect.insetBy(dx:-0.001,dy:-0.001).contains(slot))
+            precondition(abs(rect.width/rect.height-size.width/size.height)<0.001)
+        }
+        precondition(AlbumDockProjection.fill(.zero,tile:slot) == nil)
+        precondition(AlbumDockProjection.fill(slot.size,tile:.zero) == nil)
+        print("PASS physical tab directions, reduced motion, floating header safe areas and lens crops")
         for from in 0...2 {
             for to in 0...2 {
                 var touch = AlbumDockTouch.idle

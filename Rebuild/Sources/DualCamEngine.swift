@@ -83,6 +83,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     private(set) var backDevice: AVCaptureDevice?
     private(set) var frontDevice: AVCaptureDevice?
+    private var stabilizationObservers = [NSKeyValueObservation]()
     private var backOut = AVCaptureVideoDataOutput()
     private var frontOut = AVCaptureVideoDataOutput()
     private var audioOut = AVCaptureAudioDataOutput()
@@ -378,6 +379,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     private func resetSession() {
+        stabilizationObservers.removeAll()
         if dual && !(session is AVCaptureMultiCamSession) {
             if session.isRunning { session.stopRunning() }
             session = AVCaptureMultiCamSession()
@@ -666,21 +668,61 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    func applyStabilization() {
+    /// Both lenses use backOut in single-camera mode. Ask the device feeding this
+    /// connection, without lowering the frame rate or changing the active format.
+    func applyStabilization(report: ((String) -> Void)? = nil) {
         sessionQueue.async {
-            for (output,device) in [(self.backOut,self.backDevice),(self.frontOut,self.frontDevice)] {
-                guard let c = output.connection(with:.video), c.isVideoStabilizationSupported,
-                      let format = device?.activeFormat else { continue }
-                let mode = Cinema.stabilizer
-                if mode == 2 && format.isVideoStabilizationModeSupported(.cinematic) {
-                    c.preferredVideoStabilizationMode = .cinematic
-                } else if mode > 0 && format.isVideoStabilizationModeSupported(.standard) {
-                    c.preferredVideoStabilizationMode = .standard
-                } else { c.preferredVideoStabilizationMode = .off }
+            self.stabilizationObservers.removeAll()
+            let preference = VideoStabilization(rawValue: Cinema.stabilizer) ?? .off
+            let outputs = self.dual ? [self.backOut, self.frontOut] : [self.backOut]
+            for output in outputs {
+                guard let connection = output.connection(with: .video),
+                      let input = connection.inputPorts.first?.input as? AVCaptureDeviceInput else { continue }
+                if connection.isVideoStabilizationSupported {
+                    let format = input.device.activeFormat
+                    let level = preference.choose { candidate in
+                        guard let mode = candidate.systemMode else { return false }
+                        return format.isVideoStabilizationModeSupported(mode)
+                    }
+                    let mode = level.systemMode ?? .off
+                    if connection.preferredVideoStabilizationMode != mode {
+                        connection.preferredVideoStabilizationMode = mode
+                    }
+                }
+                // AVFoundation can switch modes after configuration. Only observe while the controls are open.
+                if let notify = report {
+                    let watcher = connection.observe(\.activeVideoStabilizationMode, options: [.new]) { [weak self] _, _ in
+                        self?.sessionQueue.async { [weak self] in self?.reportStabilization(notify) }
+                    }
+                    self.stabilizationObservers.append(watcher)
+                }
             }
+            if let notify = report { self.reportStabilization(notify) }
         }
     }
-    func start() { applyStabilization(); sessionQueue.async { if !self.session.isRunning { self.session.startRunning() } } }
+
+    private func reportStabilization(_ notify: @escaping (String) -> Void) {
+        let preference = VideoStabilization(rawValue: Cinema.stabilizer) ?? .off
+        let outputs = dual ? [backOut, frontOut] : [backOut]
+        var lines = [String]()
+        for output in outputs {
+            guard let connection = output.connection(with: .video),
+                  let input = connection.inputPorts.first?.input as? AVCaptureDeviceInput else { continue }
+            let lens = input.device.position == .front ? "前置" : "后置"
+            let active = VideoStabilization.Level.actual(connection.activeVideoStabilizationMode)
+            let status = active.map(preference.status) ?? "系统防抖"
+            lines.append(lens + " · " + status)
+        }
+        let message = session.isRunning && !lines.isEmpty ? lines.joined(separator: "\n") : "相机会话未就绪，暂时无法确认实际档位。"
+        DispatchQueue.main.async { notify(message) }
+    }
+
+    func start() {
+        sessionQueue.async {
+            if !self.session.isRunning { self.session.startRunning() }
+            self.applyStabilization()
+        }
+    }
     func stop(completion: (() -> Void)? = nil) {
         sessionQueue.async {
             if self.session.isRunning { self.session.stopRunning() }

@@ -145,3 +145,40 @@ struct AlbumCardGeometry {
         radius = min(21,card.height/2)/zoom
     }
 }
+
+/// 仅底栏的主标签按屏幕中的实际顺序横移。日期和卡片另有各自的动效。
+enum AlbumPageMotion {
+    enum Entrance { case left, right }
+    static func entrance(from x:CGFloat, to target:CGFloat, reduced:Bool) -> Entrance? {
+        guard !reduced, x.isFinite, target.isFinite, x != target else { return nil }
+        return target > x ? .right : .left
+    }
+}
+
+/// 沉浸式布局中，滚动内容可以穿过顶栏，但首尾必须能完全移出控件遮挡范围。
+struct AlbumVisibleArea {
+    let top:CGFloat
+    let bottom:CGFloat
+    init(headerBottom:CGFloat,safeBottom:CGFloat) {
+        top = max(0,headerBottom)+4
+        bottom = max(0,safeBottom)+122
+    }
+    func unobscured(_ bounds:CGRect) -> CGRect {
+        let lo = min(bounds.maxY, bounds.minY+top)
+        return CGRect(x:bounds.minX,y:lo,width:bounds.width,height:max(0,bounds.maxY-bottom-lo))
+    }
+    func clamped(_ offset:CGFloat,contentHeight:CGFloat,height:CGFloat) -> CGFloat {
+        max(-top,min(offset,contentHeight-height+bottom))
+    }
+}
+
+/// 只在导航栏的可见范围重用小图。与 UIImageView.scaleAspectFill 一样居中裁切。
+enum AlbumDockProjection {
+    static func fill(_ size:CGSize, tile:CGRect) -> CGRect? {
+        guard size.width > 0,size.height > 0,!tile.isEmpty,
+              size.width.isFinite,size.height.isFinite else { return nil }
+        let scale = max(tile.width/size.width,tile.height/size.height)
+        return CGRect(x:tile.midX-size.width*scale/2,y:tile.midY-size.height*scale/2,
+                      width:size.width*scale,height:size.height*scale)
+    }
+}

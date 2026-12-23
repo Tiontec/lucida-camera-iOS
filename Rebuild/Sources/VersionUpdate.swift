@@ -91,6 +91,7 @@ extension SettingsPageViewController {
             guard value.isEmpty || CameraRelease.validURL(value) != nil else {
                 self?.panoAlert("地址无效","请输入 HTTPS 地址。"); return
             }
+            self?.checkedRelease = nil
             UserDefaults.standard.set(value,forKey:CameraRelease.key)
             self?.rebuild()
         })
@@ -117,13 +118,11 @@ extension SettingsPageViewController {
                     let new = try release.newer(than:AppInfo.version)
                     try Task.checkCancellation()
                     wait.dismiss(animated:true) {
-                        let title = (new ? "发现新版本 " : "已经是最新版本 · ") + release.version
-                        let body = (release.body ?? "").split(separator:"\n").map(String.init)
-                        let box = ReadingSheet()
-                        box.heading = title
-                        box.lines = body.isEmpty ? ["此版本未填写更新说明。"] : body
-                        if new { box.update = { [weak self] in self?.downloadRelease(release,url) } }
-                        self.present(box,animated:true)
+                        self.checkedRelease = (release, url, new)
+                        self.versionExpanded.insert(new ? "online" : "installed")
+                        self.rebuild()
+                        UIAccessibility.post(notification:.announcement, argument:
+                            (new ? "发现新版本 " : "已是最新版本 ") + release.version)
                     }
                 } catch {
                     if !Task.isCancelled { wait.dismiss(animated:true) { self.panoAlert("检查失败",error.localizedDescription) } }
@@ -133,7 +132,7 @@ extension SettingsPageViewController {
         }
     }
 
-    private func downloadRelease(_ release: CameraRelease, _ endpoint: URL) {
+    func downloadRelease(_ release: CameraRelease, _ endpoint: URL) {
         let wait = UIAlertController(title:"正在下载并校验 IPA…",message:"下载后会打开「文件」。保存完成后需自行签名安装。",preferredStyle:.alert)
         present(wait,animated:true) {
             let task = Task {

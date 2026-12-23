@@ -77,6 +77,8 @@ final class SettingsPageViewController: UIViewController, UIScrollViewDelegate {
     var expandedLogKeys = Set<String>()
     /// 版本更新页：旧版记录（11.x）是否展开（默认折叠）
     var versionOldExpanded = false
+    var versionExpanded = Set(["installed"])
+    var checkedRelease: (release: CameraRelease, endpoint: URL, newer: Bool)?
 
     init(ctx: SettingsContext, kind: SettingsPageKind) {
         self.ctx = ctx

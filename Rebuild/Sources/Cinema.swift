@@ -61,7 +61,9 @@ enum Cinema {
         set { defaults.set(newValue,forKey:"film.power") }
     }
     static var sharp: Bool { defaults.bool(forKey:"film.sharp") }
-    static var stabilizer:Int { defaults.integer(forKey:"film.stabilizer") }
+    static var stabilizer: Int {
+        (VideoStabilization(rawValue: defaults.integer(forKey: "film.stabilizer")) ?? .off).rawValue
+    }
     static var files:[String] {
         ((try? FileManager.default.contentsOfDirectory(atPath:root.path)) ?? []).filter { $0.hasSuffix(".lut") }.sorted()
     }
@@ -113,6 +115,8 @@ enum Cinema {
 final class StudioPanel: UITableViewController, UIDocumentPickerDelegate {
     var skins = false
     var changed: (() -> Void)?
+    weak var camera: DualCamEngine?
+    private var stabilizationResult = "正在确认实际档位…"
     private let slider = UISlider()
     private var names:[String] = []
     private var looks:[String] = []
@@ -124,7 +128,17 @@ final class StudioPanel: UITableViewController, UIDocumentPickerDelegate {
         slider.minimumValue = 0; slider.maximumValue = 1; slider.value = Float(Cinema.amount)
         slider.addTarget(self,action:#selector(power),for:.valueChanged)
         refresh()
+        if !skins { updateStabilization() }
     }
+
+    private func updateStabilization() {
+        camera?.applyStabilization { [weak self] message in
+            guard let self = self, self.stabilizationResult != message else { return }
+            self.stabilizationResult = message
+            self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
+        }
+    }
+
     private func refresh() {
         if skins {
             names = ((try? FileManager.default.contentsOfDirectory(atPath:SkinLibrary.folder.path)) ?? []).filter { $0.hasSuffix(".lskin") }
@@ -139,14 +153,16 @@ final class StudioPanel: UITableViewController, UIDocumentPickerDelegate {
     @objc private func power() { Cinema.amount = Double(slider.value) }
     override func numberOfSections(in tableView:UITableView)->Int { skins ? 2 : 4 }
     override func tableView(_ tableView:UITableView,numberOfRowsInSection section:Int)->Int {
-        [looks.count,1,2,3][section]
+        [looks.count,1,2,VideoStabilization.allCases.count][section]
     }
     override func tableView(_ tableView:UITableView,titleForHeaderInSection section:Int)->String? {
         [skins ? "选择皮肤" : "电影影调 · 同步取景和拍摄","本地文件","画面","运动防抖 · 以相机支持为准"][section]
     }
     override func tableView(_ tableView:UITableView,titleForFooterInSection section:Int)->String? {
         if section == 1 { return skins ? "兼容 .lskin 的颜色、卡片、壁纸和角色图片。角色开关在界面设置中。" : "支持 .cube、平铺 LUT 图片、ZIP。向左划可移除导入项。" }
-        if section == 3 { return "增强防抖会裁切画面，部分双摄和高帧规格不支持。" }
+        if section == 3 {
+            return "实际生效\n" + stabilizationResult + "\n\n增强和运动会裁切视野，可能增加取景延迟。运动优先使用系统扩展防抖，镜头、双摄或帧率受限时，依次尝试增强、标准或关闭。"
+        }
         return nil
     }
     override func tableView(_ tableView:UITableView,cellForRowAt ip:IndexPath)->UITableViewCell {
@@ -166,7 +182,7 @@ final class StudioPanel: UITableViewController, UIDocumentPickerDelegate {
                 cell.accessoryView = group
             } else { cell.textLabel?.text = "智能锐化"; cell.accessoryType = Cinema.sharp ? .checkmark : .none }
         default:
-            cell.textLabel?.text = ["关闭","标准","增强"][i]; cell.accessoryType = Cinema.stabilizer == i ? .checkmark : .none
+            cell.textLabel?.text = VideoStabilization.allCases[i].title; cell.accessoryType = Cinema.stabilizer == i ? .checkmark : .none
         }
         return cell
     }
@@ -182,7 +198,10 @@ final class StudioPanel: UITableViewController, UIDocumentPickerDelegate {
             let picker = UIDocumentPickerViewController(forOpeningContentTypes:[.data],asCopy:true)
             picker.delegate = self; present(picker,animated:true); return
         case 2: if i == 1 { Cinema.defaults.set(!Cinema.sharp,forKey:"film.sharp") }
-        default: Cinema.defaults.set(i,forKey:"film.stabilizer")
+        default:
+            Cinema.defaults.set(VideoStabilization.allCases[i].rawValue, forKey:"film.stabilizer")
+            stabilizationResult = "正在确认实际档位…"
+            updateStabilization()
         }
         tableView.reloadData()
     }
