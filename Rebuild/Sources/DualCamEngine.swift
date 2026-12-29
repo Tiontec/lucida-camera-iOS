@@ -165,8 +165,13 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var recordAudio = false
     private var recURL: URL?
     private var started = false
-    private var startPTS = CMTime.invalid
-    private(set) var isRecording = false
+    private var startPTS = CMTime.invalid   // 和 aIn 一样，仅在 audioQueue 读写
+    private var recording = false
+    private(set) var isRecording: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return recording }
+        set { lock.lock(); recording = newValue; lock.unlock() }
+    }
+    private var recordingFailed: (() -> Void)?
     private var failMsg: String?
 
     // 实况：一路连续编码 + 压缩样本库（见 LiveEncoder.swift），每张实况只是库里的一个时间窗口
@@ -380,6 +385,9 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     private func resetSession() {
         stabilizationObservers.removeAll()
+        pressureObs.removeAll()
+        throttled = false
+        pinned.removeAll()
         if dual && !(session is AVCaptureMultiCamSession) {
             if session.isRunning { session.stopRunning() }
             session = AVCaptureMultiCamSession()
@@ -411,7 +419,92 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         return best
     }
 
-    private func setFormat(_ d: AVCaptureDevice, _ f: AVCaptureDevice.Format, fps: Int) throws {
+    // 只在 sessionQueue 上读写。交出硬件后，旧会话的错误和延迟任务不能抢回相机。
+    private var wantsRunning = false
+    private var lastRecovery = -Double.infinity
+    private var sessionGeneration = 0
+    private var focusGeneration = 0
+
+    /// 每颗摄像头最后一次由本引擎设定的规格（只在 sessionQueue 上读写）
+    private var pinned: [String: (format: AVCaptureDevice.Format, fps: Int)] = [:]
+
+    /// 专业模式、360° 全景会用同一颗摄像头，并改掉它的规格和手动参数。本引擎用 .inputPriority，
+    /// 会话重新启动时系统不会替我们改回来：专业模式的 .photo 预设留下 1200 万像素规格，取景逐帧合成就会很卡。
+    private func restoreDevices() {
+        let used = session.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device }.filter { $0.hasMediaType(.video) }
+        guard !used.isEmpty else { return }
+        session.beginConfiguration()
+        for d in used {
+            if let want = pinned[d.uniqueID] {
+                let fps = throttled && want.fps > 30 && supportsThirty(want.format) ? 30 : want.fps
+                let t = CMTime(value: 1, timescale: CMTimeScale(fps))
+                if d.activeFormat != want.format || d.activeVideoMinFrameDuration != t || d.activeVideoMaxFrameDuration != t {
+                    AppLog.info("相机", "恢复取景规格 \(fps) 帧")
+                    do { try setFormat(d, want.format, fps: fps, remember: false) }
+                    catch { AppLog.warn("相机", "恢复取景规格失败：\(error.localizedDescription)") }
+                }
+            }
+            guard (try? d.lockForConfiguration()) != nil else { continue }
+            let center = CGPoint(x: 0.5, y: 0.5)
+            if d.isExposurePointOfInterestSupported { d.exposurePointOfInterest = center }
+            if d.isFocusPointOfInterestSupported { d.focusPointOfInterest = center }
+            if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+            d.setExposureTargetBias(0, completionHandler: nil)
+            if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
+            if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+            d.unlockForConfiguration()
+        }
+        session.commitConfiguration()
+        for device in used { applyZoom(back: device.position == .back) }
+    }
+
+    /// 双摄开起来后看一眼前置画面，把实际规格和画面情况记进故障日记。
+    /// 整幅几乎是同一个颜色时提示用户：多半是镜头被挡住（手指透光呈暗红色），也可能是前置没有正常出图。
+    private func checkFrontPicture() {
+        guard let multi = session as? AVCaptureMultiCamSession else { return }
+        let generation = sessionGeneration
+        let cost = multi.hardwareCost
+        let spec = info
+        sessionQueue.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self = self, self.sessionGeneration == generation, self.session.isRunning,
+                  !self.session.isInterrupted else { return }
+            self.lock.lock(); let f = self.lastFront; self.lock.unlock()
+            guard let front = f else {
+                AppLog.warn("双摄", "\(spec)，负载 \(cost)，前置没有画面")
+                DispatchQueue.main.async { self.onPressure?("前置摄像头没有出图，请关闭双摄后重试；仍然如此请导出故障日记") }
+                return
+            }
+            guard let (mean, spread) = Self.lumaSpread(front) else {
+                AppLog.warn("双摄", "前置帧不可读取，跳过亮度检测")
+                return
+            }
+            AppLog.info("双摄", "\(spec)，负载 \(cost)，前置亮度 \(Int(mean))，起伏 \(Int(spread))")
+            if spread < 6 {
+                DispatchQueue.main.async { self.onPressure?("前置画面几乎是单一颜色，请检查前摄是否被手指、贴膜或手机壳挡住") }
+            }
+        }
+    }
+
+    /// BGRA 画面抽样 16×16 点：亮度平均值和标准差
+    private static func lumaSpread(_ pb: CVPixelBuffer) -> (Double, Double)? {
+        guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), row = CVPixelBufferGetBytesPerRow(pb)
+        guard w > 0, h > 0, row >= w * 4, let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        var values = [Double]()
+        for j in 0..<16 {
+            for i in 0..<16 {
+                let p = base.advanced(by: (h * (2 * j + 1) / 32) * row + (w * (2 * i + 1) / 32) * 4).assumingMemoryBound(to: UInt8.self)
+                values.append(0.114 * Double(p[0]) + 0.587 * Double(p[1]) + 0.299 * Double(p[2]))
+            }
+        }
+        let mean = values.reduce(0, +) / Double(values.count)
+        let variance = values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(values.count)
+        return (mean, variance.squareRoot())
+    }
+
+    private func setFormat(_ d: AVCaptureDevice, _ f: AVCaptureDevice.Format, fps: Int, remember: Bool = true) throws {
         try d.lockForConfiguration()
         defer { d.unlockForConfiguration() }
         d.activeFormat = f
@@ -419,6 +512,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let t = CMTime(value: 1, timescale: CMTimeScale(fps))
         d.activeVideoMinFrameDuration = t
         d.activeVideoMaxFrameDuration = t
+        if remember { pinned[d.uniqueID] = (f, fps) }
     }
 
     private func build(back: AVCaptureDevice, front: AVCaptureDevice, spec s: DualSpec, wantAudio: Bool) throws {
@@ -636,9 +730,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func reconfigure(_ want: DualSpec, targetBackZoom: CGFloat? = nil, revert: (() -> Void)? = nil, completion: @escaping (String, String?) -> Void) {
         sessionQueue.async {
             let old = self.spec
-            if self.session.isRunning { self.session.stopRunning() }
-            self.lock.lock(); self.lastBack = nil; self.lastFront = nil; self.lock.unlock()
-            self.dataQueue.sync { self.flushLiveJobs(); self.liveEnc?.shutdown(); self.liveEnc = nil; self.liveLastPTS = .invalid }
+            self.pauseCapture()
             // 物理镜头回退路径：只清待显示帧，保持上一帧直至新相机有图。
             self.previewLayer.flush()
             let keepBack = self.backZoom, keepFront = self.frontZoom
@@ -655,6 +747,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 self.applyZoom(back:true)
                 self.applyZoom(back:false)
                 self.session.startRunning(); self.applyStabilization()
+                self.checkFrontPicture()
                 DispatchQueue.main.async { completion(note, nil) }
             } catch {
                 let msg = (error as? DualError)?.message ?? error.localizedDescription
@@ -663,6 +756,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 self.backZoom = keepBack; self.frontZoom = keepFront
                 self.applyZoom(back:true); self.applyZoom(back:false)
                 self.session.startRunning(); self.applyStabilization()
+                self.checkFrontPicture()
                 DispatchQueue.main.async { completion("", msg) }
             }
         }
@@ -717,15 +811,48 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         DispatchQueue.main.async { notify(message) }
     }
 
-    func start() {
+    func start(recovering failedSession: AVCaptureSession? = nil) {
         sessionQueue.async {
-            if !self.session.isRunning { self.session.startRunning() }
+            if let failed = failedSession {
+                guard self.wantsRunning, failed === self.session, !self.session.isRunning else { return }
+                let now = CACurrentMediaTime()
+                guard now - self.lastRecovery > 2 else {
+                    DispatchQueue.main.async { self.onPressure?("相机未能恢复，请关闭后重新打开") }
+                    return
+                }
+                self.lastRecovery = now
+                self.pauseCapture()
+            } else { self.lastRecovery = -Double.infinity }
+            self.wantsRunning = true
+            if !self.session.isRunning {
+                self.restoreDevices()
+                self.session.startRunning()
+                self.checkFrontPicture()
+            }
             self.applyStabilization()
         }
     }
+
+    private func pauseCapture() {
+        sessionGeneration &+= 1
+        focusGeneration &+= 1
+        if session.isRunning { session.stopRunning() }
+        // 等旧回调退场后再清空，避免回到拍照页拍到上次的前置小窗或实况片段。
+        frontQueue.sync {}
+        dataQueue.sync {
+            flushLiveJobs()
+            liveEnc?.shutdown()
+            liveEnc = nil
+            liveLastPTS = .invalid
+            dragBase = nil
+            lock.lock(); lastBack = nil; lastFront = nil; lock.unlock()
+        }
+    }
+
     func stop(completion: (() -> Void)? = nil) {
         sessionQueue.async {
-            if self.session.isRunning { self.session.stopRunning() }
+            self.wantsRunning = false
+            self.pauseCapture()
             if let done = completion { DispatchQueue.main.async(execute: done) }
         }
     }
@@ -741,7 +868,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     func setTorch(_ on: Bool) {
         guard let d = backDevice, d.hasTorch else { return }
-        try? d.lockForConfiguration()
+        guard d.isTorchModeSupported(on ? .on : .off), (try? d.lockForConfiguration()) != nil else { return }
         d.torchMode = on ? .on : .off
         d.unlockForConfiguration()
     }
@@ -767,7 +894,9 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// 对焦 + 测光到某点；lock = true 时锁定对焦和曝光
     func focus(back: Bool, at p: CGPoint, lock: Bool) {
         sessionQueue.async {
-            guard let d = self.dev(back) else { return }
+            guard self.wantsRunning, let d = self.dev(back) else { return }
+            self.focusGeneration &+= 1
+            let generation = self.focusGeneration
             do {
                 try d.lockForConfiguration()
                 if d.isFocusPointOfInterestSupported {
@@ -781,8 +910,9 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 d.unlockForConfiguration()
                 if lock {
                     // 对完焦、测完光后再锁定
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) {
-                        try? d.lockForConfiguration()
+                    self.sessionQueue.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                        guard let self = self, self.focusGeneration == generation, self.session.isRunning,
+                              (try? d.lockForConfiguration()) != nil else { return }
                         if d.isFocusModeSupported(.locked) { d.focusMode = .locked }
                         if d.isExposureModeSupported(.locked) { d.exposureMode = .locked }
                         d.unlockForConfiguration()
@@ -794,8 +924,8 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     func resetFocus(back: Bool) {
         sessionQueue.async {
-            guard let d = self.dev(back) else { return }
-            try? d.lockForConfiguration()
+            self.focusGeneration &+= 1
+            guard self.wantsRunning, let d = self.dev(back), (try? d.lockForConfiguration()) != nil else { return }
             if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
             if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
             d.setExposureTargetBias(0, completionHandler: nil)
@@ -810,11 +940,10 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     func setBias(back: Bool, _ v: Float) {
         sessionQueue.async {
-            guard let d = self.dev(back) else { return }
-            try? d.lockForConfiguration()
+            guard self.wantsRunning, v.isFinite, let d = self.dev(back), (try? d.lockForConfiguration()) != nil else { return }
             // 曝光已锁定时，先让它重新收敛一次再自动锁回，否则曝光补偿不生效
             if d.exposureMode == .locked, d.isExposureModeSupported(.autoExpose) { d.exposureMode = .autoExpose }
-            d.setExposureTargetBias(v, completionHandler: nil)
+            d.setExposureTargetBias(max(d.minExposureTargetBias, min(d.maxExposureTargetBias, v)), completionHandler: nil)
             d.unlockForConfiguration()
         }
     }
@@ -846,18 +975,24 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         throttled = false
     }
 
+    private func supportsThirty(_ format: AVCaptureDevice.Format) -> Bool {
+        format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+    }
+
     private func throttle(_ why: String) {
         sessionQueue.async {
-            guard !self.fullRate, !self.throttled, self.actualBackFps > 30 else { return }
-            self.throttled = true
+            guard self.wantsRunning, self.session.isRunning, !self.fullRate, !self.throttled,
+                  self.actualBackFps > 30, self.session is AVCaptureMultiCamSession else { return }
             let t = CMTime(value: 1, timescale: 30)
             for d in [self.backDevice, self.frontDevice].compactMap({ $0 }) {
-                try? d.lockForConfiguration()
-                if d.activeVideoMinFrameDuration < t { d.activeVideoMinFrameDuration = t }
+                guard self.supportsThirty(d.activeFormat), (try? d.lockForConfiguration()) != nil else { continue }
                 if d.activeVideoMaxFrameDuration < t { d.activeVideoMaxFrameDuration = t }
+                if d.activeVideoMinFrameDuration < t { d.activeVideoMinFrameDuration = t }
+                if d.position == .back { self.throttled = true }
                 d.unlockForConfiguration()
             }
-            self.actualBackFps = 30
+            guard self.throttled else { return }
+            self.dataQueue.sync { self.actualBackFps = 30 }
             DispatchQueue.main.async { self.onPressure?("\(why)，已自动降到 30 帧，防止掉帧卡住") }
         }
     }
@@ -1222,12 +1357,17 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     // MARK: - 录像
 
-    func startRecording(to url: URL, audio: Bool) {
+    func startRecording(to url: URL, audio: Bool, failed: @escaping () -> Void) {
         dataQueue.async {
             self.movieRecipe = self.recipe
             self.recURL = url; self.recordAudio = audio && self.hasAudio
-            self.started = false; self.startPTS = .invalid; self.failMsg = nil
+            self.started = false; self.failMsg = nil; self.recordingFailed = failed
             self.wantRecord = true
+            self.dataQueue.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self = self, self.recURL == url, self.wantRecord else { return }
+                self.wantRecord = false
+                self.notifyRecordingError("没有收到相机画面，请稍后重试")
+            }
         }
     }
 
@@ -1235,8 +1375,10 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         guard let url = recURL else { return false }
         try? FileManager.default.removeItem(at: url)
         do {
-            let w = try AVAssetWriter(outputURL: url, fileType: .mp4)
-            w.metadata = CaptureOrigin.movieTags(layout.backIsMain ? backDevice : frontDevice)
+            // 机型、镜头属于 QuickTime 元数据，写成 .mov（和系统相机一致），.mp4 里系统「照片」读不到机型
+            let w = try AVAssetWriter(outputURL: url, fileType: .mov)
+            let lensDevice = layout.backIsMain ? backDevice : frontDevice
+            w.metadata = CaptureOrigin.movieTags(lensDevice)
             let big = max(canvas.width, canvas.height) > 2600
             let fps = actualBackFps
             let bitrate = Int(canvas.width * canvas.height * CGFloat(fps) * (big ? 0.07 : 0.1))
@@ -1248,23 +1390,29 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             ]
             let vi = AVAssetWriterInput(mediaType: .video, outputSettings: vs)
             vi.expectsMediaDataInRealTime = true
+            vi.metadata = CaptureOrigin.lensTags(lensDevice)
             let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: vi, sourcePixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferWidthKey as String: Int(canvas.width), kCVPixelBufferHeightKey as String: Int(canvas.height),
                 kCVPixelBufferMetalCompatibilityKey as String: true
             ])
-            guard w.canAdd(vi) else { return false }
+            guard w.canAdd(vi) else { failMsg = "无法创建视频轨道"; return false }
             w.add(vi)
+            var audioInput: AVAssetWriterInput?
             if recordAudio {
                 let aset: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVNumberOfChannelsKey: 1,
                                            AVSampleRateKey: 44100, AVEncoderBitRateKey: 96000]
                 let ai = AVAssetWriterInput(mediaType: .audio, outputSettings: aset)
                 ai.expectsMediaDataInRealTime = true
-                if w.canAdd(ai) { w.add(ai); aIn = ai } else { aIn = nil }
-            } else { aIn = nil }
+                guard w.canAdd(ai) else { failMsg = "无法创建音轨，请重试或关闭录音"; return false }
+                w.add(ai)
+                audioInput = ai
+            }
             guard w.startWriting() else { failMsg = w.error?.localizedDescription; return false }
             w.startSession(atSourceTime: firstPTS)
-            writer = w; vIn = vi; adaptor = ad; startPTS = firstPTS; started = true
+            writer = w; vIn = vi; adaptor = ad; started = true
+            // 开始和结束都在同一条音频队列交接，避免 append 和 markAsFinished 并发。
+            audioQueue.sync { aIn = audioInput; startPTS = firstPTS }
             return true
         } catch { failMsg = error.localizedDescription; return false }
     }
@@ -1274,8 +1422,16 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func recordFrame(_ pts: CMTime) -> CVPixelBuffer? {
         if !started {
             guard wantRecord else { return nil }
-            if !prepareWriter(firstPTS: pts) { wantRecord = false; isRecording = false; return nil }
+            if !prepareWriter(firstPTS: pts) {
+                wantRecord = false; isRecording = false
+                notifyRecordingError(failMsg ?? "视频写入器启动失败")
+                return nil
+            }
             isRecording = true; wantRecord = false
+        }
+        if writer?.status == .failed {
+            notifyRecordingError(writer?.error?.localizedDescription ?? "视频写入失败")
+            return nil
         }
         guard isRecording, let vi = vIn, let ad = adaptor, vi.isReadyForMoreMediaData, let pool = ad.pixelBufferPool else { return nil }
         lock.lock(); let b = lastBack, f = lastFront; lock.unlock()
@@ -1289,10 +1445,17 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         return movieRecipe == nil ? dst : nil
     }
 
+    private func notifyRecordingError(_ message: String) {
+        guard let failed = recordingFailed else { return }
+        failMsg = message
+        recordingFailed = nil
+        DispatchQueue.main.async { failed() }
+    }
+
     private func appendAudio(_ sb: CMSampleBuffer) {
         // 实况：把麦克风声音也留一份（实况打开时才留；放到数据线程上，和视频样本保持同一个顺序）
         if liveEnabled && StudioProfile.current["实况音频"] == 0 { dataQueue.async { [weak self] in self?.liveEnc?.appendAudio(sb) } }
-        guard isRecording, started, let ai = aIn, ai.isReadyForMoreMediaData else { return }
+        guard let ai = aIn, ai.isReadyForMoreMediaData else { return }
         if CMSampleBufferGetPresentationTimeStamp(sb) < startPTS { return }
         ai.append(sb)
     }
@@ -1300,14 +1463,23 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func stopRecording(completion: @escaping (URL?, String?) -> Void) {
         dataQueue.async {
             self.wantRecord = false
+            self.recordingFailed = nil
             guard self.isRecording, let w = self.writer else {
-                self.isRecording = false; self.started = false
-                completion(nil, self.failMsg ?? "录像还没开始"); return
+                self.isRecording = false; self.started = false; self.movieRecipe = nil
+                completion(nil, self.failMsg); return
             }
             self.isRecording = false; self.started = false
-            self.vIn?.markAsFinished(); self.aIn?.markAsFinished()
+            self.audioQueue.sync {
+                if w.status == .writing { self.aIn?.markAsFinished() }
+                self.aIn = nil; self.startPTS = .invalid
+            }
+            if w.status == .writing { self.vIn?.markAsFinished() }
             let url = self.recURL, snap = self.movieRecipe
-            self.writer = nil; self.vIn = nil; self.aIn = nil; self.adaptor = nil; self.movieRecipe = nil
+            self.writer = nil; self.vIn = nil; self.adaptor = nil; self.movieRecipe = nil
+            guard w.status == .writing else {
+                completion(nil, w.error?.localizedDescription ?? self.failMsg ?? "录像写入失败")
+                return
+            }
             w.finishWriting {
                 if w.status == .completed, let file = url, let recipe = snap {
                     OriginalVault.bake(file,owner:file,recipe:recipe,completion:completion)

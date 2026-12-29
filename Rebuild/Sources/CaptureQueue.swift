@@ -36,10 +36,17 @@ final class CaptureQueue {
         if state == .serious || os_proc_available_memory() < 650_000_000 { return 2 }
         return 6
     }
-    func save(_ file:URL,movie:Bool = false,pair:URL? = nil,duration:Double? = nil,still:Double? = nil,tag:String? = nil,photoID:String? = nil,completion:@escaping ResultBlock) {
-        let record = Record(original:file,movie:movie,duration:duration,still:still,tag:tag,photoID:photoID,planFile:PlanWorks.active,fix:CapturePreferences.shared.fix)
-        let profile = StudioProfile.current
+    // 转码可能耗时较长。开始导出前锁定拍摄地点和方案，避免写入之后的位置或切换后的方案。
+    struct Context {
+        let fix: CaptureFix?
+        let planFile = PlanWorks.active
         let snapshot = try? PlanRuntime.snapshot("复拍参数").plan
+        init(fix: CaptureFix? = CapturePreferences.shared.fix) { self.fix = fix }
+    }
+    func save(_ file:URL,movie:Bool = false,pair:URL? = nil,duration:Double? = nil,still:Double? = nil,tag:String? = nil,photoID:String? = nil,context:Context = Context(),completion:@escaping ResultBlock) {
+        let record = Record(original:file,movie:movie,duration:duration,still:still,tag:tag,photoID:photoID,planFile:context.planFile,fix:context.fix)
+        let profile = StudioProfile.current
+        let snapshot = context.snapshot
         let dir = root.appendingPathComponent(UUID().uuidString)
         var token = UIBackgroundTaskIdentifier.invalid
         func end() {

@@ -82,11 +82,7 @@ final class CaptureOrigin: NSObject, AVCapturePhotoFileDataRepresentationCustomi
         if lens.lensAperture > 0 { exif[kCGImagePropertyExifFNumber as String] = lens.lensAperture }
         exif[kCGImagePropertyExifLensModel as String] = lens.localizedName
         exif[kCGImagePropertyExifExposureBiasValue as String] = d.exposureTargetBias
-        let angle = Double(d.activeFormat.videoFieldOfView)
-        if angle > 0 && angle < 180 {
-            let equivalent = 18 * Double(d.videoZoomFactor) / tan(angle * .pi / 360)
-            exif[kCGImagePropertyExifFocalLenIn35mmFilm as String] = Int(equivalent.rounded())
-        }
+        if let mm = equivalentMM(d) { exif[kCGImagePropertyExifFocalLenIn35mmFilm as String] = mm }
         return [kCGImagePropertyExifDictionary as String:exif]
     }
 
@@ -107,9 +103,42 @@ final class CaptureOrigin: NSObject, AVCapturePhotoFileDataRepresentationCustomi
             if time.isFinite && time > 0 { caption += String(format:" · %.5f s",time) }
             if lens.lensAperture > 0 { caption += String(format:" · f/%.1f",lens.lensAperture) }
         }
+        // 镜头信息在影片级也留一份：套影调重新导出时轨道级元数据会丢，影片级的会跟着走
         return [item(.quickTimeMetadataMake,"Apple"),item(.quickTimeMetadataModel,deviceName),
                 item(.quickTimeMetadataSoftware,signature + " " + AppInfo.version),
-                item(.quickTimeMetadataDescription,caption)]
+                item(.quickTimeMetadataDescription,caption)] + lensTags(device)
+    }
+
+    // QuickTime 影片和视频轨共用同一组键，信息面板也按此读取。
+    static let lensModelID = AVMetadataItem.identifier(forKey: "com.apple.quicktime.camera.lens_model" as NSString, keySpace: .quickTimeMetadata)
+    static let focalLengthID = AVMetadataItem.identifier(forKey: "com.apple.quicktime.camera.focal_length.35mm_equivalent" as NSString, keySpace: .quickTimeMetadata)
+
+    /// 根据当前水平视角和变焦倍率估算。无效的设备读数不写入 EXIF 或 QuickTime。
+    private static func equivalentMM(_ device: AVCaptureDevice) -> Int? {
+        let angle = Double(device.activeFormat.videoFieldOfView)
+        guard angle > 0, angle < 180 else { return nil }
+        let value = 18 * Double(device.videoZoomFactor) / tan(angle * .pi / 360)
+        guard let mm = Int(exactly: value.rounded()), (1...65535).contains(mm) else { return nil }
+        return mm
+    }
+
+    static func lensTags(_ device: AVCaptureDevice?) -> [AVMetadataItem] {
+        guard let d = device else { return [] }
+        let lens = d.activePrimaryConstituent ?? d
+        var tags = [AVMetadataItem]()
+        func add(_ id: AVMetadataIdentifier?, _ value: NSCopying & NSObjectProtocol, _ type: String) {
+            guard let id = id else { return }
+            let tag = AVMutableMetadataItem()
+            tag.identifier = id
+            tag.value = value
+            tag.dataType = type
+            tags.append(tag)
+        }
+        add(lensModelID, lens.localizedName as NSString, "com.apple.metadata.datatype.UTF-8")
+        if let mm = equivalentMM(d) {
+            add(focalLengthID, NSNumber(value: mm), "com.apple.metadata.datatype.int32")
+        }
+        return tags
     }
 
     static func properties(_ base: [String:Any] = [:]) -> [String:Any] {
@@ -160,10 +189,12 @@ final class CaptureOrigin: NSObject, AVCapturePhotoFileDataRepresentationCustomi
         return registered && UUID(uuidString:stem) == nil && !stem.hasPrefix("IMG_")
     }
 
-    static func hasMarker(_ data: Data) -> Bool {
-        if let source = CGImageSourceCreateWithData(data as CFData, nil),
-           let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString:Any],
-           let tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString:Any],
+    static func hasMarker(_ data: Data, properties: [CFString:Any]? = nil) -> Bool {
+        var metadata = properties
+        if metadata == nil, let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString:Any]
+        }
+        if let tiff = metadata?[kCGImagePropertyTIFFDictionary] as? [CFString:Any],
            let software = tiff[kCGImagePropertyTIFFSoftware] as? String,
            software.hasPrefix(signature + " ") { return true }
         // 旧 HTML 随行 JPG 的两类 APP15 数据段。只在 JPEG 段边界识别。

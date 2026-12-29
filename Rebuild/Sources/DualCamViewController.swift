@@ -252,7 +252,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         AlbumCache.shared.preheat()
         startSplashIfOn()
         applyWidget()
-        if panoOpened { panoOpened = false; engine.start(); syncOverlays() }
+        if panoOpened { panoOpened = false; resumeCamera() }
     }
 
     override func viewDidLoad() {
@@ -720,7 +720,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     // MARK: - 动作
 
     private func modeSliderChanged(_ i: Int) {
-        guard !engine.isRecording else { modeSlider.select(modeIndex, animated: true); return }     // 录像中不能切：胶囊弹回
+        guard ready, !engine.isRecording, !recUI else { modeSlider.select(modeIndex, animated: true); return }     // 录像中不能切：胶囊弹回
         mode = i == 0 ? .video : (i == 2 ? .night : .photo)
         if mode == .night { say("夜景 · 多帧合成，请握稳手机", 2) }
         engine.liveEnabled = st.liveOn && mode == .photo
@@ -752,7 +752,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         focusBox.hide(); engine.resetFocus(back: focusBack)
         if !engine.dual {
             // 单摄：翻转 = 前后摄像头切换（要重配会话）
-            guard ready, !engine.isRecording, !reconfiguring else { return }
+            guard ready, !engine.isRecording, !recUI, !reconfiguring else { return }
             if torchOn { torchOn = false; engine.setTorch(false) }
             var l = engine.layout; l.backIsMain.toggle(); engine.layout = l; st.singleFront = !l.backIsMain
             wantUW = false; wantTele = false
@@ -764,7 +764,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     /// 双摄开关（多功能面板里）。开不了就退回单摄并说明原因。完成回调：最终的开关状态
     func setDual(_ on: Bool, _ done: @escaping (Bool, String?) -> Void) {
-        guard ready, !engine.isRecording, !reconfiguring else { done(engine.dual, "正在拍摄 / 切换中，稍后再试"); return }
+        guard ready, !engine.isRecording, !recUI, !reconfiguring else { done(engine.dual, "正在拍摄 / 切换中，稍后再试"); return }
         if on && !DualCamEngine.isSupported { st.dualOn = false; done(false, "这台设备不支持前后摄像头同时工作，双摄不可使用"); return }
         let oldDual = engine.dual, oldBackMain = engine.layout.backIsMain
         engine.dual = on
@@ -850,7 +850,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             let r = ["16:9", "4:3", "1:1"][idx]
             if r == st.ratio { return }
             if fullNow { specSegs[3].select(["16:9", "4:3", "1:1"].firstIndex(of: st.ratio) ?? 0); say("「片门全开」开着时画幅固定为 4:3，关掉后才能改", 3.5); return }
-            if engine.isRecording || reconfiguring || !ready { specSegs[3].select(["16:9", "4:3", "1:1"].firstIndex(of: st.ratio) ?? 0); say("录像中或正在切换，稍后再改画幅", 3); return }
+            if engine.isRecording || recUI || reconfiguring || !ready { specSegs[3].select(["16:9", "4:3", "1:1"].firstIndex(of: st.ratio) ?? 0); say("录像中或正在切换，稍后再改画幅", 3); return }
             st.ratio = r
             view.setNeedsLayout(); view.layoutIfNeeded()
             applySpec()
@@ -864,7 +864,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private var pendingLensTarget: CGFloat?
     private func applySpec(keepZoom: CGFloat? = nil) {
-        guard ready, !engine.isRecording, !reconfiguring else { return }
+        guard ready, !engine.isRecording, !recUI, !reconfiguring else { return }
         reconfiguring = true
         if keepZoom == nil { spinner.startAnimating() }
         let spec = currentSpec()
@@ -890,7 +890,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     /// 变焦停稳：需要的话在这时切换后置镜头（广角 ⇄ 超广角）
     private func zoomSettled(_ z: CGFloat) {
-        guard ready, mainIsBack, !engine.isRecording else { return }
+        guard ready, mainIsBack, !engine.isRecording, !recUI else { return }
         if reconfiguring { pendingLensTarget = z; return }
         guard engine.needsLensSwitch(forBackZoom:z) else { return }
         let lens = engine.lensFor(z)
@@ -1001,6 +1001,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             self.present(panel,animated:true)
         }
         v.onOpenPro = { [weak self] in self?.openProMode() }
+        v.onOpenCine = { [weak self] in self?.openProMode(cinema: true) }
         v.timerSec = st.timerSec
         v.onCycleTimer = { [weak self] in
             guard let self = self else { return 0 }
@@ -1030,25 +1031,43 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         present(v, animated: false)
     }
 
-    /// 360° 全景页面（3.5.0）：导入 / 查看 / 导出。录像中不进，免得打断录制
-    private func openPano() {
-        guard !engine.isRecording, !recUI else { say("录制中无法打开 360° 全景", 3); return }
-        engine.stop()                                          // 全景拍摄页要自己用相机：先把这里的相机会话停掉，回来时 viewDidAppear 再启动
-        panoOpened = true
+    /// 全景、专业和电影模式都要独占相机。先结束原会话和取景缓存，再允许新页面配置设备。
+    private func leaveCamera(_ show: @escaping (DualCamViewController) -> Void) {
+        guard ready, !reconfiguring, !engine.isRecording, !recUI, !counting, !flashBusy,
+              !nightBusy, engine.photoPending == 0, !liveTasks.contains(where: { $0.phase == 0 }) else {
+            say("请等待拍摄或切换结束后再试", 3)
+            return
+        }
+        ready = false
+        focusBox.hide()
         if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
-        present(PanoListViewController(), animated: true)
+        engine.stop { [weak self] in
+            guard let self = self, !self.finished else { return }
+            guard self.presentedViewController == nil else { self.resumeCamera(); return }
+            show(self)
+        }
     }
 
-    /// 专业模式（4.0.0）：全屏手动相机。录像中不进；进之前停掉相机引擎的会话（两路会话不能同时跑），
-    /// 专业模式退出（onFinish）后再把引擎启动回来。
-    private func openProMode() {
-        guard !engine.isRecording, !recUI else { say("录制中无法进入专业模式", 3); return }
-        engine.stop { [weak self] in
-            guard let self = self else { return }
-            guard self.presentedViewController == nil else { self.engine.start(); return }
-            let v = ProModeViewController()
-            v.onFinish = { [weak self] in self?.engine.start() }
-            self.present(v, animated: true)
+    private func resumeCamera() {
+        guard !finished else { return }
+        ready = true
+        engine.start()
+        syncOverlays()
+        applyWidget()
+    }
+
+    private func openPano() {
+        leaveCamera { camera in
+            camera.panoOpened = true
+            camera.present(PanoListViewController(), animated: true)
+        }
+    }
+
+    private func openProMode(cinema: Bool = false) {
+        leaveCamera { camera in
+            let v = ProModeViewController(cinema: cinema)
+            v.onFinish = { [weak camera] in camera?.resumeCamera() }
+            camera.present(v, animated: true)
         }
     }
 
@@ -2044,6 +2063,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     /// 录像从「按下开始」到「按下停止」的界面状态（引擎的 isRecording 要等第一帧到了才变真，中间有一小段空档）
     private var recUI = false
+    private var recordingGeneration = 0
 
     // 实况的三项设置：双摄用「双摄设置」里的，单摄用「拍照与实况」里的
     private var liveSeconds: Double {
@@ -2057,7 +2077,12 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func startRecording() {
         recUI = true
         engine.liveEnabled = false
-        engine.startRecording(to: newFile("mp4"), audio: st.audio)
+        recordingGeneration &+= 1
+        let generation = recordingGeneration
+        engine.startRecording(to: newFile("mov"), audio: st.audio) { [weak self] in
+            guard let self = self, self.recUI, self.recordingGeneration == generation else { return }
+            self.stopRecording()
+        }
         recStart = Date(); timerLabel.isHidden = false; timerLabel.text = "● 00:00"
         recTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self = self else { return }
@@ -2070,13 +2095,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func stopRecording() {
         recTimer?.invalidate(); recTimer = nil; timerLabel.isHidden = true
         recUI = false
-        let wasStarted = engine.isRecording; saving += 1
+        saving += 1
         engine.stopRecording { [weak self] url, err in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.saving -= 1; self.layoutBottom(); self.syncTabs()
                 if let u = url { self.store(u, isVideo: true); if err != nil { self.say("调色导出失败，已保留原色视频",3) } }
-                else if wasStarted { self.say("录像失败：\(err ?? "未知错误")") }      // 还没开始就停了：静默取消
+                else if let err = err { self.say("录像失败：\(err)", 3) }
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.layoutBottom(); self.syncTabs() }
@@ -2136,7 +2161,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     // MARK: - 关闭
 
     @objc private func closeTapped() {
-        if engine.isRecording {
+        if engine.isRecording || recUI {
+            recUI = false
             recTimer?.invalidate(); recTimer = nil
             engine.stopRecording { [weak self] url, _ in
                 DispatchQueue.main.async {
@@ -2186,10 +2212,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     // MARK: - 系统事件
 
     @objc private func runtimeError(_ n: Notification) {
-        engine.sessionQueue.async { [weak self] in
-            guard let self = self, !self.finished else { return }
-            if !self.engine.session.isRunning { self.engine.session.startRunning() }
-        }
+        guard let failed = n.object as? AVCaptureSession else { return }
+        engine.start(recovering: failed)
     }
     @objc private func interrupted(_ n: Notification) { DispatchQueue.main.async { self.say("相机被系统暂时占用…") } }
     @objc private func interruptionEnded(_ n: Notification) { DispatchQueue.main.async { self.say("相机已恢复") } }

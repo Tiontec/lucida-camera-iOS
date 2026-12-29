@@ -11,7 +11,7 @@ struct AlbumMedia {
     let preview: CGImage
     let data: Data?
     let video: AVAsset?
-    var info: [String] = []
+    var info: AlbumInfoFacts?
     var initial = AlbumEditPlan()
     var hasOriginal = false
     var masterMovie:URL?
@@ -24,7 +24,6 @@ struct AlbumMedia {
 
     static func load(_ entry: DualEntry, action: AlbumAction) async throws -> AlbumMedia {
         var data: Data?, video: AVAsset?, filename = "", date: Date?, position = ""
-        var dimensions = ""
         switch entry {
         case .file(let item):
             filename = item.url.lastPathComponent
@@ -33,9 +32,8 @@ struct AlbumMedia {
             else { data = try Data(contentsOf: item.url) }
         case .asset(let asset):
             date = asset.creationDate
-            dimensions = "\(asset.pixelWidth) × \(asset.pixelHeight)"
             filename = PHAssetResource.assetResources(for: asset).first?.originalFilename ?? ""
-            if let c = asset.location?.coordinate { position = String(format:"%.4f°, %.4f°", c.latitude, c.longitude) }
+            if let c = asset.location?.coordinate, CLLocationCoordinate2DIsValid(c) { position = String(format:"%.4f°, %.4f°", c.latitude, c.longitude) }
             if entry.isVideo {
                 let opt = PHVideoRequestOptions()
                 opt.isNetworkAccessAllowed = true; opt.deliveryMode = .highQualityFormat
@@ -88,8 +86,9 @@ struct AlbumMedia {
         var plan = AlbumEditPlan()
         plan.values = AlbumEditPlan.defaultValues
         media.hasOriginal = hasOriginal; media.masterMovie = masterMovie
-        media.stillTime = OriginalVault.read(OriginalVault.folder(entry.id))?.still
-        if hasOriginal, let saved = OriginalVault.read(OriginalVault.folder(entry.id)) {
+        let storedRecipe = OriginalVault.read(OriginalVault.folder(entry.id))
+        media.stillTime = storedRecipe?.still
+        if hasOriginal, let saved = storedRecipe {
             let original = saved.plan
             plan.inset = original.inset; plan.secondGrade = original.secondGrade; plan.secondValues = original.secondValues
         }
@@ -106,17 +105,13 @@ struct AlbumMedia {
         }
         plan.position = position
         if let date = date { plan.date = DateFormatter.localizedString(from:date, dateStyle:.medium, timeStyle:.short) }
-        var lines = [filename, entry.isVideo ? "视频" : (entry.isLive ? "实况照片" : "照片"), plan.date]
-        if let lens = LensInfo.read(entry.id) { lines.append("\(lens.name) · 约 \(lens.mm) mm（按水平视角估算）") }
-        if let av = video { lines.append(String(format:"%.2f 秒", av.duration.seconds)) }
+        var photoSource: CGImageSource?
+        var properties: [CFString:Any]?
         if let bytes = data {
-            lines.append(ByteCountFormatter.string(fromByteCount: Int64(bytes.count), countStyle: .file))
-            if let src = CGImageSourceCreateWithData(bytes as CFData, nil),
-               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString:Any] {
-                if dimensions.isEmpty, let wh = PanoStore.bounds(bytes) { dimensions = "\(wh.0) × \(wh.1)" }
-                let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString:Any]
+            photoSource = CGImageSourceCreateWithData(bytes as CFData, nil)
+            if let src = photoSource, let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString:Any] {
+                properties = props
                 let exif = props[kCGImagePropertyExifDictionary] as? [CFString:Any]
-                if CaptureOrigin.hasMarker(bytes) { lines.append("在澄影录入") }
                 var details = [String]()
                 if let f = exif?[kCGImagePropertyExifFocalLength] as? NSNumber { details.append(String(format:"%.1f mm",f.doubleValue)) }
                 if let a = exif?[kCGImagePropertyExifFNumber] as? NSNumber { details.append("ƒ/\(a)") }
@@ -125,28 +120,40 @@ struct AlbumMedia {
                 }
                 if let iso = (exif?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first { details.append("ISO \(iso)") }
                 plan.caption = details.joined(separator:"  ")
-                lines += [tiff?[kCGImagePropertyTIFFModel] as? String ?? "", exif?[kCGImagePropertyExifLensModel] as? String ?? "", plan.caption]
-                if let bias = exif?[kCGImagePropertyExifExposureBiasValue] as? NSNumber { lines.append("\(bias) EV") }
-                if let profile = props[kCGImagePropertyProfileName] as? String { lines.append(profile) }
             }
         }
-        lines += [dimensions, position]
         if action == .about {
+            var info = AlbumInfoFacts()
+            info.name = filename
+            info.date = date
+            info.location = entry.ph?.location
+            info.isLive = entry.isLive
+            info.format = (filename as NSString).pathExtension.uppercased()
+            if info.format.isEmpty { info.format = entry.isVideo ? "视频" : "照片" }
+            var lines = [String]()
             if let note = CaptureNote.read(entry.id) {
                 lines += ["## 澄影拍摄记录","版本  \(note.version) (\(note.build)) · \(note.device)"]
                 if let facts = note.facts { lines.append(facts) }
                 if let p = note.plan { lines.append("拍摄时方案快照  \(p.rear.preset) · \(p.filter) · \(p.film)") }
             }
-            if let recipe = OriginalVault.read(OriginalVault.folder(entry.id)) {
+            if let recipe = storedRecipe {
+                if lines.isEmpty { lines.append("## 澄影调色") }
                 let fields = recipe.values.sorted { $0.key < $1.key }.map { $0.key+" "+String(format:"%.2f",$0.value) }
                 lines.append("调色参数  "+fields.joined(separator:" · "))
             }
-            lines += ["## 文件信息", "文件类型  " + (filename as NSString).pathExtension.uppercased()]
-            if let bytes = data, let src = CGImageSourceCreateWithData(bytes as CFData,nil) {
+            lines += ["## 文件信息", "文件类型  " + info.format]
+            if let lens = LensInfo.read(entry.id) {
+                lines.append("镜头记录  \(lens.name) · 约 \(lens.mm) mm（按水平视角估算）")
+            }
+            if let bytes = data, let src = photoSource {
+                info.bytes = bytes.count
+                if CaptureOrigin.hasMarker(bytes, properties: properties) { lines.append("拍摄来源  在澄影录入") }
                 if let type = CGImageSourceGetType(src) { lines.append("格式  " + (type as String)) }
-                if let props = CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any] {
-                    if let wh = PanoStore.bounds(bytes) {
-                        let w = wh.0, h = wh.1
+                if let props = properties {
+                    info.readPhoto(src, props: props)
+                    if let profile = props[kCGImagePropertyProfileName] as? String { lines.append("色彩配置  " + profile) }
+                    if info.width > 0, info.height > 0 {
+                        let w = info.width, h = info.height
                         var a = w,b = h
                         while b != 0 { (a,b) = (b,a % b) }
                         if a > 0 { lines.append(String(format:"像素  %.2f MP    比例  %d ∶ %d",Double(w)*Double(h)/1e6,w/a,h/a)) }
@@ -161,6 +168,7 @@ struct AlbumMedia {
                     }
                     if let e = props[kCGImagePropertyExifDictionary] as? [CFString:Any] {
                         if let time = e[kCGImagePropertyExifDateTimeOriginal] as? String { lines.append("原始拍摄时间  " + time) }
+                        if let mm = e[kCGImagePropertyExifFocalLength] as? NSNumber { lines.append(String(format:"实际焦距  %.1f mm",mm.doubleValue)) }
                         if let mm = e[kCGImagePropertyExifFocalLenIn35mmFilm] as? NSNumber { lines.append("等效焦距  \(mm) mm") }
                         if let wb = e[kCGImagePropertyExifWhiteBalance] as? NSNumber { lines.append("白平衡  " + (wb.intValue == 0 ? "自动" : "手动")) }
                         if let flash = e[kCGImagePropertyExifFlash] as? NSNumber { lines.append("闪光灯  " + (flash.intValue & 1 == 1 ? "已闪光" : "未闪光")) }
@@ -168,14 +176,21 @@ struct AlbumMedia {
                 }
             }
             if let clip = video, let track = clip.tracks(withMediaType:.video).first {
+                info.readVideo(clip, track: track)
+                if clip.duration.seconds.isFinite { lines.append(String(format:"时长  %.2f 秒",clip.duration.seconds)) }
                 lines.append(String(format:"帧率  %.2f fps",track.nominalFrameRate))
                 lines.append(String(format:"视频码率  %.2f Mbps",track.estimatedDataRate/1e6))
                 lines.append("音轨  \(clip.tracks(withMediaType:.audio).count)")
                 if let file = (clip as? AVURLAsset)?.url, let size = try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize {
+                    info.bytes = size
                     lines.append(String(format:"视频大小  %.2f MB",Double(size)/1e6))
                 }
             }
             if case .asset(let asset) = entry {
+                if info.width <= 0 || info.height <= 0 {
+                    info.width = asset.pixelWidth
+                    info.height = asset.pixelHeight
+                }
                 lines.append("## 系统相册")
                 if asset.mediaSubtypes.contains(.photoScreenshot) { lines.append("屏幕截图") }
                 if asset.mediaSubtypes.contains(.photoHDR) { lines.append("HDR 照片") }
@@ -187,9 +202,10 @@ struct AlbumMedia {
                     lines.append("配对视频  " + resource.originalFilename)
                 }
             }
-            if OriginalVault.read(OriginalVault.folder(entry.id)) != nil { lines.append("已记录本机调色参数") }
+            if storedRecipe != nil { lines.append("已记录本机调色参数") }
+            info.details = lines.filter { !$0.isEmpty }
+            media.info = info
         }
-        media.info = lines.filter { !$0.isEmpty }
         if action == .spatial {
             let request = VNGenerateAttentionBasedSaliencyImageRequest()
             try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
@@ -320,9 +336,8 @@ extension DualPhotoViewer {
                     return
                 }
                 if action == .about {
-                    let sheet = ReadingSheet()
-                    sheet.heading = "关于"; sheet.lines = media.info
-                    present(sheet,animated:true); return
+                    guard let facts = media.info else { throw PanoError.message("未能获取文件信息") }
+                    present(AlbumInfoSheet(facts),animated:true); return
                 }
                 if action == .share {
                     let item: Any

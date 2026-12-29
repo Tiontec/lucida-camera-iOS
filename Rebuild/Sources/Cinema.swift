@@ -132,7 +132,11 @@ final class StudioPanel: UITableViewController, UIDocumentPickerDelegate {
     }
 
     private func updateStabilization() {
-        camera?.applyStabilization { [weak self] message in
+        guard let camera = camera else {                       // 从电影模式里打开：录像开始时才套用
+            stabilizationResult = "电影模式开始录像时，按镜头支持情况生效。"
+            tableView.reloadData(); return
+        }
+        camera.applyStabilization { [weak self] message in
             guard let self = self, self.stabilizationResult != message else { return }
             self.stabilizationResult = message
             self.tableView.reloadSections(IndexSet(integer: 3), with: .none)

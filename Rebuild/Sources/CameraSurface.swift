@@ -14,6 +14,8 @@ extension UIView {
         base.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         base.apply(glass: cameraGlassEnabled, flat: flat, interactive: self is UIControl)
         backgroundColor = .clear
+        // UIButton 的图标视图是布局时才补进来的，可能落在玻璃底下面（专业模式返回键、相册键变成空圆）
+        if self is UIButton { base.layer.zPosition = -1 }
         insertSubview(base, at: 0)
     }
 }

@@ -15,3 +15,5 @@ swiftc -swift-version 5 Rebuild/Sources/AlbumNavigation.swift Tests/AlbumNavigat
 "$tmpdir/album"
 swiftc -swift-version 5 Rebuild/Sources/NightBalance.swift Tests/NightBalanceTests.swift -o "$tmpdir/night"
 "$tmpdir/night"
+swiftc -swift-version 5 Rebuild/Sources/CinemaFormatPolicy.swift Tests/CinemaFormatTests.swift -o "$tmpdir/cinema"
+"$tmpdir/cinema"
