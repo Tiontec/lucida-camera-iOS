@@ -14,7 +14,8 @@ struct AlbumGroup: Identifiable {
 /// Weak references keep the lifetime and cancellation of each photo in SwiftUI.
 private struct AlbumGlassCover: UIViewRepresentable {
     let image:UIImage
-    let sources:NSHashTable<UIImageView>
+    let sources:NSHashTable<UIImageView>?
+    let hdr:Bool
     func makeUIView(context:Context) -> UIImageView {
         let cover = UIImageView()
         cover.contentMode = .scaleAspectFill
@@ -22,10 +23,13 @@ private struct AlbumGlassCover: UIViewRepresentable {
         cover.layer.cornerRadius = 21
         cover.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)
         cover.setContentCompressionResistancePriority(.defaultLow, for:.vertical)
-        sources.add(cover)
+        sources?.add(cover)
         return cover
     }
-    func updateUIView(_ view:UIImageView,context:Context) { view.image = image }
+    func updateUIView(_ view:UIImageView,context:Context) {
+        AlbumDisplay.configure(view,enabled:hdr)
+        view.image = image
+    }
 }
 
 private struct AlbumCover: View {
@@ -33,28 +37,40 @@ private struct AlbumCover: View {
     let entry: DualEntry?
     @State private var image: UIImage?
     @State private var request: PHImageRequestID?
+    @State private var hdr = AlbumDisplay.hdr
+    @State private var ticket = UUID()
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 Color(white:0.14)
                 if let image = image {
-                    if let sources = sources {
-                        AlbumGlassCover(image:image,sources:sources)
-                            .frame(width:geo.size.width,height:geo.size.height)
-                    } else {
-                        Image(uiImage:image).resizable().scaledToFill()
-                    }
+                    AlbumGlassCover(image:image,sources:sources,hdr:hdr)
+                        .frame(width:geo.size.width,height:geo.size.height)
                 }
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
         }.onAppear {
-            guard image == nil, let asset = entry?.ph else { return }
-            let options = PHImageRequestOptions()
-            options.resizeMode = .fast
-            request = PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:360,height:360),contentMode:.aspectFill,options:options) { value,_ in
-                if let value = value { image = value }
+            if image == nil || hdr != AlbumDisplay.hdr { load() }
+        }.onReceive(NotificationCenter.default.publisher(for:.albumRangeChanged)) { _ in
+            load()
+        }.onDisappear { cancel() }
+    }
+    private func cancel() {
+        ticket = UUID()
+        if let request = request { PHImageManager.default().cancelImageRequest(request) }
+        request = nil
+    }
+    @MainActor private func load() {
+        cancel()
+        guard let asset = entry?.ph else { return }
+        hdr = AlbumDisplay.hdr
+        let options = PHImageRequestOptions()
+        AlbumDisplay.configure(options,enabled:hdr)
+        options.resizeMode = .fast
+        let token = ticket
+        request = PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:360,height:360),contentMode:.aspectFill,options:options) { value,_ in
+            DispatchQueue.main.async {
+                if token == ticket,let value = value { image = value }
             }
-        }.onDisappear {
-            if let request = request { PHImageManager.default().cancelImageRequest(request) }
         }
     }
 }

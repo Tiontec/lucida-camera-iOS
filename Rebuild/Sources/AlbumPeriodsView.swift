@@ -54,7 +54,9 @@ final class AlbumTile: UIImageView {
     func load(_ item:DualEntry, index:Int, pixels:CGFloat, network:Bool = false,
               fit:Bool = false, placeholder:UIImage? = nil) {
         let size = max(32,min(1400,pixels.rounded()))
-        let key = "\(item.id)|\(item.ph?.modificationDate?.timeIntervalSince1970 ?? 0)|\(size)"
+        let hdr = AlbumDisplay.hdr
+        AlbumDisplay.configure(self,enabled:hdr)
+        let key = "\(hdr)|\(item.id)|\(item.ph?.modificationDate?.timeIntervalSince1970 ?? 0)|\(size)"
         if key == token { self.index = index; return }
         stop()
         token = key; self.index = index
@@ -62,6 +64,7 @@ final class AlbumTile: UIImageView {
         let stamp = generation
         if let asset = item.ph {
             let o = PHImageRequestOptions()
+            AlbumDisplay.configure(o,enabled:hdr)
             o.isNetworkAccessAllowed = network
             o.resizeMode = .fast
             o.deliveryMode = network ? .opportunistic : .fastFormat

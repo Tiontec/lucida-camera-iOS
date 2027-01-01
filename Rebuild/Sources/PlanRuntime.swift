@@ -58,7 +58,8 @@ struct PlanRuntime {
             tools:PanelRegistry.ordered().map { $0.id },styles:PresetOrder.sids,
             pro:pro?.valid == true ? pro : nil,
             lutHash:lut.flatMap { digest(Cinema.root.appendingPathComponent($0)) },
-            skinHash:skin.flatMap { digest(SkinLibrary.folder.appendingPathComponent($0)) })
+            skinHash:skin.flatMap { digest(SkinLibrary.folder.appendingPathComponent($0)) },
+            captureHDR:camera.hdr, dolbyRequested:camera.dolby)
         try plan.validate(library.catalog)
         return PlanRuntime(plan:plan,skin:skin,lut:lut)
     }
@@ -66,6 +67,8 @@ struct PlanRuntime {
     func apply() {
         for (id,value) in plan.settings { SettingsStore.set(id,value) }
         let st = DualSettings.shared
+        if let hdr = plan.captureHDR { st.hdr = hdr }
+        if let dolby = plan.dolbyRequested { st.dolby = dolby }
         if !DualCamEngine.isSupported { st.dualOn = false }
         if var profile = plan.studio {
             if StudioLimits.issue(profile) != nil {

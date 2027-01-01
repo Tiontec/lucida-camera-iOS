@@ -119,6 +119,21 @@ enum PersonalPlanTests {
         try previous.json().write(to:input)
         var withMotion = try PersonalPlan.read(input,catalog:current)
         precondition(withMotion.tools == ["skin", "pro", "appleStyle"] && withMotion.stabilization == 2)
+        var upgraded = withMotion
+        let lutCatalog = PersonalPlan.Catalog(styles:catalog.styles, filters:catalog.filters,
+                                            tools:current.tools + ["lut"], films:catalog.films)
+        try upgraded.migrate(lutCatalog)
+        precondition(upgraded.tools == ["skin", "pro", "appleStyle", "lut"])
+        precondition(upgraded.captureHDR == nil && upgraded.dolbyRequested == nil)
+        upgraded.captureHDR = false
+        upgraded.dolbyRequested = true
+        try upgraded.json().write(to:input)
+        let restoredCapture = try PersonalPlan.read(input,catalog:lutCatalog)
+        precondition(restoredCapture == upgraded)
+        var legacy = previous
+        try legacy.migrate(lutCatalog)
+        precondition(legacy.tools == upgraded.tools)
+        print("PASS pre-LUT plan migration, HDR and Dolby switches")
         withMotion.stabilization = 3
         try withMotion.json().write(to:input)
         let newPlan = try PersonalPlan.read(input,catalog:current)

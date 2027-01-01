@@ -4,6 +4,16 @@ import Foundation
 enum LivePreviewTests {
     static func main() throws {
         let p = StudioProfile()
+        precondition(p.albumHDR)
+        var display = p
+        display.albumHDR = false
+        let restored = try JSONDecoder().decode(StudioProfile.self,from:JSONEncoder().encode(display))
+        precondition(restored.valid && !restored.albumHDR && restored.look.values.isEmpty)
+        display.replaceLook(p)
+        precondition(!display.albumHDR)
+        display.albumHDR = true
+        precondition(display == p)
+        print("PASS HDR display default, plan round-trip, reset and color isolation")
         let choices = StudioProfile.choices["实况翻页预览"]!
         precondition(choices == LivePreviewMode.allCases.map { $0.title })
         precondition(LivePreviewMode(rawValue:p["实况翻页预览"]) == .second)

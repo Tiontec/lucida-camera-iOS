@@ -64,6 +64,9 @@ struct PersonalPlan: Codable, Equatable {
     var pro:Pro?
     // Match separately installed assets by content, never by a user-provided path.
     var lutHash:String?, skinHash:String?
+    // Optional fields keep older plans valid and preserve the user's switches when absent.
+    var captureHDR: Bool?
+    var dolbyRequested: Bool?
 
     static let extra:[String:Set<String>] = [
         "res":["720","1080","2160"],"fps":["24","30","60"],"heif":["0","1"],
@@ -132,13 +135,21 @@ struct PersonalPlan: Codable, Equatable {
 
     static let byteLimit = 262144
     static func read(_ file:URL,catalog:Catalog) throws -> PersonalPlan {
-        let info = try file.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
-        guard info.isRegularFile == true,let count = info.fileSize,count <= byteLimit else {
+        // Darwin can cache URL resource values across rewrites of the same file.
+        // Stat the current file and bound the actual read even if it grows afterwards.
+        let info = try FileManager.default.attributesOfItem(atPath:file.path)
+        guard info[.type] as? FileAttributeType == .typeRegular,
+              let count = (info[.size] as? NSNumber)?.uint64Value, count <= UInt64(byteLimit) else {
             throw PlanError("请选择不超过 256 KB 的方案文件。")
         }
         let handle = try FileHandle(forReadingFrom:file)
         defer { try? handle.close() }
-        guard let data = try handle.read(upToCount:byteLimit+1),data.count == count,
+        var data = Data()
+        while let chunk = try handle.read(upToCount:min(65536, byteLimit+1-data.count)), !chunk.isEmpty {
+            data.append(chunk)
+            guard data.count <= byteLimit else { throw PlanError("请选择不超过 256 KB 的方案文件。") }
+        }
+        guard UInt64(data.count) == count,
               var plan = try? JSONDecoder().decode(PersonalPlan.self,from:data) else {
             throw PlanError("无法读取方案，请检查 JSON 文件是否完整。")
         }
@@ -153,10 +164,11 @@ struct PersonalPlan: Codable, Equatable {
         for key in Self.keys.subtracting(settings.keys) {
             settings[key] = SettingsRegistry.item(key)?.def
         }
-        // The panel gained one tool. Only migrate the exact previous catalog and keep its order.
-        if catalog.tools.contains("appleStyle"), !tools.contains("appleStyle"),
-           tools.count + 1 == catalog.tools.count, Set(tools) == Set(catalog.tools).subtracting(["appleStyle"]) {
-            tools.append("appleStyle")
+        // Preserve the order of existing tools. Only backfill known new entries.
+        let missing = Set(catalog.tools).subtracting(tools)
+        if !missing.isEmpty, missing.isSubset(of: ["appleStyle", "lut"]),
+           tools.count == Set(tools).count, Set(tools).isSubset(of: catalog.tools) {
+            tools.append(contentsOf: catalog.tools.filter { missing.contains($0) })
         }
         try validate(catalog)
     }

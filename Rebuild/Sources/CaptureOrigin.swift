@@ -161,16 +161,51 @@ final class CaptureOrigin: NSObject, AVCapturePhotoFileDataRepresentationCustomi
 
     func replacementMetadata(for photo: AVCapturePhoto) -> [String:Any]? { Self.properties(photo.metadata) }
 
-    static func write(_ image: CIImage, context: CIContext, url: URL, heif: Bool, live: String? = nil,metadata:[String:Any] = [:]) throws {
-        guard let cg = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()),
-              let out = CGImageDestinationCreateWithURL(url as CFURL, (heif ? "public.heic" : "public.jpeg") as CFString, 1, nil)
+    private static let hdrContext = CIContext(options: [.cacheIntermediates: false])
+
+    static func write(_ image: CIImage, context: CIContext, url: URL, heif: Bool, live: String? = nil,metadata:[String:Any] = [:], hdr: Bool = false) throws {
+        guard let cg = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
         else { throw PanoError.message("无法创建照片") }
         var props = properties(metadata)
         props[kCGImagePropertyOrientation as String] = 1
         props[kCGImageDestinationLossyCompressionQuality as String] = heif ? 0.90 : 0.93
         if let id = live { props[kCGImagePropertyMakerAppleDictionary as String] = ["17": id] }
+        if hdr, #available(iOS 18.0, *), writeHDR(cg, props: props, url: url, heif: heif, live: live) { return }
+        guard let out = CGImageDestinationCreateWithURL(url as CFURL, (heif ? "public.heic" : "public.jpeg") as CFString, 1, nil)
+        else { throw PanoError.message("无法创建照片") }
         CGImageDestinationAddImage(out, cg, props as CFDictionary)
         guard CGImageDestinationFinalize(out) else { throw PanoError.message("照片写入失败，请检查可用空间") }
+    }
+
+    /// HDR 静态照片：普通画面原样做底图，另按亮部生成一张高亮版本，由系统算出增益图，「照片」按 HDR 显示。
+    /// 高亮部分来自成片亮部的扩展（滤镜、水印都保留），不是传感器额外记录的动态范围。
+    /// 写完读回核对增益图和实况标识，任何一项不对就返回 false，改按普通照片写。
+    @available(iOS 18.0, *)
+    private static func writeHDR(_ cg: CGImage, props: [String:Any], url: URL, heif: Bool, live: String?) -> Bool {
+        let base = CIImage(cgImage: cg).settingProperties(props)
+        // 亮部权重：线性亮度 0.35 以下为 0，到 1.0 渐变为 1
+        let row = CIVector(x: 0.2126 / 0.65, y: 0.7152 / 0.65, z: 0.0722 / 0.65, w: 0)
+        let mask = base.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": row, "inputGVector": row, "inputBVector": row,
+            "inputBiasVector": CIVector(x: -0.35 / 0.65, y: -0.35 / 0.65, z: -0.35 / 0.65, w: 0)
+        ]).applyingFilter("CIColorClamp")
+        let high = base.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 1.3])
+            .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: base, kCIInputMaskImageKey: mask])
+        let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        let options: [CIImageRepresentationOption: Any] = [.hdrImage: high, quality: heif ? 0.90 : 0.93]
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let data = heif ? hdrContext.heifRepresentation(of: base, format: .RGBA8, colorSpace: space, options: options)
+                              : hdrContext.jpegRepresentation(of: base, colorSpace: space, options: options),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kCGImageAuxiliaryDataTypeISOGainMap) != nil
+                || CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kCGImageAuxiliaryDataTypeHDRGainMap) != nil
+        else { return false }
+        if let id = live {
+            let back = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let maker = back?[kCGImagePropertyMakerAppleDictionary] as? [String: Any]
+            guard maker?["17"] as? String == id else { return false }
+        }
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 
     static func options(for url: URL) -> PHAssetResourceCreationOptions {

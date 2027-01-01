@@ -323,6 +323,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
     private var oldestFirst = true
     private var returnTab = 0
     private let back = DualCircleButton(symbol:"chevron.down",size:44)
+    private let preferences = DualCircleButton(symbol:"gearshape",size:44)
     private var positionAtLatest = false
     private var flyingPhotos = [UIImageView]()
     private var allEntries = [DualEntry]()
@@ -343,6 +344,9 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         view.backgroundColor = .black; overrideUserInterfaceStyle = .dark
         back.setGlass(DualSettings.shared.glass)
         back.addTarget(self, action: #selector(close), for: .touchUpInside)
+        preferences.setGlass(DualSettings.shared.glass)
+        preferences.accessibilityLabel = "相册设置"
+        preferences.addTarget(self,action:#selector(albumPreferences),for:.touchUpInside)
         titleLabel.isUserInteractionEnabled = true; titleLabel.accessibilityTraits = .button
         titleLabel.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(filterAlbum)))
         titleLabel.adjustsFontSizeToFitWidth = true
@@ -361,7 +365,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         sourceArrow.accessibilityLabel = "切换照片来源"
         sourceArrow.cameraSurface(16)
         sourceArrow.addTarget(self,action:#selector(filterAlbum),for:.touchUpInside)
-        [back, titleLabel, sourceArrow, selectBtn, importBtn].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview($0) }
+        [back, preferences, titleLabel, sourceArrow, selectBtn, importBtn].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview($0) }
 
         dateTitle.font = .systemFont(ofSize:12,weight:.medium)
         dateTitle.textColor = UIColor.white.withAlphaComponent(0.94)
@@ -431,7 +435,9 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: view.trailingAnchor), bar.heightAnchor.constraint(equalToConstant: headerHeight),
             back.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14), back.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo:back.trailingAnchor,constant:9),
+            preferences.leadingAnchor.constraint(equalTo:back.trailingAnchor,constant:4),
+            preferences.centerYAnchor.constraint(equalTo:bar.centerYAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo:preferences.trailingAnchor,constant:6),
             titleLabel.centerYAnchor.constraint(equalTo:bar.centerYAnchor,constant:-9),
             sourceArrow.leadingAnchor.constraint(equalTo:titleLabel.trailingAnchor,constant:5),
             sourceArrow.centerYAnchor.constraint(equalTo:titleLabel.centerYAnchor),
@@ -843,6 +849,48 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         }
     }
 
+    @objc private func albumPreferences() {
+        guard presentedViewController == nil else { return }
+        view.endEditing(true)
+        let limited = PHPhotoLibrary.authorizationStatus(for:.readWrite) == .limited
+        let content = AlbumOptions(limited:limited,changed:{ [weak self] in
+            guard let self = self else { return }
+            self.fileCache.removeAllObjects()
+            UIView.performWithoutAnimation {
+                self.cv.reloadData()
+                self.cards.reloadData()
+            }
+            NotificationCenter.default.post(name:.albumRangeChanged,object:nil)
+        },open:{ [weak self] destination in
+            self?.presentedViewController?.dismiss(animated:true) { [weak self] in
+                guard let self = self else { return }
+                switch destination {
+                case .browsing:
+                    self.showTools(AlbumBrowsingPreferences { [weak self] in
+                        self?.albumTransparencyChanged()
+                        self?.preferences.setGlass(DualSettings.shared.glass)
+                        self?.back.setGlass(DualSettings.shared.glass)
+                    })
+                case .model: self.albumModelManager()
+                case .permissions: self.openSettings()
+                case .limited:
+                    PHPhotoLibrary.shared().presentLimitedLibraryPicker(from:self) { _ in
+                        DispatchQueue.main.async { AlbumCache.shared.invalidate() }
+                    }
+                }
+            }
+        })
+        let menu = UIHostingController(rootView:content.preferredColorScheme(.dark))
+        menu.overrideUserInterfaceStyle = .dark
+        menu.view.backgroundColor = .clear
+        menu.modalPresentationStyle = .popover
+        menu.preferredContentSize = CGSize(width:315,height:limited ? 450:394)
+        menu.popoverPresentationController?.sourceView = preferences
+        menu.popoverPresentationController?.sourceRect = preferences.bounds
+        menu.popoverPresentationController?.delegate = self
+        present(menu,animated:true)
+    }
+
     @objc private func close() {
         if selecting { toggleSelect(); return }
         if libraryTab == 0 && returnTab != 0 {
@@ -1017,6 +1065,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
             let target = destination.convert(destination.bounds,to:view)
             guard rect.intersects(libraryViewport.frame), target.intersects(libraryViewport.frame) else { continue }
             let photo = UIImageView(image:image)
+            AlbumDisplay.configure(photo,enabled:AlbumDisplay.hdr)
             photo.contentMode = .scaleAspectFill
             photo.clipsToBounds = true
             photo.layer.cornerCurve = .continuous
@@ -1312,6 +1361,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         if let old = cell.requestID { mgr.cancelImageRequest(old); cell.requestID = nil }
         cell.entryID = e.id
         cell.iv.image = nil
+        AlbumDisplay.configure(cell.iv,enabled:AlbumDisplay.hdr)
         cell.set(video: e.isVideo, live: e.isLive, duration: e.duration)
         // 澄影拍的（澄影存储里的文件，或 DualLibrary.ids 里记着的系统相册项）加橙色细框
         cell.set(mine: false)
@@ -1333,6 +1383,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         case .asset(let a):
             let px = max(40,side * UIScreen.main.scale)
             let o = PHImageRequestOptions(); o.deliveryMode = .opportunistic; o.resizeMode = .fast; o.isNetworkAccessAllowed = cols < 10
+            AlbumDisplay.configure(o,enabled:AlbumDisplay.hdr)
             cell.requestID = mgr.requestImage(for: a, targetSize: CGSize(width: px, height: px), contentMode: .aspectFill, options: o) { [weak cell] im, _ in
                 if cell?.entryID == a.localIdentifier, let im = im { cell?.iv.image = im }
             }
@@ -1639,6 +1690,7 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
               let image = pageCell?.still ?? thumb.image else { return false }
         suspendPlayback()
         let hero = UIImageView(image:image)
+        AlbumDisplay.configure(hero,enabled:AlbumDisplay.hdr)
         hero.contentMode = .scaleAspectFill
         hero.clipsToBounds = true
         hero.layer.cornerCurve = .continuous
@@ -1773,18 +1825,16 @@ final class DualPhotoViewer: UIViewController, UICollectionViewDataSource, UICol
         let cell = c.dequeueReusableCell(withReuseIdentifier: "z", for: ip) as! ZoomCell
         let e = entries[ip.item]
         cell.singleTap = { [weak self] in self?.switchChrome() }
-        cell.show(e, current: canPreview && ip.item == previewIndex) { [weak self] in
+        cell.show(e, current: canPreview && ip.item == previewIndex) { [weak self, weak cell] in
             switch e {
             case .file(let it):
-                let p = AVPlayerViewController(); p.player = AVPlayer(url: it.url)
-                self?.present(p, animated: true) { p.player?.play() }
+                if let self = self { AlbumDisplay.video(AVPlayerItem(url:it.url),from:self) }
             case .asset(let a):
                 let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = true
                 PHImageManager.default().requestPlayerItem(forVideo: a, options: o) { item, _ in
                     guard let item = item else { return }
                     DispatchQueue.main.async {
-                        let p = AVPlayerViewController(); p.player = AVPlayer(playerItem: item)
-                        self?.present(p, animated: true) { p.player?.play() }
+                        if let self = self, self.pageCell === cell { AlbumDisplay.video(item,from:self) }
                     }
                 }
             }
@@ -1823,7 +1873,29 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
     }
     private var playback = LivePagePlayback()
     private var preview:LivePagePreview?
-    private var content: UIView { lpv.isHidden ? iv : lpv }
+    private let content = UIView()
+    private var hdrAsset: PHAsset?
+    private var cancelHDR: (() -> Void)?
+    private var upgraded = false
+    private var stillGeneration = 0
+
+    private func requestActiveHDR() {
+        guard playback.current,!upgraded,cancelHDR == nil,let asset = hdrAsset else { return }
+        if #available(iOS 17,*),iv.image?.isHighDynamicRange == true { return }
+        let token = stillGeneration
+        cancelHDR = AlbumDisplay.request(asset) { [weak self] image in
+            guard let self = self,self.playback.current,self.stillGeneration == token else { return }
+            self.upgraded = true
+            self.iv.image = image
+        }
+    }
+
+    private func stopHDR() {
+        cancelHDR?()
+        cancelHDR = nil
+    }
+
+    deinit { cancelHDR?() }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1831,8 +1903,11 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
         sv.showsHorizontalScrollIndicator = false; sv.showsVerticalScrollIndicator = false
         sv.frame = contentView.bounds; sv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.addSubview(sv)
-        iv.contentMode = .scaleAspectFit; sv.addSubview(iv)
-        lpv.contentMode = .scaleAspectFit; lpv.isHidden = true; sv.addSubview(lpv)
+        sv.addSubview(content)
+        lpv.contentMode = .scaleAspectFit; lpv.isHidden = true; content.addSubview(lpv)
+        // Keep the gain-map still visible at rest. Noninteractive UIImageView
+        // lets PHLivePhotoView underneath keep its native press recognizer.
+        iv.contentMode = .scaleAspectFit; content.addSubview(iv)
         lpv.delegate = self
         let dt = UITapGestureRecognizer(target: self, action: #selector(dbl(_:))); dt.numberOfTapsRequired = 2
         sv.addGestureRecognizer(dt)
@@ -1854,7 +1929,7 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
     required init?(coder: NSCoder) { fatalError() }
     override func layoutSubviews() {
         super.layoutSubviews()
-        if sv.zoomScale == 1 { iv.frame = sv.bounds; lpv.frame = sv.bounds }
+        if sv.zoomScale == 1 { content.frame = sv.bounds; iv.frame = content.bounds; lpv.frame = content.bounds }
         play.frame = CGRect(x: bounds.midX - 40, y: bounds.midY - 40, width: 80, height: 80)
         let w:CGFloat = placement == 4 ? 190:90
         let area = window.map { contentView.convert($0.safeAreaLayoutGuide.layoutFrame,from:$0) } ?? contentView.safeAreaLayoutGuide.layoutFrame
@@ -1874,6 +1949,10 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
 
     func show(_ e: DualEntry, current: Bool, onPlay: @escaping () -> Void) {
         resetLive()
+        if let id = stillRequest { PHImageManager.default().cancelImageRequest(id); stillRequest = nil }
+        let token = stillGeneration
+        let enabled = AlbumDisplay.hdr
+        AlbumDisplay.configure(iv,enabled:enabled)
         self.onPlay = onPlay
         playback.select(current)
         sv.zoomScale = 1
@@ -1885,15 +1964,28 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
         setNeedsLayout()
         switch e {
         case .file(let it):
-            DispatchQueue.global(qos: .userInitiated).async {
-                let im = DualAlbumViewController.thumb(it, max: 3000)
-                DispatchQueue.main.async { if self.assetID == e.id { self.iv.image = im } }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var im: UIImage?
+                if #available(iOS 17,*),enabled,!e.isVideo {
+                    im = AlbumDisplay.read(it.url,edge:3000)
+                }
+                let decoded = im ?? DualAlbumViewController.thumb(it, max: 3000)
+                DispatchQueue.main.async { if self?.stillGeneration == token { self?.iv.image = decoded } }
             }
         case .asset(let a):
             let o = PHImageRequestOptions(); o.deliveryMode = .opportunistic; o.isNetworkAccessAllowed = true
+            AlbumDisplay.configure(o,enabled:enabled)
             let big: CGFloat = DualLibrary.isLive(a) ? 1600 : 3000
             stillRequest = PHImageManager.default().requestImage(for:a,targetSize:CGSize(width:big,height:big),contentMode:.aspectFit,options:o) { [weak self] im,_ in
-                if let self = self, self.assetID == e.id, let im = im, self.lpv.isHidden { self.iv.image = im }
+                guard let im = im else { return }
+                DispatchQueue.main.async {
+                    guard let self = self, self.stillGeneration == token,!self.upgraded else { return }
+                    self.iv.image = im
+                }
+            }
+            if !e.isVideo && enabled {
+                hdrAsset = a
+                requestActiveHDR()
             }
             if e.isLive {
                 liveAsset = a
@@ -1928,6 +2020,10 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
         liveTag.accessibilityValue = status
     }
     private func resetLive() {
+        stopHDR()
+        hdrAsset = nil
+        upgraded = false
+        stillGeneration &+= 1
         playback = LivePagePlayback()
         warming = false
         cancelPreview()
@@ -1958,6 +2054,7 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
         liveGeneration += 1
         let generation = liveGeneration
         let options = PHLivePhotoRequestOptions()
+        AlbumDisplay.configure(options,enabled:AlbumDisplay.hdr)
         options.deliveryMode = .highQualityFormat; options.isNetworkAccessAllowed = !warming
         liveRequest = PHImageManager.default().requestLivePhoto(for:asset,targetSize:CGSize(width:1600,height:1600),contentMode:.aspectFit,options:options) { [weak self] photo,info in
             let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
@@ -1973,7 +2070,7 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
                 }
                 self.updateTag()
                 self.sv.setZoomScale(1,animated:false)
-                self.lpv.livePhoto = photo; self.lpv.isHidden = false; self.iv.isHidden = true
+                self.lpv.livePhoto = photo; self.lpv.isHidden = false; self.iv.isHidden = false
                 self.setNeedsLayout()
                 if self.warming {
                     self.warming = false
@@ -2037,15 +2134,21 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
     func livePhotoView(_ livePhotoView:PHLivePhotoView,willBeginPlaybackWith playbackStyle:PHLivePhotoViewPlaybackStyle) {
         // The built-in press gesture takes over even if the muted preview is still loading.
         cancelPreview()
+        iv.isHidden = true
+    }
+    func livePhotoView(_ livePhotoView:PHLivePhotoView,didEndPlaybackWith playbackStyle:PHLivePhotoViewPlaybackStyle) {
+        iv.isHidden = false
     }
     func scrollViewWillBeginZooming(_ scrollView:UIScrollView,with view:UIView?) { cancelPreview() }
     func setCurrent(_ on:Bool) {
         guard playback.current != on else { return }
         playback.select(on)
-        if on { warming = false; playLive() }
+        if on { warming = false; requestActiveHDR(); playLive() }
         else {
+            stopHDR()
             cancelPreview()
             lpv.stopPlayback()
+            iv.isHidden = false
             if let id = liveRequest {
                 liveGeneration += 1; liveRequest = nil
                 PHImageManager.default().cancelImageRequest(id)

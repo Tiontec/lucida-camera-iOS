@@ -376,6 +376,7 @@ final class PanoStore {
         var out: [(String, Data)] = []
         for _ in 0..<count {
             guard p + 46 <= n, u32(zip, p) == 0x02014b50 else { throw PanoError.message("文件目录损坏") }
+            let expectedCRC = UInt32(u32(zip, p + 16))
             let method = u16(zip, p + 10), csz = u32(zip, p + 20), usz = u32(zip, p + 24)
             budget -= max(usz,csz)
             guard budget >= 0 else { throw PanoError.message("压缩包展开后超出大小限制") }
@@ -389,7 +390,10 @@ final class PanoStore {
             let ds = lo + 30 + lnl + lxl
             guard ds + csz <= n else { throw PanoError.message("文件被截断") }
             let raw = zip.subdata(in: (zip.startIndex + ds)..<(zip.startIndex + ds + csz))
-            if method == 0 { out.append((name, raw)) }
+            if method == 0 {
+                guard usz == raw.count, crc32Of(raw) == expectedCRC else { throw PanoError.message("文件校验失败：" + name) }
+                out.append((name, raw))
+            }
             else if method == 8 {
                 var dst = Data(count: max(1, usz))
                 let got: Int = dst.withUnsafeMutableBytes { (dp: UnsafeMutableRawBufferPointer) -> Int in
@@ -398,7 +402,7 @@ final class PanoStore {
                         return compression_decode_buffer(d0, dp.count, s0, sp.count, nil, COMPRESSION_ZLIB)
                     }
                 }
-                if got != usz { throw PanoError.message("压缩数据损坏：" + name) }
+                if got != usz || crc32Of(dst.prefix(usz)) != expectedCRC { throw PanoError.message("压缩数据损坏：" + name) }
                 out.append((name, dst.prefix(usz)))
             } else { throw PanoError.message("不支持的压缩方式 \(method)") }
         }

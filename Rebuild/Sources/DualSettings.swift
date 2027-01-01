@@ -23,6 +23,8 @@ final class DualSettings {
         get { PipBorder(rawValue: d.string(forKey: key("border")) ?? "") ?? .none }
         set { d.set(newValue.rawValue, forKey: key("border")) }
     }
+    var hdr: Bool { get { d.object(forKey: key("hdr")) as? Bool ?? true } set { d.set(newValue, forKey: key("hdr")) } }
+    var dolby: Bool { get { d.bool(forKey: key("dolby")) } set { d.set(newValue, forKey: key("dolby")) } }
     var liveOn: Bool { get { d.bool(forKey: key("live")) } set { d.set(newValue, forKey: key("live")) } }
     var liveDur: Double {     // 3 / 5 / 6 / 8 秒（快门前固定 1.5 秒）
         get { let v = d.double(forKey: key("liveDur")); return [3, 5, 6, 8].contains(v) ? v : 3 }

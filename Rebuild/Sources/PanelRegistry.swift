@@ -3,7 +3,7 @@ import UIKit
 /// 多功能面板里一个按钮的描述
 struct PanelItem {
     enum State { case enabled, soon }          // enabled = 正常可点；soon = 灰色，点击提示「未加入此功能」
-    enum Action { case none, openPalette, toggleDual, openRatio, cycleFlash, cycleTimer, openFilter, openPano, openPro, openFilm, openSkins, openAppleStyle }
+    enum Action { case none, openPalette, toggleDual, openRatio, cycleFlash, cycleTimer, openFilter, openPano, openPro, openFilm, openSkins, openAppleStyle, openLUT }
     let id: String
     let title: String
     let symbols: [String]                       // SF Symbol 名，前面的优先，系统没有就用后面的（iOS 15 兼容）
@@ -18,6 +18,7 @@ enum PanelRegistry {
     /// 面板按钮（3 列，从左到右、从上到下）
     static let items: [PanelItem] = [
         PanelItem(id: "filter", title: "滤镜影调", symbols: ["camera.filters", "circle.hexagongrid"], state: .enabled, action: .openFilter),
+        PanelItem(id: "lut", title: "LUT", symbols: ["cube", "square.stack.3d.up"], state: .enabled, action: .openLUT),
         PanelItem(id: "flash", title: "闪光灯", symbols: ["bolt.fill"], state: .enabled, action: .cycleFlash),
         PanelItem(id: "palette", title: "调色盘", symbols: ["circle.grid.3x3.fill", "square.grid.3x3.fill"], state: .enabled, action: .openPalette),
         PanelItem(id: "ratio", title: "比例", symbols: ["viewfinder", "aspectratio"], state: .enabled, action: .openRatio),

@@ -2,6 +2,7 @@ import UIKit
 import AVFoundation
 import CoreImage
 import ImageIO
+import VideoToolbox
 
 /// 原生双摄引擎（11.1.8 重写，11.2.0 扩展）：AVCaptureMultiCamSession 同时开前后摄像头（可选麦克风），
 /// 每一帧用 CoreImage 合成「画中画 / 上下分屏」+ 调色，同一份合成结果用来：
@@ -52,6 +53,8 @@ struct DualSpec: Equatable {
     var ultraWide = false   // 后置用超广角镜头
     var tele = false        // 后置用长焦镜头
     var aspect: CGFloat = 9.0 / 16.0   // 成品画面宽 / 高（竖屏），和取景框一致；片门全开固定 3:4
+    var hdr = true          // 支持的规格上打开视频 HDR
+    var dolby = false       // 单摄录像：10 位 HLG，成片带杜比视界
 
     var bound: Int32 { res == 720 ? 1280 : (res == 1080 ? 1920 : 4300) }
     var label: String { (res == 2160 ? "4K" : "\(res)p") + "·\(fps)" }
@@ -139,6 +142,11 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// 照片专用上下文：4K 合成和写 JPEG / HEIF 不和取景、实况共用同一个上下文（否则连拍时实况编码会被拖慢）
     private let ciPhoto = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
     private let rgb = CGColorSpaceCreateDeviceRGB()
+    /// 杜比视界取景用：开着色彩管理，HLG 画面换算到屏幕色域
+    private lazy var ciHDR = CIContext(options: [.cacheIntermediates: false])
+    private var hdrWanted = true
+    /// 当前会话是否真的在用杜比视界规格
+    private(set) var dolbyActive = false
 
     // 预览 / 实况缓冲池
     private var pvPool: CVPixelBufferPool?
@@ -297,16 +305,26 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 if session is AVCaptureMultiCamSession { if session.isRunning { session.stopRunning() }; session = AVCaptureSession() }
                 resetSession()
                 do {
-                    try buildSingle(device: dev, spec: s, wantAudio: wantAudio)
+                    do {
+                        try buildSingle(device: dev, spec: s, wantAudio: wantAudio)
+                    } catch where s.dolby && dolbyActive {
+                        // A 10-bit sensor format alone does not guarantee a matching data output.
+                        resetSession()
+                        var fallback = s
+                        fallback.dolby = false
+                        try buildSingle(device: dev, spec: fallback, wantAudio: wantAudio)
+                    }
                     spec = s
                     backZoom = 1; frontZoom = 1
                     if s.ultraWide { backZoom = 0.5 }
                     if s.tele { backZoom = teleRatio }
                     if virtual { applyZoom(back: true) }          // 虚拟镜头默认是超广角视野，要先拨到 1×
-                    if s == w { return "" }
+                    let noDolby = w.dolby && !dolbyActive ? "当前镜头或规格不支持杜比视界，按普通视频录制" : ""
+                    if s == w { return noDolby }
                     var parts: [String] = []
                     if s.res != w.res { parts.append("分辨率 \(w.res == 2160 ? "4K" : "\(w.res)p") → \(s.res == 2160 ? "4K" : "\(s.res)p")") }
                     if s.fps != w.fps { parts.append("帧率 \(w.fps) → \(s.fps)") }
+                    if !noDolby.isEmpty { parts.append(noDolby) }
                     return "这颗摄像头不支持所选规格，已自动调整：" + parts.joined(separator: "，")
                 } catch let e as DualError { lastWhy = e.message }
             }
@@ -315,22 +333,31 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     private func buildSingle(device: AVCaptureDevice, spec s: DualSpec, wantAudio: Bool) throws {
-        guard let fmt = pickFormat(device, bound: s.bound, fps: s.fps, full: s.full, multi: false) else {
+        hdrWanted = s.hdr
+        var chosen = s.dolby ? pickFormat(device, bound: s.bound, fps: s.fps, full: s.full, multi: false, dolby: true) : nil
+        dolbyActive = chosen != nil
+        if chosen == nil { chosen = pickFormat(device, bound: s.bound, fps: s.fps, full: s.full, multi: false) }
+        guard let fmt = chosen else {
             throw DualError.unsupported("这颗摄像头没有 \(s.label) 的规格")
         }
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.sessionPreset = .inputPriority
+        session.automaticallyConfiguresCaptureDeviceForWideColor = !dolbyActive
         let input: AVCaptureDeviceInput
         do { input = try AVCaptureDeviceInput(device: device) } catch { throw DualError.failed("无法打开摄像头：\(error.localizedDescription)") }
         guard session.canAddInput(input) else { throw DualError.unsupported("系统不允许添加这颗摄像头") }
         session.addInput(input)
         try setFormat(device, fmt, fps: s.fps)
         actualBackFps = s.fps; actualFrontFps = s.fps
-        backOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        let pixels = dolbyActive ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
         backOut.alwaysDiscardsLateVideoFrames = true
         guard session.canAddOutput(backOut) else { throw DualError.failed("无法添加视频输出") }
         session.addOutput(backOut)
+        if dolbyActive && !backOut.availableVideoPixelFormatTypes.contains(pixels) {
+            throw DualError.unsupported("当前输出不支持 10 位 HLG")
+        }
+        backOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixels]
         backOut.setSampleBufferDelegate(self, queue: dataQueue)
         if let c = backOut.connection(with: .video) {
             c.videoOrientation = .portrait
@@ -403,17 +430,22 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// 在设备所有「支持同时工作」的规格里，挑最合适的一个。
     /// 片门全开偏好 4:3（整块传感器），否则偏好 16:9；长边不超过 bound；必须支持目标帧率。
-    private func pickFormat(_ d: AVCaptureDevice, bound: Int32, fps: Int, full: Bool, multi: Bool = true) -> AVCaptureDevice.Format? {
+    private func pickFormat(_ d: AVCaptureDevice, bound: Int32, fps: Int, full: Bool, multi: Bool = true, dolby: Bool = false) -> AVCaptureDevice.Format? {
         var best: AVCaptureDevice.Format?
         var bestScore = -1
         for f in d.formats where !multi || f.isMultiCamSupported {
             let dim = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
             guard dim.width <= bound else { continue }
+            if dolby {
+                guard CMFormatDescriptionGetMediaSubType(f.formatDescription) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                      f.supportedColorSpaces.contains(.HLG_BT2020) else { continue }
+            }
             guard f.videoSupportedFrameRateRanges.contains(where: { $0.maxFrameRate >= Double(fps) && $0.minFrameRate <= Double(fps) }) else { continue }
             let ar = Double(dim.width) / Double(dim.height)
             let is169 = abs(ar - 16.0 / 9.0) < 0.02, is43 = abs(ar - 4.0 / 3.0) < 0.02
             let pref = full ? is43 : is169
-            let score = Int(dim.width) + (pref ? 1_000_000 : 0)
+            // 同样尺寸时，开着 HDR 就优先支持视频 HDR 的规格
+            let score = (Int(dim.width) + (pref ? 1_000_000 : 0)) * 2 + (hdrWanted && f.isVideoHDRSupported ? 1 : 0)
             if score > bestScore { bestScore = score; best = f }
         }
         return best
@@ -512,10 +544,20 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let t = CMTime(value: 1, timescale: CMTimeScale(fps))
         d.activeVideoMinFrameDuration = t
         d.activeVideoMaxFrameDuration = t
+        if dolbyActive, f.supportedColorSpaces.contains(.HLG_BT2020) {
+            d.activeColorSpace = .HLG_BT2020
+        } else if d.activeColorSpace == .HLG_BT2020, f.supportedColorSpaces.contains(.sRGB) {
+            d.activeColorSpace = .sRGB
+        }
+        if !dolbyActive, f.isVideoHDRSupported {
+            d.automaticallyAdjustsVideoHDREnabled = false
+            d.isVideoHDREnabled = hdrWanted
+        }
         if remember { pinned[d.uniqueID] = (f, fps) }
     }
 
     private func build(back: AVCaptureDevice, front: AVCaptureDevice, spec s: DualSpec, wantAudio: Bool) throws {
+        hdrWanted = s.hdr; dolbyActive = false
         guard let bf = pickFormat(back, bound: s.bound, fps: s.fps, full: s.full) else {
             throw DualError.unsupported("后置摄像头没有 \(s.label) 的「同时工作」规格")
         }
@@ -1022,7 +1064,10 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // 实况从采集帧独立取样，取景限帧不影响编码。
         var shown: CVPixelBuffer?
         appended = false
-        if wantRecord || isRecording { shown = recordFrame(pts) }
+        if wantRecord || isRecording {
+            if dolbyActive { recordDolby(sampleBuffer, frame: pb, pts: pts) }
+            else { shown = recordFrame(pts) }
+        }
         if wantPv {
             if let s = shown { display(s, pts: pts) }
             else { shown = renderPreview(back: pb, front: f, pts: pts) }
@@ -1048,7 +1093,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         var out: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let dst = out else { return nil }
         let img = compose(back: back, front: front, size: pvSize)
-        ci.render(img, to: dst, bounds: CGRect(origin: .zero, size: pvSize), colorSpace: rgb)
+        (dolbyActive ? ciHDR : ci).render(img, to: dst, bounds: CGRect(origin: .zero, size: pvSize), colorSpace: rgb)
         display(dst, pts: pts)
         return dst
     }
@@ -1216,11 +1261,11 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let isFront = !dual && !L.backIsMain
             var one = fill(bk, CGRect(x: 0, y: 0, width: W, height: H), H, mirror: isFront && L.mirrorFront)
             let g1 = isFront ? gradeFront : gradeBack
-            if !raw && !g1.isNeutral { one = g1.apply(one) }
+            if !raw && !dolbyActive && !g1.isNeutral { one = g1.apply(one) }
             out = one.composited(over: bg)
         }
         let image = out.cropped(to: CGRect(origin: .zero, size: size))
-        if raw { return image }
+        if raw || dolbyActive { return image }          // 杜比视界成片是摄像头原始画面，取景保持一致
         let baseColor = Cinema.process(image,name:Cinema.choice,amount:Cinema.amount,sharpen:Cinema.sharp)
         return includeStudio ? StudioColor.process(baseColor,StudioProfile.current) : baseColor
     }
@@ -1244,6 +1289,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     private var recipe: CaptureRecipe? {
+        if dolbyActive { return nil }        // 录完不能按配方重新导出，那样会丢掉杜比视界
         let main = layout.backIsMain ? gradeBack : gradeFront
         let second = layout.backIsMain ? gradeFront : gradeBack
         if StudioProfile.current.look.values.isEmpty && main.isNeutral && (!dual || second.isNeutral) && Cinema.choice == Cinema.stock[0] && !Cinema.sharp { return nil }
@@ -1260,6 +1306,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func endSeries() { lock.lock(); seriesActive = false; lock.unlock() }
     func beginSeries(_ url:URL, done:@escaping(Int)->Void) {
         lock.lock(); seriesActive = true; _photoPending += 1; lock.unlock()
+        let saveHDR = spec.hdr
         photoQueue.async {
             var winner: (CVPixelBuffer,CVPixelBuffer?)?
             var previous: CVPixelBuffer?
@@ -1290,7 +1337,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 let snap = self.recipe
                 let image = self.compose(back:b,front:f,size:self.canvas)
                 let original = snap == nil ? image : self.compose(back:b,front:f,size:self.canvas,raw:true)
-                do { try OriginalVault.savePhoto(url,master:original,processed:image,recipe:snap,heif:false,id:nil,ci:self.ciPhoto,metadata:CaptureOrigin.parameters(self.layout.backIsMain ? self.backDevice : self.frontDevice)) }
+                do { try OriginalVault.savePhoto(url,master:original,processed:image,recipe:snap,heif:false,id:nil,ci:self.ciPhoto,metadata:CaptureOrigin.parameters(self.layout.backIsMain ? self.backDevice : self.frontDevice),hdr:saveHDR) }
                 catch { count = 0 }
             }
             self.lock.lock(); self._photoPending -= 1; self.seriesActive = false; self.lock.unlock()
@@ -1300,6 +1347,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     func takeNight(to url: URL, strategy:Int = 0,heif:Bool = false, completion: @escaping (Int, String?) -> Void) {
+        let saveHDR = spec.hdr
         photoQueue.async {
             let fusion = NightFusion(daytime:strategy > 0,fine:strategy == 3)
             let limit = strategy == 0 ? 6 : (strategy == 3 ? 8:4)
@@ -1319,7 +1367,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             do {
                 let original = try fusion.result(), snap = self.recipe
                 let result = snap.map { $0.plan.render(original,grade:$0.plan.grade(),still:true) } ?? original
-                try OriginalVault.savePhoto(url,master:original,processed:result,recipe:snap,heif:heif,id:nil,ci:self.ciPhoto,metadata:CaptureOrigin.parameters(self.layout.backIsMain ? self.backDevice : self.frontDevice))
+                try OriginalVault.savePhoto(url,master:original,processed:result,recipe:snap,heif:heif,id:nil,ci:self.ciPhoto,metadata:CaptureOrigin.parameters(self.layout.backIsMain ? self.backDevice : self.frontDevice),hdr:saveHDR)
                 LensInfo.record(self.layout.backIsMain ? self.backDevice:self.frontDevice,to:url)
                 completion(fusion.count,nil)
             }
@@ -1336,6 +1384,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // 按下快门这一刻的画面，立刻在这里取走；合成和写文件交给 photoQueue
         lock.lock(); let b = lastBack, f = lastFront; if b != nil { _photoPending += 1 }; lock.unlock()
         guard let back = b else { completion(false, "还没有画面", false); return }
+        let saveHDR = spec.hdr
         photoQueue.async {
             autoreleasepool {
             let p = StudioProfile.current
@@ -1345,7 +1394,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 let img = self.compose(back:back,front:f,size:self.canvas,raw:plain)
                 let master = snap == nil ? img : self.compose(back:back,front:f,size:self.canvas,raw:true)
                 let final = snap != nil && [2,4].contains(p["区域"]) && contentID == nil ? snap!.plan.render(master,grade:snap!.plan.grade(),still:true) : img
-                try OriginalVault.savePhoto(url,master:master,processed:final,recipe:snap,heif:heif,id:contentID,ci:self.ciPhoto,metadata:CaptureOrigin.parameters(self.layout.backIsMain ? self.backDevice : self.frontDevice))
+                try OriginalVault.savePhoto(url,master:master,processed:final,recipe:snap,heif:heif,id:contentID,ci:self.ciPhoto,metadata:CaptureOrigin.parameters(self.layout.backIsMain ? self.backDevice : self.frontDevice),hdr:saveHDR)
                 LensInfo.record(self.layout.backIsMain ? self.backDevice : self.frontDevice,to:url)
                 completion(true, nil, contentID != nil)
             } catch { completion(false, error.localizedDescription, false) }
@@ -1371,7 +1420,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    private func prepareWriter(firstPTS: CMTime) -> Bool {
+    private func prepareWriter(firstPTS: CMTime, dolbyFrame: CVPixelBuffer? = nil) -> Bool {
         guard let url = recURL else { return false }
         try? FileManager.default.removeItem(at: url)
         do {
@@ -1379,19 +1428,36 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let w = try AVAssetWriter(outputURL: url, fileType: .mov)
             let lensDevice = layout.backIsMain ? backDevice : frontDevice
             w.metadata = CaptureOrigin.movieTags(lensDevice)
-            let big = max(canvas.width, canvas.height) > 2600
+            // 杜比视界按摄像头原始帧的尺寸写
+            let size = dolbyFrame.map { CGSize(width: CVPixelBufferGetWidth($0), height: CVPixelBufferGetHeight($0)) } ?? canvas
+            let big = max(size.width, size.height) > 2600
             let fps = actualBackFps
-            let bitrate = Int(canvas.width * canvas.height * CGFloat(fps) * (big ? 0.07 : 0.1))
-            let vs: [String: Any] = [
-                AVVideoCodecKey: big ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
-                AVVideoWidthKey: Int(canvas.width), AVVideoHeightKey: Int(canvas.height),
-                AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: max(6_000_000, min(bitrate, 80_000_000)),
-                                                  AVVideoExpectedSourceFrameRateKey: fps]
+            let bitrate = Int(size.width * size.height * CGFloat(fps) * (big ? 0.07 : 0.1))
+            var compression: [String: Any] = [AVVideoAverageBitRateKey: max(6_000_000, min(bitrate, 80_000_000)),
+                                              AVVideoExpectedSourceFrameRateKey: fps]
+            var vs: [String: Any] = [
+                AVVideoCodecKey: big || dolbyFrame != nil ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
+                AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height)
             ]
+            if dolbyFrame != nil {
+                // HEVC Main10 + HLG/BT.2020：支持的机型上系统编码器会写入杜比视界 8.4 元数据
+                compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String
+                vs[AVVideoColorPropertiesKey] = [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                                                 AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+                                                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020]
+            }
+            vs[AVVideoCompressionPropertiesKey] = compression
+            guard w.canApply(outputSettings: vs, forMediaType: .video) else {
+                failMsg = dolbyFrame == nil ? "不支持当前编码规格" : "当前编码器无法录制 10 位 HLG，请关闭杜比视界或降低规格"
+                return false
+            }
             let vi = AVAssetWriterInput(mediaType: .video, outputSettings: vs)
             vi.expectsMediaDataInRealTime = true
             vi.metadata = CaptureOrigin.lensTags(lensDevice)
-            let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: vi, sourcePixelBufferAttributes: [
+            if dolbyFrame != nil && size.width > size.height {
+                vi.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: size.height, ty: 0)
+            }
+            let ad: AVAssetWriterInputPixelBufferAdaptor? = dolbyFrame != nil ? nil : AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: vi, sourcePixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferWidthKey as String: Int(canvas.width), kCVPixelBufferHeightKey as String: Int(canvas.height),
                 kCVPixelBufferMetalCompatibilityKey as String: true
@@ -1415,6 +1481,18 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             audioQueue.sync { aIn = audioInput; startPTS = firstPTS }
             return true
         } catch { failMsg = error.localizedDescription; return false }
+    }
+
+    /// 杜比视界：10 位原始帧直接交给编码器，不经过合成，滤镜和影调不写入
+    private func recordDolby(_ sample: CMSampleBuffer, frame: CVPixelBuffer, pts: CMTime) {
+        if !started {
+            guard wantRecord else { return }
+            if !prepareWriter(firstPTS: pts, dolbyFrame: frame) { wantRecord = false; isRecording = false; return }
+            isRecording = true; wantRecord = false
+        }
+        guard isRecording, let vi = vIn, vi.isReadyForMoreMediaData else { return }
+        appended = vi.append(sample)
+        if !appended { failMsg = writer?.error?.localizedDescription }
     }
 
     /// 合成并写入一帧录像；返回这一帧的成品缓冲（取景直接拿它显示）。这一帧没写成（写入器忙等）时返回 nil。

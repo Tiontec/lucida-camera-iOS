@@ -8,7 +8,17 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "6.9.0", date: "2026-12-29", group: "new", items: [
+        UpdateEntry(version: "7.1.0", date: "2026-12-31", group: "new", items: [
+            UpdateItem(title: "", body: "相册顶部新增设置，可单独开关 HDR 显示，管理浏览、实况、玻璃材质、消除与扩图模型以及系统照片权限。"),
+            UpdateItem(title: "", body: "照片、实况和夜景支持 HDR：HDR 开关打开时写入增益图，系统「照片」按 HDR 显示（iOS 18 起）。亮部按成片扩展，滤镜和水印保留。"),
+        ]),
+        UpdateEntry(version: "7.0.0", date: "2026-12-31", group: "old", items: [
+            UpdateItem(title: "", body: "画质面板新增 HDR 开关，照片、实况、录像和夜景共用；在当前镜头规格支持时生效。"),
+            UpdateItem(title: "", body: "录像模式顶部新增「杜比视界」开关：单摄录 10 位 HLG，杜比视界元数据取决于设备和编码能力。滤镜、影调和数码裁切不写入成片。"),
+            UpdateItem(title: "", body: "多功能面板新增 LUT 按钮：底部横滑选择影调，末尾卡片导入自己的 LUT。"),
+            UpdateItem(title: "", body: "新增「备份与迁移」：设置、个人方案、导入的 LUT 和 360° 全景（含原片）打包成 ZIP，逐项勾选导出和导入，可与安卓 4.2.0 互传 LUT 和全景。"),
+        ]),
+        UpdateEntry(version: "6.9.0", date: "2026-12-29", group: "old", items: [
             UpdateItem(title: "", body: "修复：从专业模式返回拍照后画面很卡。返回时会把摄像头的取景规格、自动对焦、曝光和白平衡恢复回来，从 360° 全景返回同样处理。"),
             UpdateItem(title: "", body: "新录像以 MOV 写入机型、镜头名称和估算的等效焦距，系统「照片」显示内容取决于机型和系统版本。"),
             UpdateItem(title: "", body: "专业模式改版：ISO、快门、EV、白平衡、对焦常驻显示实时读数，手动时变黄；点开是带震动的刻度尺拨盘，「自动」一键复位。M 档的 EV 格显示测光偏差。"),

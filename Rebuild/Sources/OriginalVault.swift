@@ -123,8 +123,8 @@ enum OriginalVault {
         return try? JSONDecoder().decode(CaptureRecipe.self,from:data)
     }
 
-    static func savePhoto(_ url:URL, master:CIImage, processed:CIImage, recipe:CaptureRecipe?, heif:Bool, id:String?, ci:CIContext, metadata:[String:Any]) throws {
-        try CaptureOrigin.write(CapturePreferences.mark(processed),context:ci,url:url,heif:heif,live:id,metadata:metadata)
+    static func savePhoto(_ url:URL, master:CIImage, processed:CIImage, recipe:CaptureRecipe?, heif:Bool, id:String?, ci:CIContext, metadata:[String:Any], hdr:Bool = false) throws {
+        try CaptureOrigin.write(CapturePreferences.mark(processed),context:ci,url:url,heif:heif,live:id,metadata:metadata,hdr:hdr)
         guard let recipe = recipe else { return }
         let dir = try prepare(url,recipe:recipe)
         let raw = dir.appendingPathComponent(heif ? "master.heic" : "master.jpg")

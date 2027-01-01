@@ -125,13 +125,13 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
     }
     override func numberOfSections(in tableView:UITableView)->Int { 2 }
     override func tableView(_ tableView:UITableView,numberOfRowsInSection section:Int)->Int {
-        section == 0 ? (onboarding ? 1 : 5) : items.count
+        section == 0 ? (onboarding ? 1 : 6) : items.count
     }
     override func tableView(_ tableView:UITableView,titleForHeaderInSection section:Int)->String? {
         section == 0 ? nil : "已保存的方案 · \(items.count)"
     }
     override func tableView(_ tableView:UITableView,titleForFooterInSection section:Int)->String? {
-        if section == 0 { return "包含拍摄规格、实况、前后摄调色、电影影调、专业预设、外观和排列顺序。自定义 LUT 和皮肤需另行导入。JSON 不含相册内容、日志或更新地址。" }
+        if section == 0 { return "包含拍摄规格、实况、前后摄调色、电影影调、专业预设、外观和排列顺序。自定义 LUT 和皮肤需另行导入。JSON 不含相册内容、日志或更新地址。要连 LUT 和全景一起搬走，请用「备份与迁移」。" }
         return items.isEmpty ? "还没有方案。可以从「文件」导入已有的澄影 JSON。" : "点选方案可应用、重命名、导出或删除。删除应用前请将需要保留的方案导出到 iCloud 云盘或其他文件夹。"
     }
     override func tableView(_ tableView:UITableView,cellForRowAt path:IndexPath)->UITableViewCell {
@@ -142,8 +142,8 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
         cfg.textProperties.numberOfLines = 2; cfg.secondaryTextProperties.numberOfLines = 0
         if path.section == 0 {
             let i = onboarding ? 1 : path.row
-            cfg.text = ["保存当前设置为方案","导入 JSON","导出当前设置为 JSON","生成当前方案二维码","重置引导"][i]
-            cfg.image = UIImage(systemName:["plus.circle.fill","square.and.arrow.down","square.and.arrow.up","qrcode","arrow.counterclockwise"][i])
+            cfg.text = ["保存当前设置为方案","导入 JSON","导出当前设置为 JSON","生成当前方案二维码","重置引导","备份与迁移（含 LUT、全景）"][i]
+            cfg.image = UIImage(systemName:["plus.circle.fill","square.and.arrow.down","square.and.arrow.up","qrcode","arrow.counterclockwise","externaldrive"][i])
         } else {
             let plan = items[path.row].plan
             cfg.text = plan.name; cfg.secondaryText = (plan.category ?? "其他")+" · "+plan.summary
@@ -173,6 +173,8 @@ final class PlanManager: UITableViewController, UIDocumentPickerDelegate, PHPick
         guard !busy else { return }
         if path.section == 0 {
             switch onboarding ? 1 : path.row {
+            case 5:
+                present(UINavigationController(rootViewController: BackupViewController()), animated: true)
             case 4:
                 let guide = CameraSetup()
                 guide.modalPresentationStyle = .fullScreen

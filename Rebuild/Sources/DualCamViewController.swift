@@ -45,6 +45,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private var timerTop: NSLayoutConstraint!   // 调色盘打开时录像时间往下让开参数栏
     private let spinner = UIActivityIndicatorView(style: .large)
     private let specPill = DualPillButton()
+    private let dolbyPill = DualPillButton()
     private let specPanel = UIView()
     private var specSegs: [GlassSegmented] = []
     private let specBack = DualBackdrop(radius: 20)
@@ -353,6 +354,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func currentSpec() -> DualSpec {
         var s = DualSpec(); s.res = st.res; s.fps = st.fps; s.full = fullNow; s.ultraWide = wantUW; s.tele = wantTele
+        s.hdr = st.hdr; s.dolby = st.dolby && mode == .video
         s.aspect = stageFrame.height > 0 ? stageFrame.width / stageFrame.height : 9.0 / 16.0
         let cfg = StudioProfile.current
         if mode == .photo && st.liveOn {
@@ -509,12 +511,22 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         specPill.addTarget(self, action: #selector(toggleSpecPanel), for: .touchUpInside)
         let right = UIStackView(arrangedSubviews: [btnLive, btnPalette, btnSettings]); right.spacing = 8
         btnBack.isHidden = true            // 重构版没有上一级，相机就是主界面
-        let left = UIStackView(arrangedSubviews: [btnBack, specPill]); left.spacing = 8; left.alignment = .center
+        dolbyPill.setTitle(UIScreen.main.bounds.width < 390 ? "杜比" : "杜比视界", for: .normal)
+        dolbyPill.accessibilityLabel = "杜比视界录像"
+        dolbyPill.addTarget(self, action: #selector(toggleDolby), for: .touchUpInside)
+        dolbyPill.isHidden = true
+        dolbyPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+        specPill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        specPill.titleLabel?.adjustsFontSizeToFitWidth = true
+        specPill.titleLabel?.minimumScaleFactor = 0.6
+        let left = UIStackView(arrangedSubviews: [btnBack, specPill, dolbyPill]); left.spacing = 8; left.alignment = .center
         for s in [left, right] {
             s.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(s)
             s.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4).isActive = true
         }
         specPill.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        dolbyPill.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        left.trailingAnchor.constraint(lessThanOrEqualTo: right.leadingAnchor, constant: -8).isActive = true
         left.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14).isActive = true
         right.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14).isActive = true
         buildSpecPanel()
@@ -637,7 +649,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             ("分辨率", ["720p", "1080p", "4K"], [720, 1080, 2160].firstIndex(of: st.res) ?? 1),
             ("帧率", ["24", "30", "60"], [24, 30, 60].firstIndex(of: st.fps) ?? 1),
             ("照片格式", ["JPEG", "HEIF", "ProRAW"], st.heif ? 1 : 0),
-            ("画幅", ["16:9", "4:3", "1:1"], ["16:9", "4:3", "1:1"].firstIndex(of: st.ratio) ?? 0)]
+            ("画幅", ["16:9", "4:3", "1:1"], ["16:9", "4:3", "1:1"].firstIndex(of: st.ratio) ?? 0),
+            ("HDR", ["关", "开"], st.hdr ? 1 : 0)]
         let col = UIStackView(); col.axis = .vertical; col.spacing = 10; col.translatesAutoresizingMaskIntoConstraints = false
         specPanel.addSubview(col)
         for (i, d) in defs.enumerated() {
@@ -648,7 +661,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             specSegs.append(s)
             let r = UIStackView(arrangedSubviews: [l, s]); r.spacing = 8; r.alignment = .center; col.addArrangedSubview(r)
         }
-        let note = UILabel(); note.text = "ProRAW 需要单摄像头模式，双摄同时拍摄时系统不支持"; note.font = .systemFont(ofSize: 11)
+        let note = UILabel(); note.text = "ProRAW 需要单摄像头模式，双摄同时拍摄时系统不支持。HDR：录像取景用视频 HDR，照片、实况、夜景带 HDR 增益图（iOS 18 起）"; note.font = .systemFont(ofSize: 11)
         note.textColor = UIColor(white: 1, alpha: 0.45); note.numberOfLines = 0; col.addArrangedSubview(note)
         NSLayoutConstraint.activate([
             specPanel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 50),
@@ -672,6 +685,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         specSegs.forEach { $0.glass = g }
         specBack.apply(glass: g, flat: UIColor(white: 0.1, alpha: 0.94))
         specPill.setGlass(g)
+        dolbyPill.setGlass(g)
         toastBox.setGlass(g)
         thumb.layer.cornerCurve = .continuous
     }
@@ -696,6 +710,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         btnLive.active = st.liveOn; btnLive.isEnabled = mode == .photo; btnLive.alpha = mode == .photo ? 1 : 0.4
         btnPalette.active = !(st.gradeBack.isPaletteNeutral && st.gradeFront.isPaletteNeutral) || paletteOpen
         updatePaletteGlyph()
+        dolbyPill.isHidden = mode != .video || minimal
+        dolbyPill.alpha = engine.dual ? 0.4 : 1
+        dolbyPill.setTitleColor(st.dolby && engine.dolbyActive ? dualYellow : (st.dolby ? UIColor(white: 1, alpha: 0.6) : .white), for: .normal)
+        dolbyPill.accessibilityValue = st.dolby && engine.dolbyActive ? "已开启" : "未开启"
         btnTorch.active = torchOn; btnMirror.active = st.mirror
         btnLayout.setSymbol(engine.layout.style == .pip ? "rectangle.split.1x2" : "pip", size: 34)
         btnShape.isEnabled = engine.layout.style == .pip; btnShape.alpha = btnShape.isEnabled ? 1 : 0.4
@@ -720,11 +738,12 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     // MARK: - 动作
 
     private func modeSliderChanged(_ i: Int) {
-        guard ready, !engine.isRecording, !recUI else { modeSlider.select(modeIndex, animated: true); return }     // 录像中不能切：胶囊弹回
+        guard ready, !engine.isRecording, !recUI, !reconfiguring else { modeSlider.select(modeIndex, animated: true); return }
         mode = i == 0 ? .video : (i == 2 ? .night : .photo)
         if mode == .night { say("夜景 · 多帧合成，请握稳手机", 2) }
         engine.liveEnabled = st.liveOn && mode == .photo
         syncTabs(); layoutBottom(); syncButtons()
+        if st.dolby && engine.spec.dolby != (mode == .video) { applySpec() }
         if st.liveOn && (StudioProfile.current.fps > 0 || StudioProfile.current["实况规格"] != 0) { applySpec() }
     }
     @objc private func toggleLive() {
@@ -855,6 +874,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             view.setNeedsLayout(); view.layoutIfNeeded()
             applySpec()
             return
+        case 4:
+            if engine.isRecording || reconfiguring || !ready { specSegs[4].select(st.hdr ? 1 : 0); say("录像中或正在切换，稍后再改 HDR", 3); return }
+            st.hdr = idx == 1
         default:
             if idx == 2 { specSegs[2].select(st.heif ? 1 : 0); say("双摄同时拍摄时系统不支持 ProRAW"); return }
             st.heif = idx == 1; syncSpecPill(); return
@@ -863,6 +885,14 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private var pendingLensTarget: CGFloat?
+    @objc private func toggleDolby() {
+        guard !engine.isRecording, !recUI, !reconfiguring, ready else { say("录像中或正在切换，稍后再试", 2); return }
+        guard !engine.dual else { say("杜比视界只在单摄录像时可用", 3); return }
+        st.dolby.toggle()
+        syncButtons()
+        say(st.dolby ? "正在检查 10 位 HLG 支持。该模式不写入滤镜、影调和数码裁切" : "杜比视界已关", 3)
+        applySpec()
+    }
     private func applySpec(keepZoom: CGFloat? = nil) {
         guard ready, !engine.isRecording, !recUI, !reconfiguring else { return }
         reconfiguring = true
@@ -871,6 +901,12 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         engine.reconfigure(spec,targetBackZoom:keepZoom) { [weak self] note, err in
             guard let self = self else { return }
             self.reconfiguring = false; self.spinner.stopAnimating()
+            if err != nil {
+                self.st.hdr = self.engine.spec.hdr
+                if self.mode == .video && !self.engine.dual { self.st.dolby = self.engine.spec.dolby }
+            }
+            self.specSegs[4].select(self.st.hdr ? 1 : 0)
+            self.syncButtons()
             if let e = err { self.say("切换失败：\(e)", 4); self.wantUW = self.engine.spec.ultraWide; self.wantTele = self.engine.spec.tele }
             else if !note.isEmpty { self.say(note, 4.5) }
             self.wantUW = self.engine.spec.ultraWide; self.wantTele = self.engine.spec.tele
@@ -933,6 +969,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             self.specSegs[0].select([720,1080,2160].firstIndex(of:self.st.res) ?? 1)
             self.specSegs[1].select([24,30,60].firstIndex(of:self.st.fps) ?? 1)
             self.specSegs[2].select(self.st.heif ? 1 : 0)
+            self.specSegs[4].select(self.st.hdr ? 1 : 0)
             self.specSegs[3].select(["16:9","4:3","1:1"].firstIndex(of:self.st.ratio) ?? 0)
             self.applySkin(); self.applyGlass(); self.refreshStudio(); self.syncButtons(); self.syncOverlays()
             self.syncZoomRange(resetTo:nil); self.syncSpecPill(); self.updateIsland()
@@ -1002,6 +1039,11 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         }
         v.onOpenPro = { [weak self] in self?.openProMode() }
         v.onOpenCine = { [weak self] in self?.openProMode(cinema: true) }
+        v.onOpenLUT = { [weak self] in
+            // 当前已经套了影调时，取景截图带着效果，缩略图改用固定色样
+            let sample = Cinema.choice == Cinema.stock[0] ? PlanTools.preview?() : nil
+            self?.present(LUTStripViewController(sample: sample), animated: true)
+        }
         v.timerSec = st.timerSec
         v.onCycleTimer = { [weak self] in
             guard let self = self else { return 0 }
@@ -1418,7 +1460,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private func enterMinimal() {
         guard !minimal,!recUI,!paletteOpen else { return }
         setSpecPanel(false); minimal = true
-        let extras:[UIView] = [specPill,quick,thumb,zoomCtl,zoomMini,modeSlider,gridView,levelView,stats,repeatGuide.image,repeatGuide.hint]
+        let extras:[UIView] = [specPill,dolbyPill,quick,thumb,zoomCtl,zoomMini,modeSlider,gridView,levelView,stats,repeatGuide.image,repeatGuide.hint]
         hiddenBefore = (extras+roundBtns.map { $0 as UIView }+floating.map { $0 as UIView }).filter { !$0.isHidden }
         hiddenBefore.forEach { $0.isHidden = true }
         shutter.accessibilityCustomActions = [UIAccessibilityCustomAction(name:"恢复拍摄工具") { [weak self] _ in

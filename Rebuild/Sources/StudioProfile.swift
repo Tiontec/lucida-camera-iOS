@@ -7,7 +7,7 @@ struct StudioProfile: Codable, Equatable {
     static let hues = ["红","橙","黄","绿","青","蓝","紫","洋红"]
     static let channels = ["RGB","红","绿","蓝"]
     static let sections:[(String,[String])] = [
-        ("快门与操作",["手持","快门颜色","快门形状","快门大小","触觉","动效","浮动按钮","实况标记位置","实况翻页预览"]),
+        ("快门与操作",["手持","快门颜色","快门形状","快门大小","触觉","动效","浮动按钮","实况标记位置","实况翻页预览","相册 HDR 显示"]),
         ("玻璃材质",["玻璃色调","材质厚度","高光跟随","玻璃效果"]),
         ("计算摄影",["照片策略","长曝光","视频导出"]),
         ("实况与回溯",["实况规格","实况帧率","实况编码","实况画质","快门前","快门后","实况音频","输出"]),
@@ -18,6 +18,7 @@ struct StudioProfile: Codable, Equatable {
         ("全景",["拼接上限","模糊提示"])
     ]
     static let choices:[String:[String]] = [
+        "相册 HDR 显示":["开启","关闭"],
         "实况翻页预览":LivePreviewMode.allCases.map { $0.title },
         "实况标记位置":["左上","顶部居中","右上","工具栏上方","居中带长按提示"],
         "玻璃效果":["系统优先","经典折射 · 5.0"],
@@ -62,6 +63,10 @@ struct StudioProfile: Codable, Equatable {
     subscript(_ id:String)->Int {
         get { guard let v = values[id],Self.permitted[id]?.contains(v) == true else { return 0 }; return v }
         set { guard Self.permitted[id]?.contains(newValue) == true else { return }; values[id] = newValue == 0 ? nil : newValue }
+    }
+    var albumHDR: Bool {
+        get { self["相册 HDR 显示"] == 0 }
+        set { self["相册 HDR 显示"] = newValue ? 0 : 1 }
     }
     var before:Double { [1.5,0.5,1,2,3][self["快门前"]] }
     var edge:Int { [1920,1280,1920,2560,3840][self["实况规格"]] }

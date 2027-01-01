@@ -92,6 +92,9 @@ final class LivePagePreview:UIView {
         completion = finished
         alpha = 0; isUserInteractionEnabled = false; isAccessibilityElement = false
         video.videoGravity = .resizeAspectFill
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) { video.preferredDynamicRange = AlbumDisplay.hdr ? .high : .standard }
+        #endif
         clipsToBounds = true
         let resources = PHAssetResource.assetResources(for:photo)
         guard let resource = resources.first(where:{ $0.type == .fullSizePairedVideo }) ??

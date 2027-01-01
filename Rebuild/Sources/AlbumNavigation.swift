@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// 日期卡片仅保留原数组下标，不复制照片或按天复制全部条目。
 struct AlbumDay: Equatable {

@@ -18,6 +18,7 @@ final class FunctionsViewController: UIViewController {
     var onStudio: ((Bool) -> Void)?
     var onOpenPro: (() -> Void)?
     var onOpenCine: (() -> Void)?
+    var onOpenLUT: (() -> Void)?
     /// 闪光灯：当前模式（0 关 / 1 自动 / 2 开）；点一下切到下一档，回调返回新的模式
     var flashMode = 0
     var onCycleFlash: (() -> Int)?
@@ -379,6 +380,9 @@ final class FunctionsViewController: UIViewController {
             dismissPanel { cb?() }
         case .openPano:
             let cb = onOpenPano
+            dismissPanel { cb?() }
+        case .openLUT:
+            let cb = onOpenLUT
             dismissPanel { cb?() }
         case .openFilm:
             let cb = onOpenCine
