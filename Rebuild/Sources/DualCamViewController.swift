@@ -36,6 +36,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private let zoomCtl = DualZoomControl()
     private let bottomBar = UIView()
     private let shutter = UIButton(type: .custom)
+    private let shutterFace = UIView()
     private let shutterRing = UIView()
     private let thumb = UIButton(type: .custom)
     private let modeSlider = GlassModeSlider(items: ["视频", "照片", "夜景"], selected: 1, itemWidth: UIScreen.main.bounds.width < 370 ? 43 : 56)     // 视频 / 照片：液态玻璃胶囊滑块（iPhone 相机同款）
@@ -52,6 +53,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private var roundBtns: [DualCircleButton] = []
     private var btnBack: DualCircleButton!, btnLive: DualCircleButton!, btnPalette: DualCircleButton!, btnSettings: DualCircleButton!
     private var btnMore: DualCircleButton!
+    private var btnMotion: DualCircleButton!
+    private var motionRequested = false
+    private var motionFeedbackPending = false
+    private var motionAvailable = false
     private var btnLayout: DualCircleButton!, btnShape: DualCircleButton!, btnMirror: DualCircleButton!, btnTorch: DualCircleButton!, btnSwap: DualCircleButton!
     private let palette = DualPalettePanel()
     private let readout = UILabel(), presetLabel = UILabel()
@@ -300,6 +305,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         buildUI()
         setupShortcuts(); installCaptureTools(); refreshStudio()
         view.insertSubview(zoomMini, aboveSubview: stage)              // 取景区不能盖住变焦小框
+        engine.onMotionState = { [weak self] requested, supported, status in
+            self?.showMotionState(requested, supported, status)
+        }
         engine.onPressure = { [weak self] m in self?.say(m, 3.5) }
         applyGlass()
         refreshThumb()
@@ -500,7 +508,11 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         countLabel.shadowColor = UIColor(white: 0, alpha: 0.5); countLabel.shadowOffset = CGSize(width: 0, height: 2)
         countLabel.isHidden = true; countLabel.isUserInteractionEnabled = false
         view.addSubview(zoomCtl)
-        zoomCtl.onZoom = { [weak self] z in guard let self = self else { return }; self.engine.setZoom(back: self.mainIsBack, z); self.zoomMini.update(zoom: self.mainIsBack ? z : 0, threshold: self.zoomFrameThreshold) }
+        zoomCtl.onZoom = { [weak self] z in
+            guard let self = self else { return }
+            self.engine.setZoom(back: self.mainIsBack, z, animated: true)
+            self.zoomMini.update(zoom: self.mainIsBack ? z : 0, threshold: self.zoomFrameThreshold)
+        }
         zoomCtl.onSettle = { [weak self] z in self?.zoomSettled(z) }
 
         // 顶部
@@ -576,15 +588,24 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         btnTorch = rb("bolt.fill", 34, #selector(toggleTorch))
         btnSwap = rb("arrow.triangle.2.circlepath", 46, #selector(swapMain))
         btnMore = rb("square.grid.2x2.fill", 46, #selector(openMore))
-        for b in [btnLayout!, btnShape!, btnMirror!, btnTorch!, btnSwap!, btnMore!] { bottomBar.addSubview(b); b.translatesAutoresizingMaskIntoConstraints = true }
+        btnMotion = rb("figure.run", 46, #selector(toggleMotion))
+        btnMotion.setImage(Self.motionOffIcon, for: .normal)
+        btnMotion.accessibilityLabel = "运动模式"
+        btnMotion.accessibilityValue = "已关闭"
+        btnMotion.accessibilityHint = "录像开始前切换运动防抖"
+        for b in [btnLayout!, btnShape!, btnMirror!, btnTorch!, btnSwap!, btnMore!, btnMotion!] { bottomBar.addSubview(b); b.translatesAutoresizingMaskIntoConstraints = true }
         modeSlider.onChange = { [weak self] i in self?.modeSliderChanged(i) }
         bottomBar.addSubview(modeSlider)
         shutterRing.layer.borderColor = UIColor.white.cgColor; shutterRing.layer.borderWidth = 4; shutterRing.isUserInteractionEnabled = false
-        shutter.backgroundColor = .white
+        // Only the glyph shrinks to a 28 pt stop square. Its button remains the full ring.
+        shutterFace.backgroundColor = .white
+        shutterFace.isUserInteractionEnabled = false
+        shutter.addSubview(shutterFace)
         shutter.addTarget(self, action: #selector(shutterTapped), for: .touchUpInside)
         bottomBar.addSubview(shutterRing); bottomBar.addSubview(shutter)
         if let mascot = skinMasc { view.bringSubviewToFront(mascot) }
         let series = UILongPressGestureRecognizer(target:self,action:#selector(smartSeries(_:)))
+        series.delegate = self
         series.minimumPressDuration = 0.38
         shutter.addGestureRecognizer(series)
         thumb.backgroundColor = UIColor(white: 0.2, alpha: 1); thumb.layer.cornerRadius = 10; thumb.clipsToBounds = true
@@ -616,28 +637,33 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let cy: CGFloat = 8 + 34 + 16 + 38
         shutterRing.frame = CGRect(x: W / 2 - 38, y: cy - 38, width: 76, height: 76); shutterRing.layer.cornerRadius = 38
         // 视频模式：深色玻璃圈 + 红色圆（没录像）⇄ 红色圆角方块（录像中），两个状态之间用弹簧动画衔接
-        let rec = mode == .video && (engine.isRecording || recUI)
+        let rec = mode == .video && recUI
+        shutter.frame = shutterRing.frame
+        shutter.accessibilityLabel = mode == .video ? (rec ? "停止录像" : "开始录像") : "拍照"
         let profile = StudioProfile.current
         let inset: CGFloat = rec ? 24 : (mode == .video ? 6 : (76-profile.diameter)/2)
-        let target = shutterRing.frame.insetBy(dx: inset, dy: inset)
+        let target = shutter.bounds.insetBy(dx: inset, dy: inset)
         let toR: CGFloat = rec ? 11 : (mode != .video && profile["快门形状"] == 1 ? 14:target.width/2)
-        if !profile.reduced,shutter.window != nil, shutter.frame != target, shutter.frame.width > 0 {
+        if !profile.reduced,shutter.window != nil, shutterFace.frame != target, shutterFace.frame.width > 0 {
             let a = CABasicAnimation(keyPath: "cornerRadius")
-            a.fromValue = shutter.layer.presentation()?.cornerRadius ?? shutter.layer.cornerRadius
+            a.fromValue = shutterFace.layer.presentation()?.cornerRadius ?? shutterFace.layer.cornerRadius
             a.toValue = toR; a.duration = 0.42; a.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 1.25, 0.5, 1)
-            shutter.layer.add(a, forKey: "cr")
-            shutter.layer.cornerRadius = toR
-            UIView.animate(withDuration: 0.45, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState]) { self.shutter.frame = target }
+            shutterFace.layer.add(a, forKey: "cr")
+            shutterFace.layer.cornerRadius = toR
+            UIView.animate(withDuration: 0.45, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState]) { self.shutterFace.frame = target }
         } else {
-            shutter.frame = target; shutter.layer.cornerRadius = toR
+            shutterFace.frame = target; shutterFace.layer.cornerRadius = toR
         }
-        thumb.frame = CGRect(x: 26, y: cy - 27, width: 54, height: 54)
+        let albumX = mode == .video ? max(6, min(26, W / 2 - 148)) : 26
+        thumb.frame = CGRect(x: albumX, y: cy - 27, width: 54, height: 54)
+        let motionX = (thumb.frame.maxX + shutterRing.frame.minX) / 2
+        btnMotion.frame = CGRect(x: motionX - 23, y: cy - 23, width: 46, height: 46)
         btnSwap.frame = CGRect(x: W - 26 - 46, y: cy - 23, width: 46, height: 46)
         // 多功能按键：快门和翻转按钮之间
         let mid = (W / 2 + 38 + btnSwap.frame.minX) / 2
         btnMore.frame = CGRect(x: mid - 23, y: cy - 23, width: 46, height: 46)
         if profile["手持"] == 1 {
-            for button in [btnSwap!,btnMore!,thumb] { button.center.x = W-button.center.x }
+            for button in [btnSwap!,btnMore!,btnMotion!,thumb] { button.center.x = W-button.center.x }
         }
     }
 
@@ -710,6 +736,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         btnLive.active = st.liveOn; btnLive.isEnabled = mode == .photo; btnLive.alpha = mode == .photo ? 1 : 0.4
         btnPalette.active = !(st.gradeBack.isPaletteNeutral && st.gradeFront.isPaletteNeutral) || paletteOpen
         updatePaletteGlyph()
+        btnMotion.isHidden = mode != .video || minimal
         dolbyPill.isHidden = mode != .video || minimal
         dolbyPill.alpha = engine.dual ? 0.4 : 1
         dolbyPill.setTitleColor(st.dolby && engine.dolbyActive ? dualYellow : (st.dolby ? UIColor(white: 1, alpha: 0.6) : .white), for: .normal)
@@ -726,7 +753,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         modeSlider.select(modeIndex, animated: !reduced)
         let vid = mode == .video
         UIView.animate(withDuration: reduced ? 0:0.3) {
-            self.shutter.backgroundColor = vid ? UIColor(red: 0.937, green: 0.325, blue: 0.314, alpha: 1) : StudioProfile.current.shutterColor
+            self.shutterFace.backgroundColor = vid ? UIColor(red: 0.937, green: 0.325, blue: 0.314, alpha: 1) : StudioProfile.current.shutterColor
             self.shutterRing.backgroundColor = vid ? UIColor(white: 0.11, alpha: 0.92) : .clear
         }
         shutterRing.layer.borderColor = (vid ? UIColor(white: 1, alpha: 0.28) : UIColor.white).cgColor
@@ -737,8 +764,79 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
 
     // MARK: - 动作
 
+    private static let motionOnIcon = drawMotionIcon(slashed: false)
+    private static let motionOffIcon = drawMotionIcon(slashed: true)
+
+    // Shared 28-unit drawing grid with Android. Cut a transparent channel
+    // around the slash so the camera background remains visible through it.
+    private static func drawMotionIcon(slashed: Bool) -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: 26, height: 26)).image { context in
+            let c = context.cgContext
+            c.scaleBy(x: 26.0 / 28.0, y: 26.0 / 28.0)
+            c.setLineCap(.round); c.setLineJoin(.round)
+            c.setStrokeColor(UIColor.white.cgColor); c.setFillColor(UIColor.white.cgColor)
+            func stroke(_ x: CGFloat, _ y: CGFloat, _ u: CGFloat, _ v: CGFloat, _ width: CGFloat = 2.2) {
+                c.setLineWidth(width)
+                c.move(to: CGPoint(x: x, y: y)); c.addLine(to: CGPoint(x: u, y: v)); c.strokePath()
+            }
+            stroke(6,5,11,5,1.45); stroke(1,10,7.5,10,1.45)
+            stroke(4.5,15.5,10,15.5,1.45); stroke(1,20.5,6.5,20.5,1.45)
+            c.fillEllipse(in: CGRect(x:18.1, y:2.1, width:4.8, height:4.8))
+            stroke(12.5,12,13,8.7); stroke(13,8.7,19,8.7)
+            stroke(19,8.7,22.5,13.5); stroke(22.5,13.5,26,12)
+            stroke(18,9,16.5,15,3.6)
+            stroke(16.5,15,22,18.5); stroke(22,18.5,18.9,21.6)
+            stroke(16,15,14,20.5); stroke(14,20.5,10.5,24.5)
+            if slashed {
+                c.setBlendMode(.clear); stroke(2.5,2.5,24.5,24.5,4)
+                c.setBlendMode(.normal); stroke(2.5,2.5,24.5,24.5,1.7)
+            }
+        }.withRenderingMode(.alwaysTemplate)
+    }
+
+    @objc private func toggleMotion() {
+        guard mode == .video, ready, !reconfiguring, !motionFeedbackPending else { return }
+        guard !recUI, !engine.isRecording, !counting else { say("请在录像开始前切换运动模式"); return }
+        motionFeedbackPending = true
+        engine.applyStabilization(change: .set(!(motionRequested && motionAvailable)))
+    }
+
+    private func showMotionState(_ requested: Bool, _ supported: Bool, _ status: String) {
+        let active = requested && supported
+        let lost = motionAvailable && motionRequested && requested && !supported
+        motionRequested = requested
+        motionAvailable = supported
+        if btnMotion.active != active {
+            let update = {
+                self.btnMotion.active = active
+                self.btnMotion.setImage(active ? Self.motionOnIcon : Self.motionOffIcon, for: .normal)
+            }
+            if btnMotion.isHidden || StudioProfile.current.reduced || UIAccessibility.isReduceMotionEnabled {
+                update()
+            } else {
+                UIView.transition(with: (btnMotion.imageView as UIView?) ?? btnMotion!, duration: 0.16,
+                                  options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction],
+                                  animations: update)
+            }
+        }
+        btnMotion.accessibilityValue = active ? "已开启，" + status : "已关闭"
+        guard mode == .video else { return }
+        let tapped = motionFeedbackPending
+        motionFeedbackPending = false
+        if requested && !supported && (tapped || lost) {
+            say("当前镜头或录像规格不支持运动防抖")
+            if tapped && !recUI && !engine.isRecording { engine.applyStabilization(change: .set(false)) }
+        } else if tapped {
+            say(active ? "运动模式 · " + status : "运动模式已关闭")
+        }
+    }
+
     private func modeSliderChanged(_ i: Int) {
         guard ready, !engine.isRecording, !recUI, !reconfiguring else { modeSlider.select(modeIndex, animated: true); return }
+        if mode == .video && i != 0 {
+            motionFeedbackPending = false
+            engine.applyStabilization(change: .reset)
+        }
         mode = i == 0 ? .video : (i == 2 ? .night : .photo)
         if mode == .night { say("夜景 · 多帧合成，请握稳手机", 2) }
         engine.liveEnabled = st.liveOn && mode == .photo
@@ -965,7 +1063,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             self.reconfiguring = false
             self.wantUW = self.engine.spec.ultraWide; self.wantTele = self.engine.spec.tele
             self.engine.liveEnabled = self.st.liveOn && self.mode == .photo
-            self.engine.fullRate = self.st.fullRate; self.engine.applyStabilization()
+            self.engine.fullRate = self.st.fullRate; self.engine.applyStabilization(change: .reset)
             self.specSegs[0].select([720,1080,2160].firstIndex(of:self.st.res) ?? 1)
             self.specSegs[1].select([24,30,60].firstIndex(of:self.st.fps) ?? 1)
             self.specSegs[2].select(self.st.heif ? 1 : 0)
@@ -1815,6 +1913,9 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     @objc private func shutterTapped() {
+        // A stop is always accepted, including before the first encoded frame.
+        if recUI { stopRecording(); return }
+        if engine.isRecording { return }   // stop already queued, don't enqueue another one
         guard ready, !reconfiguring, !flashBusy else { return }
         if counting { cancelCountdown(); return }
         if st.timerSec > 0 && !engine.isRecording && !recUI {
@@ -1845,7 +1946,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             }
         }
         else if mode == .photo { takePhoto() }
-        else if engine.isRecording || recUI { stopRecording() }       // 录像刚启动、第一帧还没到的那几百毫秒里点停止，也算数
+        else if recUI { stopRecording() }
+        else if engine.isRecording { return }
         else if liveTasks.contains(where: { $0.phase < 2 }) { say("还有实况在拍 / 合成，等它们完成再录像") }
         else { startRecording() }
     }
@@ -2097,6 +2199,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     // MARK: - 手势代理：拖动只在需要的时候才接管
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        if g.view === shutter, g is UILongPressGestureRecognizer { return mode == .photo }
         guard g is UIPanGestureRecognizer else { return true }
         if paletteOpen { return false }
         let p = g.location(in: stage)
@@ -2135,8 +2238,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func stopRecording() {
+        guard recUI else { return }
         recTimer?.invalidate(); recTimer = nil; timerLabel.isHidden = true
         recUI = false
+        layoutBottom(); syncTabs()
         saving += 1
         engine.stopRecording { [weak self] url, err in
             DispatchQueue.main.async {
@@ -2146,7 +2251,6 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
                 else if let err = err { self.say("录像失败：\(err)", 3) }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.layoutBottom(); self.syncTabs() }
     }
 
     private func store(_ url: URL, isVideo: Bool) {
@@ -2203,7 +2307,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     // MARK: - 关闭
 
     @objc private func closeTapped() {
-        if engine.isRecording || recUI {
+        if recUI {
             recUI = false
             recTimer?.invalidate(); recTimer = nil
             engine.stopRecording { [weak self] url, _ in

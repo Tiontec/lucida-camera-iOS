@@ -8,7 +8,11 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "7.1.0", date: "2026-12-31", group: "new", items: [
+        UpdateEntry(version: "7.2.0", date: "2027-01-02", group: "new", items: [
+            UpdateItem(title: "", body: "视频模式下，点相册和快门之间的跑步图标切换运动防抖。白色斜杠代表关闭，实际启用后变黄。镜头和录像规格会影响可用档位。"),
+            UpdateItem(title: "", body: "改善 1× 与超广角之间的连续变焦、录像启动与写入。录制时轻点快门圆环内任意位置即可停止，不用对准小红方块。"),
+        ]),
+        UpdateEntry(version: "7.1.0", date: "2026-12-31", group: "old", items: [
             UpdateItem(title: "", body: "相册顶部新增设置，可单独开关 HDR 显示，管理浏览、实况、玻璃材质、消除与扩图模型以及系统照片权限。"),
             UpdateItem(title: "", body: "照片、实况和夜景支持 HDR：HDR 开关打开时写入增益图，系统「照片」按 HDR 显示（iOS 18 起）。亮部按成片扩展，滤镜和水印保留。"),
         ]),
@@ -20,10 +24,9 @@ enum ContentData {
         ]),
         UpdateEntry(version: "6.9.0", date: "2026-12-29", group: "old", items: [
             UpdateItem(title: "", body: "修复：从专业模式返回拍照后画面很卡。返回时会把摄像头的取景规格、自动对焦、曝光和白平衡恢复回来，从 360° 全景返回同样处理。"),
-            UpdateItem(title: "", body: "新录像以 MOV 写入机型、镜头名称和估算的等效焦距，系统「照片」显示内容取决于机型和系统版本。"),
+            UpdateItem(title: "", body: "修复：录下的视频在系统「照片」里没有机型和镜头信息。录像改为 .mov，写入机型、镜头型号和等效焦距。"),
             UpdateItem(title: "", body: "专业模式改版：ISO、快门、EV、白平衡、对焦常驻显示实时读数，手动时变黄；点开是带震动的刻度尺拨盘，「自动」一键复位。M 档的 EV 格显示测光偏差。"),
             UpdateItem(title: "", body: "电影模式改为独立拍摄界面：时间码、帧率、快门角、ISO、白平衡、手动对焦、影调监看与写入成片、画幅线；点按开始和停止，横持录横屏。影调强度、导入 LUT 和防抖在「影调」里。"),
-            UpdateItem(title: "", body: "电影模式会校验所选规格，必要时尝试 1080p 24 帧并提示。麦克风不可用时可选择取消或无声录制。专业和电影模式录像写入相册失败后可从暂存重试。"),
             UpdateItem(title: "", body: "相册「关于」按系统「照片」的信息面板重新排版，加入拍摄地点地图，原有的拍摄记录和文件信息保留在下方。"),
             UpdateItem(title: "", body: "修复：专业模式返回、相册和选项按钮显示为空白圆，顶部开关选中项没有文字，对焦峰值方向与画面不一致。"),
             UpdateItem(title: "", body: "双摄：前置画面几乎是单一颜色时会提示检查遮挡，并把实际规格和负载记入故障日记。SE (2020) 上反馈的问题还在排查。"),

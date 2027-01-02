@@ -11,6 +11,11 @@ enum PersonalPlanTests {
     static func main() throws {
         typealias Mode = VideoStabilization
         precondition(Mode.allCases.map(\.rawValue) == [0, 1, 2, 3])
+        for saved in Mode.allCases {
+            precondition(saved.forVideo(quickMotion: nil) == saved)
+            precondition(saved.forVideo(quickMotion: true) == .motion)
+            precondition(saved.forVideo(quickMotion: false) == (saved == .motion ? .off : saved))
+        }
         precondition(Mode.off.choose { _ in true } == .off)
         precondition(Mode.standard.choose { _ in true } == .standard)
         precondition(Mode.enhanced.choose { _ in true } == .cinematic)

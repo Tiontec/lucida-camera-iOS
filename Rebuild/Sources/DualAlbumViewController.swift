@@ -1383,7 +1383,7 @@ final class DualAlbumViewController: UIViewController, UICollectionViewDataSourc
         case .asset(let a):
             let px = max(40,side * UIScreen.main.scale)
             let o = PHImageRequestOptions(); o.deliveryMode = .opportunistic; o.resizeMode = .fast; o.isNetworkAccessAllowed = cols < 10
-            AlbumDisplay.configure(o,enabled:AlbumDisplay.hdr)
+            AlbumDisplay.configure(image: o,enabled:AlbumDisplay.hdr)
             cell.requestID = mgr.requestImage(for: a, targetSize: CGSize(width: px, height: px), contentMode: .aspectFill, options: o) { [weak cell] im, _ in
                 if cell?.entryID == a.localIdentifier, let im = im { cell?.iv.image = im }
             }
@@ -1974,7 +1974,7 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
             }
         case .asset(let a):
             let o = PHImageRequestOptions(); o.deliveryMode = .opportunistic; o.isNetworkAccessAllowed = true
-            AlbumDisplay.configure(o,enabled:enabled)
+            AlbumDisplay.configure(image: o,enabled:enabled)
             let big: CGFloat = DualLibrary.isLive(a) ? 1600 : 3000
             stillRequest = PHImageManager.default().requestImage(for:a,targetSize:CGSize(width:big,height:big),contentMode:.aspectFit,options:o) { [weak self] im,_ in
                 guard let im = im else { return }
@@ -2054,7 +2054,7 @@ private final class ZoomCell: UICollectionViewCell, UIScrollViewDelegate, PHLive
         liveGeneration += 1
         let generation = liveGeneration
         let options = PHLivePhotoRequestOptions()
-        AlbumDisplay.configure(options,enabled:AlbumDisplay.hdr)
+        AlbumDisplay.configure(livePhoto: options,enabled:AlbumDisplay.hdr)
         options.deliveryMode = .highQualityFormat; options.isNetworkAccessAllowed = !warming
         liveRequest = PHImageManager.default().requestLivePhoto(for:asset,targetSize:CGSize(width:1600,height:1600),contentMode:.aspectFit,options:options) { [weak self] photo,info in
             let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true

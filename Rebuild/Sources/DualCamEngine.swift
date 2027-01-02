@@ -86,6 +86,15 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     private(set) var backDevice: AVCaptureDevice?
     private(set) var frontDevice: AVCaptureDevice?
+    // Read and write the temporary override only on sessionQueue. Keep the
+    // underlying film/plan setting intact when leaving the video view.
+    private var motionReportGeneration = 0
+    private var quickMotion: Bool?
+    var onMotionState: ((_ requested: Bool, _ available: Bool, _ actual: String) -> Void)?
+    private var stabilizationPreference: VideoStabilization {
+        (VideoStabilization(rawValue: Cinema.stabilizer) ?? .off).forVideo(quickMotion: quickMotion)
+    }
+
     private var stabilizationObservers = [NSKeyValueObservation]()
     private var backOut = AVCaptureVideoDataOutput()
     private var frontOut = AVCaptureVideoDataOutput()
@@ -168,6 +177,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var writer: AVAssetWriter?
     private var vIn: AVAssetWriterInput?
     private var aIn: AVAssetWriterInput?
+    private var pendingAudio: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var wantRecord = false
     private var recordAudio = false
@@ -662,8 +672,14 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     func currentZoom(back: Bool) -> CGFloat { back ? backZoom : frontZoom }
 
-    /// 设置变焦。后置：等效倍数 < 1 时需要超广角镜头；镜头切换要重配会话，由 `needsLensSwitch` 判断，界面在松手时调用 `switchLens`。
-    func setZoom(back: Bool, _ ez: CGFloat) {
+    /// 虚拟多摄的手势已由转盘限幅。按采集节拍提交，主线程无需每帧等待设备锁。
+    /// 回退到单颗物理镜头时，仍由界面在松手后判断是否重配。
+    func setZoom(back: Bool, _ ez: CGFloat, animated: Bool = false) {
+        guard ez.isFinite else { return }
+        if animated, back, backVirtual, hasUltraWide {
+            backRequests.follow(ez)
+            return
+        }
         let (lo, hi) = zoomRange(back: back)
         let v = min(hi, max(lo, ez))
         let requests = back ? backRequests : frontRequests
@@ -672,8 +688,9 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    private func applyZoom(back: Bool, value: CGFloat? = nil) {
-        guard let d = back ? backDevice : frontDevice else { return }
+    @discardableResult
+    private func applyZoom(back: Bool, value: CGFloat? = nil, paced: Bool = false) -> Bool {
+        guard let d = back ? backDevice : frontDevice else { return false }
         let ez = value ?? currentZoom(back: back)
         let unit: CGFloat
         if !back { unit = 1 }
@@ -686,17 +703,26 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             try d.lockForConfiguration()
             defer { d.unlockForConfiguration() }
             let upper = min(d.activeFormat.videoMaxZoomFactor, d.maxAvailableVideoZoomFactor)
-            guard upper >= d.minAvailableVideoZoomFactor, ez.isFinite else { return }
+            let lower = d.minAvailableVideoZoomFactor
+            guard upper >= lower, ez.isFinite else { return false }
             let plan = ZoomFraming(zoom:ez,hardwarePerUnit:unit,threshold:threshold,
-                                   minimum:d.minAvailableVideoZoomFactor,maximum:upper)
-            if abs(d.videoZoomFactor - plan.hardware) > 0.00001 { d.videoZoomFactor = plan.hardware }
+                                   minimum:lower,maximum:upper)
+            let current = d.videoZoomFactor
+            var next = plan.hardware
+            if paced, backVirtual, unit > 1 {
+                let step = WideZoom.next(current: current / unit, target: next / unit, fps: actualBackFps)
+                next = min(upper, max(lower, step * unit))
+            }
+            if abs(current - next) > 0.00001 { d.videoZoomFactor = next }
+            let again = abs(next - plan.hardware) > 0.00001
             if back {
                 lock.lock()
-                digitalFactor = plan.crop
-                overviewActive = plan.overview
+                digitalFactor = again ? 1 : plan.crop
+                overviewActive = !again && plan.overview
                 lock.unlock()
             }
-        } catch { /* 锁暂不可用时保留上一帧的硬件与裁切配对 */ }
+            return again
+        } catch { return paced }
     }
 
     /// 硬件变焦到顶后，剩下的倍数由这里补上（后置画面中心裁剪再放大回原尺寸）。1 = 不裁剪
@@ -806,10 +832,16 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// Both lenses use backOut in single-camera mode. Ask the device feeding this
     /// connection, without lowering the frame rate or changing the active format.
-    func applyStabilization(report: ((String) -> Void)? = nil) {
+    enum MotionChange { case keep, reset, set(Bool) }
+    func applyStabilization(change: MotionChange = .keep, report: ((String) -> Void)? = nil) {
         sessionQueue.async {
             self.stabilizationObservers.removeAll()
-            let preference = VideoStabilization(rawValue: Cinema.stabilizer) ?? .off
+            switch change {
+            case .keep: break
+            case .reset: self.quickMotion = nil
+            case .set(let enabled): self.quickMotion = enabled
+            }
+            let preference = self.stabilizationPreference
             let outputs = self.dual ? [self.backOut, self.frontOut] : [self.backOut]
             for output in outputs {
                 guard let connection = output.connection(with: .video),
@@ -825,32 +857,52 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                         connection.preferredVideoStabilizationMode = mode
                     }
                 }
-                // AVFoundation can switch modes after configuration. Only observe while the controls are open.
-                if let notify = report {
+                // The active setting can change after a lens switch or warm-up.
+                if report != nil || preference == .motion {
                     let watcher = connection.observe(\.activeVideoStabilizationMode, options: [.new]) { [weak self] _, _ in
-                        self?.sessionQueue.async { [weak self] in self?.reportStabilization(notify) }
+                        self?.sessionQueue.async { [weak self] in self?.reportStabilization(report) }
                     }
                     self.stabilizationObservers.append(watcher)
                 }
             }
-            if let notify = report { self.reportStabilization(notify) }
+            self.reportStabilization(report)
         }
     }
 
-    private func reportStabilization(_ notify: @escaping (String) -> Void) {
-        let preference = VideoStabilization(rawValue: Cinema.stabilizer) ?? .off
+    private func reportStabilization(_ notify: ((String) -> Void)?, afterWarmup: Bool = false) {
+        motionReportGeneration &+= 1
+        let generation = motionReportGeneration
+        let preference = stabilizationPreference
+        var available = false, waiting = false
         let outputs = dual ? [backOut, frontOut] : [backOut]
         var lines = [String]()
         for output in outputs {
             guard let connection = output.connection(with: .video),
                   let input = connection.inputPorts.first?.input as? AVCaptureDeviceInput else { continue }
             let lens = input.device.position == .front ? "前置" : "后置"
-            let active = VideoStabilization.Level.actual(connection.activeVideoStabilizationMode)
+            let actual = connection.activeVideoStabilizationMode
+            if connection.isVideoStabilizationSupported && connection.preferredVideoStabilizationMode != .off {
+                if actual == .off { waiting = true } else { available = true }
+            }
+            let active = VideoStabilization.Level.actual(actual)
             let status = active.map(preference.status) ?? "系统防抖"
             lines.append(lens + " · " + status)
         }
         let message = session.isRunning && !lines.isEmpty ? lines.joined(separator: "\n") : "相机会话未就绪，暂时无法确认实际档位。"
-        DispatchQueue.main.async { notify(message) }
+        // Preferred is only a request. Allow the capture pipeline to settle,
+        // then report the actual mode. A newer KVO event supersedes this probe.
+        if preference == .motion && waiting && !available && !afterWarmup {
+            sessionQueue.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self = self, generation == self.motionReportGeneration else { return }
+                self.reportStabilization(notify, afterWarmup: true)
+            }
+            return
+        }
+        let supported = session.isRunning && available
+        DispatchQueue.main.async { [weak self] in
+            self?.onMotionState?(preference == .motion, supported, message)
+            notify?(message)
+        }
     }
 
     func start(recovering failedSession: AVCaptureSession? = nil) {
@@ -1049,26 +1101,33 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             return
         }
         guard output === backOut else { return }
+        // One request per new capture. Never wait on the camera lock from this queue.
+        let zooming = backRequests.frame(on: sessionQueue) { [weak self] value in
+            self?.applyZoom(back: true, value: value, paced: true) ?? false
+        }
         lock.lock(); lastBack = pb; let f = lastFront; let fSeq = frontSeq; lock.unlock()
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         sendOverview(pb)
         previewN += 1
-        // 60 帧时预览隔帧刷新，把算力留给录像。前置一般只有 30 帧：这时取景「有新的前置帧就画一次」（约 30 次/秒），
-        // 而不是机械地隔一帧画一次——两个 30 的节拍对不齐，小窗里的前置画面会时快时慢、一顿一顿的。
+        // 双摄高帧率仍跟随前摄节拍；单摄变焦期间以及已有录像成品帧时不再机械隔帧。
         let frontDriven = actualBackFps > 35 && actualFrontFps <= 35 && !fullRate
-        let wantPv: Bool
-        if fullRate || actualBackFps <= 35 { wantPv = true }
+        var wantPv: Bool
+        if fullRate || actualBackFps <= 35 || (!dual && zooming && actualBackFps <= 60) { wantPv = true }
         else if frontDriven { wantPv = fSeq != pvFrontSeq || previewN % 4 == 0 }
         else { wantPv = previewN % 2 == 0 }
-        if wantPv { pvFrontSeq = fSeq }
         // 实况从采集帧独立取样，取景限帧不影响编码。
         var shown: CVPixelBuffer?
         appended = false
         if wantRecord || isRecording {
             if dolbyActive { recordDolby(sampleBuffer, frame: pb, pts: pts) }
-            else { shown = recordFrame(pts) }
+            else { shown = recordFrame(pts, back: pb, front: f) }
         }
+        if !dual, shown != nil { wantPv = true }
+        // Never queue a backlog of preview frames behind a busy compositor. Keep
+        // recording independently and allow display() to recover a failed layer.
+        if !previewLayer.isReadyForMoreMediaData, previewLayer.status != .failed { wantPv = false }
         if wantPv {
+            pvFrontSeq = fSeq
             if let s = shown { display(s, pts: pts) }
             else { shown = renderPreview(back: pb, front: f, pts: pts) }
         }
@@ -1288,11 +1347,17 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    private var recipe: CaptureRecipe? {
-        if dolbyActive { return nil }        // 录完不能按配方重新导出，那样会丢掉杜比视界
+    private var hasMovieLook: Bool {
         let main = layout.backIsMain ? gradeBack : gradeFront
         let second = layout.backIsMain ? gradeFront : gradeBack
-        if StudioProfile.current.look.values.isEmpty && main.isNeutral && (!dual || second.isNeutral) && Cinema.choice == Cinema.stock[0] && !Cinema.sharp { return nil }
+        return !StudioProfile.current.look.values.isEmpty || !main.isNeutral || (dual && !second.isNeutral)
+            || Cinema.choice != Cinema.stock[0] || Cinema.sharp
+    }
+
+    private var recipe: CaptureRecipe? {
+        guard !dolbyActive, hasMovieLook else { return nil }
+        let main = layout.backIsMain ? gradeBack : gradeFront
+        let second = layout.backIsMain ? gradeFront : gradeBack
         var snap = CaptureRecipe(main,secondary:dual ? second : nil)
         if dual {
             let r = layout.rects(canvas.width,canvas.height).second
@@ -1411,6 +1476,15 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             self.movieRecipe = self.recipe
             self.recURL = url; self.recordAudio = audio && self.hasAudio
             self.started = false; self.failMsg = nil; self.recordingFailed = failed
+            // Prepare the encoder before taking the first frame's timestamp. Otherwise
+            // the whole writer setup cost is baked into the interval after frame one.
+            self.lock.lock(); let hdr = self.dolbyActive ? self.lastBack : nil; self.lock.unlock()
+            if !self.dolbyActive || hdr != nil {
+                guard self.prepareWriter(dolbyFrame: hdr) else {
+                    self.notifyRecordingError(self.failMsg ?? "视频写入器启动失败")
+                    return
+                }
+            }
             self.wantRecord = true
             self.dataQueue.asyncAfter(deadline: .now() + 5) { [weak self] in
                 guard let self = self, self.recURL == url, self.wantRecord else { return }
@@ -1420,7 +1494,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    private func prepareWriter(firstPTS: CMTime, dolbyFrame: CVPixelBuffer? = nil) -> Bool {
+    private func prepareWriter(dolbyFrame: CVPixelBuffer?) -> Bool {
         guard let url = recURL else { return false }
         try? FileManager.default.removeItem(at: url)
         do {
@@ -1435,6 +1509,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let bitrate = Int(size.width * size.height * CGFloat(fps) * (big ? 0.07 : 0.1))
             var compression: [String: Any] = [AVVideoAverageBitRateKey: max(6_000_000, min(bitrate, 80_000_000)),
                                               AVVideoExpectedSourceFrameRateKey: fps]
+            if dolbyFrame == nil { compression[AVVideoAllowFrameReorderingKey] = false }
             var vs: [String: Any] = [
                 AVVideoCodecKey: big || dolbyFrame != nil ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
                 AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height)
@@ -1475,20 +1550,37 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 audioInput = ai
             }
             guard w.startWriting() else { failMsg = w.error?.localizedDescription; return false }
-            w.startSession(atSourceTime: firstPTS)
-            writer = w; vIn = vi; adaptor = ad; started = true
-            // 开始和结束都在同一条音频队列交接，避免 append 和 markAsFinished 并发。
-            audioQueue.sync { aIn = audioInput; startPTS = firstPTS }
+            writer = w; vIn = vi; adaptor = ad; pendingAudio = audioInput
             return true
         } catch { failMsg = error.localizedDescription; return false }
+    }
+
+    private func beginWriter(firstPTS: CMTime, dolbyFrame: CVPixelBuffer? = nil) -> Bool {
+        if writer == nil && !prepareWriter(dolbyFrame: dolbyFrame) { return false }
+        guard let w = writer, w.status == .writing else { return false }
+        w.startSession(atSourceTime: firstPTS)
+        started = true
+        let audio = pendingAudio
+        pendingAudio = nil
+        // 开始和结束都在同一条音频队列交接，避免 append 和 markAsFinished 并发。
+        audioQueue.sync { aIn = audio; startPTS = firstPTS }
+        return true
     }
 
     /// 杜比视界：10 位原始帧直接交给编码器，不经过合成，滤镜和影调不写入
     private func recordDolby(_ sample: CMSampleBuffer, frame: CVPixelBuffer, pts: CMTime) {
         if !started {
             guard wantRecord else { return }
-            if !prepareWriter(firstPTS: pts, dolbyFrame: frame) { wantRecord = false; isRecording = false; return }
+            if !beginWriter(firstPTS: pts, dolbyFrame: frame) {
+                wantRecord = false; isRecording = false
+                notifyRecordingError(failMsg ?? "视频写入器启动失败")
+                return
+            }
             isRecording = true; wantRecord = false
+        }
+        if writer?.status == .failed {
+            notifyRecordingError(writer?.error?.localizedDescription ?? "视频写入失败")
+            return
         }
         guard isRecording, let vi = vIn, vi.isReadyForMoreMediaData else { return }
         appended = vi.append(sample)
@@ -1497,10 +1589,10 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// 合成并写入一帧录像；返回这一帧的成品缓冲（取景直接拿它显示）。这一帧没写成（写入器忙等）时返回 nil。
     @discardableResult
-    private func recordFrame(_ pts: CMTime) -> CVPixelBuffer? {
+    private func recordFrame(_ pts: CMTime, back: CVPixelBuffer, front: CVPixelBuffer?) -> CVPixelBuffer? {
         if !started {
             guard wantRecord else { return nil }
-            if !prepareWriter(firstPTS: pts) {
+            if !beginWriter(firstPTS: pts) {
                 wantRecord = false; isRecording = false
                 notifyRecordingError(failMsg ?? "视频写入器启动失败")
                 return nil
@@ -1511,12 +1603,23 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             notifyRecordingError(writer?.error?.localizedDescription ?? "视频写入失败")
             return nil
         }
-        guard isRecording, let vi = vIn, let ad = adaptor, vi.isReadyForMoreMediaData, let pool = ad.pixelBufferPool else { return nil }
-        lock.lock(); let b = lastBack, f = lastFront; lock.unlock()
-        guard let back = b else { return nil }
+        guard isRecording, let vi = vIn, let ad = adaptor, vi.isReadyForMoreMediaData else { return nil }
+        // The connection has already rotated the image. When the source canvas is
+        // identical, pass it straight to the encoder instead of rendering a full
+        // resolution BGRA copy synchronously on the camera callback queue.
+        let raw = movieRecipe != nil
+        if !dual, front == nil, !singleFront, backDigital <= 1.0001,
+           CVPixelBufferGetPixelFormatType(back) == kCVPixelFormatType_32BGRA,
+           CVPixelBufferGetWidth(back) == Int(canvas.width),
+           CVPixelBufferGetHeight(back) == Int(canvas.height), raw || !hasMovieLook {
+            appended = ad.append(back,withPresentationTime:pts)
+            if !appended { failMsg = writer?.error?.localizedDescription }
+            return raw ? nil : back
+        }
+        guard let pool = ad.pixelBufferPool else { return nil }
         var out: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let dst = out else { return nil }
-        let img = compose(back:back,front:f,size:canvas,raw:movieRecipe != nil)
+        let img = compose(back:back,front:front,size:canvas,raw:raw)
         ci.render(img, to: dst, bounds: CGRect(origin: .zero, size: canvas), colorSpace: rgb)
         appended = ad.append(dst,withPresentationTime:pts)
         if !appended { failMsg = writer?.error?.localizedDescription }
@@ -1543,6 +1646,8 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             self.wantRecord = false
             self.recordingFailed = nil
             guard self.isRecording, let w = self.writer else {
+                if let w = self.writer, w.status == .writing { w.cancelWriting() }
+                self.writer = nil; self.vIn = nil; self.adaptor = nil; self.pendingAudio = nil
                 self.isRecording = false; self.started = false; self.movieRecipe = nil
                 completion(nil, self.failMsg); return
             }

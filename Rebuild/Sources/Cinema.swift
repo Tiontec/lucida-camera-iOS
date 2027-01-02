@@ -131,12 +131,12 @@ final class StudioPanel: UITableViewController, UIDocumentPickerDelegate {
         if !skins { updateStabilization() }
     }
 
-    private func updateStabilization() {
+    private func updateStabilization(resetShortcut: Bool = false) {
         guard let camera = camera else {                       // 从电影模式里打开：录像开始时才套用
             stabilizationResult = "电影模式开始录像时，按镜头支持情况生效。"
             tableView.reloadData(); return
         }
-        camera.applyStabilization { [weak self] message in
+        camera.applyStabilization(change: resetShortcut ? .reset : .keep) { [weak self] message in
             guard let self = self, self.stabilizationResult != message else { return }
             self.stabilizationResult = message
             self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
@@ -205,7 +205,7 @@ final class StudioPanel: UITableViewController, UIDocumentPickerDelegate {
         default:
             Cinema.defaults.set(VideoStabilization.allCases[i].rawValue, forKey:"film.stabilizer")
             stabilizationResult = "正在确认实际档位…"
-            updateStabilization()
+            updateStabilization(resetShortcut: true)
         }
         tableView.reloadData()
     }

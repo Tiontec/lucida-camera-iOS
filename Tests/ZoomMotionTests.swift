@@ -42,10 +42,55 @@ enum ZoomMotionTests {
         print("835,884 framing samples: continuous hardware zoom, crop and overview OK")
     }
 
+    static func checkWideCrossover() {
+        for fps in [24,30,60,120] {
+            for (start,end) in [(1.0,0.5),(0.5,1.0)] {
+                var x = CGFloat(start)
+                for _ in 0..<fps {
+                    let next = WideZoom.next(current:x,target:CGFloat(end),fps:fps)
+                    precondition((next-x)*CGFloat(end-start) >= 0)
+                    precondition(abs(log(next/x)) <= 3.2 / CGFloat(fps) + 0.00001)
+                    x = next
+                }
+                precondition(x == CGFloat(end))
+            }
+        }
+        var drag = ZoomMotion(lower:0.5,upper:100,initial:1)
+        drag.follow(0.5)
+        for _ in 0..<8 { drag.advance(1/120) }
+        let before = drag.camera
+        drag.advance(0.217)
+        precondition(drag.camera < before && log(before / drag.camera) <= 3.2/24 + 0.00001)
+        let box = ZoomMailbox(), q = DispatchQueue(label:"test.zoom.frame")
+        var calls = [CGFloat]()
+        q.suspend()
+        for i in 1...60 {
+            box.follow(1 - CGFloat(i)/120)
+            box.frame(on:q) { calls.append($0); return true }
+        }
+        q.resume()
+        q.sync {}
+        precondition(calls == [0.5])
+        box.frame(on:q) { calls.append($0); box.follow(1); return false }
+        q.sync {}
+        box.frame(on:q) { calls.append($0); return false }
+        q.sync {}
+        precondition(calls == [0.5,0.5,1])
+        precondition(!box.frame(on:q) { _ in fatalError("idle") })
+        box.follow(0.5)
+        q.suspend()
+        box.frame(on:q) { _ in fatalError("stale session") }
+        box.value = 1
+        q.resume()
+        q.sync {}
+        print("PASS wide lens, delayed frame, coalescing, reversal and session reset")
+    }
+
     static func main() {
         checkFraming()
+        checkWideCrossover()
         for hz in [24,30,60,90,120] {
-            for (a,b) in [(0.5,1.0),(1.0,3.0),(0.5,3.0),(3.0,0.5)] {
+            for (a,b) in [(0.5,1.0),(1.0,0.5),(1.0,3.0),(0.5,3.0),(3.0,0.5)] {
                 let ms = 1000*measure(CGFloat(a),CGFloat(b),rate:hz)
                 precondition(abs(ms-(b>a ? 336:280)) < 1000/Double(hz)+5)
                 if hz == 60 { print("Tap \(a) → \(b) 10–90% \(Int(ms.rounded())) ms") }

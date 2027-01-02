@@ -21,7 +21,7 @@ enum AlbumDisplay {
 
     // PhotoKit first exposed these properties in the iOS 27 SDK. Older SDKs
     // use the current-version file reader below for gain-map stills.
-    @MainActor static func configure(_ request: PHImageRequestOptions, enabled: Bool) {
+    @MainActor static func configure(image request: PHImageRequestOptions, enabled: Bool) {
         #if compiler(>=6.4)
         if #available(iOS 17, *) {
             request.preferHDR = enabled
@@ -30,7 +30,7 @@ enum AlbumDisplay {
         #endif
     }
 
-    @MainActor static func configure(_ request: PHLivePhotoRequestOptions, enabled: Bool) {
+    @MainActor static func configure(livePhoto request: PHLivePhotoRequestOptions, enabled: Bool) {
         #if compiler(>=6.4)
         if #available(iOS 17, *) { request.preferHDR = enabled }
         #endif
@@ -145,7 +145,7 @@ struct AlbumOptions: View {
     private func row(_ name:String, _ target:Destination) -> some View {
         Button { open(target) } label: {
             Text(name).font(.body.weight(.medium)).frame(maxWidth:.infinity,minHeight:46)
-                .background(Color.primary.opacity(0.13),in:Capsule()).contentShape(Capsule())
+                .background(Capsule().fill(.primary).opacity(0.13)).contentShape(Capsule())
         }.buttonStyle(.plain)
     }
 }

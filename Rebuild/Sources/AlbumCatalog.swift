@@ -64,7 +64,7 @@ private struct AlbumCover: View {
         guard let asset = entry?.ph else { return }
         hdr = AlbumDisplay.hdr
         let options = PHImageRequestOptions()
-        AlbumDisplay.configure(options,enabled:hdr)
+        AlbumDisplay.configure(image: options,enabled:hdr)
         options.resizeMode = .fast
         let token = ticket
         request = PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:360,height:360),contentMode:.aspectFill,options:options) { value,_ in

@@ -43,7 +43,9 @@ struct ZoomMotion {
     /// 按实际显示时间积分。小步只用于移动的转盘目标和大跨度限速，阻尼本身使用解析解。
     mutating func advance(_ elapsed: TimeInterval) {
         guard elapsed > 0, isMoving else { return }
-        let dt = CGFloat(min(elapsed, 0.075))
+        // Do not replay a long display stall as a single large move through the wide lens.
+        let nearWide = range.lowerBound < 1 && min(target,camera) < 1.12
+        let dt = CGFloat(min(elapsed, nearWide ? 1.0 / 24 : 0.075))
         let steps = max(1, Int(ceil(dt * 240)))
         let h = dt / CGFloat(steps)
         for _ in 0..<steps {
@@ -85,7 +87,7 @@ struct ZoomMotion {
         guard gap != 0 else { velocity = 0; return }
         // 同向续接速度，反向立即刹住旧方向。限制初速，保证解不越过新目标。
         let v = gap * min(b, max(0, velocity / gap))
-        let decay = exp(-a * dt)
+        let decay: CGFloat = exp(-a * dt)
         let residual: CGFloat
         let speed: CGFloat
         if a == b {
@@ -93,13 +95,16 @@ struct ZoomMotion {
             residual = (gap + slope * dt) * decay
             speed = (v + a * slope * dt) * decay
         } else {
-            let slowPart = (b * gap - v) * decay / (b - a)
-            let fastPart = (v - a * gap) * exp(-b * dt) / (b - a)
+            let slowPart: CGFloat = (b * gap - v) * decay / (b - a)
+            let fastDecay: CGFloat = exp(-b * dt)
+            let fastPart: CGFloat = (v - a * gap) * fastDecay / (b - a)
             residual = slowPart + fastPart
             speed = a * slowPart + b * fastPart
         }
         // 扩展到 30× / 100× 时仍限制每秒的视角变化比例，避免第一帧跳过大段焦距。
-        let rate: CGFloat = followingDial ? 18 : 10.5
+        let rate: CGFloat = followingDial && range.lowerBound < 1
+            ? WideZoom.rate(at: camera, maximum: 18)
+            : (followingDial ? 18 : 10.5)
         let factor = exp(rate * dt)
         let next = min(max(camera, goal), max(min(camera, goal), goal - residual))
         let limited = min(camera * factor, max(camera / factor, next))
@@ -153,8 +158,14 @@ struct ZoomGesture {
         let x = min(high, max(low, position))
         // 在主刻度附近轻微减速，越过边缘后连续恢复原比例。
         if let stop = stops.first(where: { abs($0 - x) < 0.04 }) {
-            let d = x - stop, t = abs(d) / 0.04
-            return exp(stop + d * (1 - 0.75 * (1 - t) * (1 - t)))
+            // 1× sits exactly on the optical crossover. Keep release snapping but let a
+            // continuous drag pass through without the strong pause of the other detents.
+            let wide = low < 0 && abs(stop) < 0.0001
+            let width: CGFloat = wide ? 0.018 : 0.04
+            let strength: CGFloat = wide ? 0.35 : 0.75
+            let d = x - stop
+            let weight = 1 - min(1, abs(d) / width)
+            return exp(stop + d * (1 - strength * weight * weight))
         }
         return exp(x)
     }
@@ -170,20 +181,76 @@ struct ZoomGesture {
     }
 }
 
+enum WideZoom {
+    static func rate(at zoom: CGFloat, maximum: CGFloat) -> CGFloat {
+        let u = min(1, max(0, (zoom - 1.12) / 0.38))
+        return 3.2 + (maximum - 3.2) * u * u * (3 - 2 * u)
+    }
+
+    /// A virtual camera can pause delivery during a lens handoff. Resume from its last
+    /// actual field of view, using a bounded step per *delivered* frame, not per UI tick.
+    static func next(current: CGFloat, target: CGFloat, fps: Int) -> CGFloat {
+        guard current > 0, target > 0, min(current,target) < 1.5 else { return target }
+        let factor = exp(rate(at: current, maximum: 18) / CGFloat(max(24, fps)))
+        if current > 1.12 && target < 1.12 { return max(1.12, current / factor) }
+        return min(current * factor, max(current / factor, target))
+    }
+}
+
 /// 每个镜头至多有一个待执行的硬件写入。会话忙时用新值覆盖旧值，最后一帧不会丢。
 final class ZoomMailbox {
     private let lock = NSLock()
     private var latest: CGFloat = 1
     private var pending = false
+    private var awaitingFrame = false
+    private var frameScheduled = false
+    private var generation = 0
 
     var value: CGFloat {
         get { lock.lock(); defer { lock.unlock() }; return latest }
-        set { lock.lock(); latest = newValue; lock.unlock() }
+        set { lock.lock(); latest = newValue; awaitingFrame = false; generation &+= 1; lock.unlock() }
+    }
+
+    func follow(_ zoom: CGFloat) {
+        lock.lock()
+        latest = zoom
+        awaitingFrame = true
+        generation &+= 1
+        lock.unlock()
+    }
+
+    /// Coalesce display updates at the capture cadence. The closure returns true when
+    /// the optical crossover needs another step, even if the finger has already lifted.
+    @discardableResult
+    func frame(on queue: DispatchQueue, apply: @escaping (CGFloat) -> Bool) -> Bool {
+        lock.lock()
+        guard awaitingFrame && !frameScheduled else {
+            let active = awaitingFrame || frameScheduled
+            lock.unlock()
+            return active
+        }
+        frameScheduled = true
+        lock.unlock()
+        queue.async { [self] in
+            lock.lock()
+            guard awaitingFrame else { frameScheduled = false; lock.unlock(); return }
+            let z = latest, token = generation
+            awaitingFrame = false
+            lock.unlock()
+            let again = apply(z)
+            lock.lock()
+            if token == generation { awaitingFrame = again }
+            frameScheduled = false
+            lock.unlock()
+        }
+        return true
     }
 
     func send(_ zoom: CGFloat, on queue: DispatchQueue, apply: @escaping (CGFloat) -> Void) {
         lock.lock()
         latest = zoom
+        awaitingFrame = false
+        generation &+= 1
         let schedule = !pending
         pending = true
         lock.unlock()

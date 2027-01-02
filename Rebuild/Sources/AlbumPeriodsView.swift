@@ -64,7 +64,7 @@ final class AlbumTile: UIImageView {
         let stamp = generation
         if let asset = item.ph {
             let o = PHImageRequestOptions()
-            AlbumDisplay.configure(o,enabled:hdr)
+            AlbumDisplay.configure(image: o,enabled:hdr)
             o.isNetworkAccessAllowed = network
             o.resizeMode = .fast
             o.deliveryMode = network ? .opportunistic : .fastFormat

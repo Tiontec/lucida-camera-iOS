@@ -2,6 +2,14 @@
 enum VideoStabilization: Int, CaseIterable {
     case off = 0, standard, enhanced, motion
 
+    /// A shortcut is local to the video view. Turning it off restores the user's
+    /// original level. A saved Motion plan can also be suspended for this video.
+    func forVideo(quickMotion: Bool?) -> Self {
+        guard let enabled = quickMotion else { return self }
+        if enabled { return .motion }
+        return self == .motion ? .off : self
+    }
+
     var title: String {
         switch self {
         case .off: return "关闭"
